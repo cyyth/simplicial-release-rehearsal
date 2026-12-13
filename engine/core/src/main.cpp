@@ -325,6 +325,7 @@ std::string run_starter(Page& page, std::ostream& out, const std::vector<std::pa
   // Its results (simplicial#465): spooled in the engine's cache, and zipped where --results asks (PAPERBOAT_RESULTS).
   std::unique_ptr<RunResults> results;
   const auto target = results_target_from_env();
+  bool said = false;  // why they are not kept, said once: "no results written" would only say it again
   try {
     const std::string psf = remembered_option("--psf");
     ResultsStart given{.run = "run-1",
@@ -355,6 +356,7 @@ std::string run_starter(Page& page, std::ostream& out, const std::vector<std::pa
     results = std::make_unique<RunResults>(std::move(given));
   } catch (const std::exception& err) {
     std::cerr << "error: this run's results are not kept: " << err.what() << '\n';
+    said = true;
   }
   const auto emit = [&out, &record, &results](const json& msg) {
     if (record) {
@@ -376,10 +378,12 @@ std::string run_starter(Page& page, std::ostream& out, const std::vector<std::pa
                                : Records(nullptr);
   auto status = page.run("run-1", graph, station_objects, variables, settings, emit, sink, {.paced = false}, {});
   out.flush();  // a host may end the process right after (the Python bindings do)
-  if (results && !results->error().empty())
+  if (results && !results->error().empty()) {
     std::cerr << "error: this run's results are not kept: " << results->error() << '\n';
+    said = true;
+  }
   if (target && !(results && results->finished() && results->error().empty())) {
-    std::cerr << "error: no results written to " << target->string() << '\n';
+    if (!said) std::cerr << "error: no results written to " << target->string() << '\n';
     status = "failed";
   }
   return status;

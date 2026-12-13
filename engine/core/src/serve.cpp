@@ -233,7 +233,7 @@ int serve(Server::Pages pages, int port) {
     std::cerr << "cannot listen on port " << port << ": " << error << '\n';
     return 1;
   }
-  std::cout << "paperboat station (" << server.engine() << ") on ws://localhost:" << port << std::endl;
+  std::cout << "simplicial station (" << server.engine() << ") on ws://localhost:" << port << std::endl;
   for (;;) std::this_thread::sleep_for(std::chrono::hours(1));
 }
 

@@ -20,6 +20,13 @@ bool is_attention(std::string_view line) {
   return level == "warn" || level == "error";
 }
 
+// An error of the run itself: a script reading the headless run's stdout gets what the run did there, and the error on
+// stderr.
+bool is_run_error(std::string_view line) {
+  const auto m = nlohmann::json::parse(line, nullptr, false);
+  return m.is_object() && m.value("type", "") == "log" && m.value("level", "") == "error";
+}
+
 }  // namespace
 
 StationKind StationManager::detect_station_kind(const fs::path& path) {
@@ -267,15 +274,31 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
   // the file is, not one line per sample; --verbose prints them all.
   const bool results_file = opts.run && !opts.results.empty() && !opts.verbose;
   auto log_cb = [domain_name, results_file, &last_error](std::string_view stream, std::string_view line) {
-    if (results_file && stream != "stderr" && line.starts_with('{') && !is_attention(line)) return;
-    (stream == "stderr" ? std::cerr : std::cout) << "[" << domain_name << "] " << line << std::endl;
+    const bool json_line = results_file && stream != "stderr" && line.starts_with('{');
+    if (json_line && !is_attention(line)) return;
+    (stream == "stderr" || (json_line && is_run_error(line)) ? std::cerr : std::cout)
+        << "[" << domain_name << "] " << line << std::endl;
     if (line.starts_with("error: ")) last_error = line.substr(7);
   };
-  // The headless run is over: where its results are, when it wrote them
-  const auto ended = [&](int code) {
+  // The headless run is over: where its results are, when it wrote them, whether it ended well or failed (a failed
+  // run's file, with its log and what made it, is the one worth finding). A file from an earlier run, left as it was,
+  // is not this run's: the file's time says.
+  const auto results_time = [&]() -> std::optional<fs::file_time_type> {
     std::error_code ec;
-    if (results_file && code == 0 && fs::is_regular_file(opts.results, ec))
+    if (!fs::is_regular_file(opts.results, ec)) return std::nullopt;
+    const auto time = fs::last_write_time(opts.results, ec);
+    return ec ? std::nullopt : std::optional(time);
+  };
+  const auto results_before = results_file ? results_time() : std::nullopt;
+  const auto say_results = [&] {
+    if (!results_file) return;
+    const auto now = results_time();
+    std::error_code ec;
+    if (now && now != results_before)
       std::cout << "results: " << fs::absolute(opts.results, ec).lexically_normal().string() << std::endl;
+  };
+  const auto ended = [&](int code) {
+    say_results();
     return code;
   };
 
@@ -304,14 +327,21 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     start.stage = stage;
     write_start_record(start);
   };
-  const auto failed = [&](const std::string& message) {
-    if (!message.starts_with("build failed"))
+  // `said`: the station printed it itself (log_cb has, with its name before it): not a second time
+  const auto failed = [&](const std::string& message, bool said = false) {
+    if (!said && !message.starts_with("build failed"))
       std::cerr << "error: " << message << '\n';  // a build failure printed its whole output already
     start.state = "failed";
     start.error = message;
     write_start_record(start);
     forget.keep = true;
     return 1;
+  };
+  // The station ended: failed when it said why, else by its exit code
+  const auto stopped = [&](int code) {
+    if (code == 0 || last_error.empty()) return ended(code);
+    say_results();
+    return failed(last_error, true);
   };
 
   // A station that runs an FMU (Articula's FMU path) has no module, and no other way to run (articula#186)
@@ -419,7 +449,7 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     now_at("starting", "waiting");
     for (;;) {
       const int code = ProcessRunner::run_stream(args, run_cwd, env, log_cb);
-      if (code != core::kRestartExit) return code != 0 && !last_error.empty() ? failed(last_error) : ended(code);
+      if (code != core::kRestartExit) return stopped(code);
       std::cout << "restarting " << shown << "…" << std::endl;
       if (!native) {  // its module again: built now if it went stale meanwhile
         if (const auto why = in_host()) return failed(*why);
@@ -449,7 +479,7 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     for (;;) {
       const int code = ProcessRunner::run_stream(args, dir, env, log_cb);
       // a runtime paperboatd can't give (no backend, a broken podman): said, not waited on forever (a stop says nothing)
-      if (code != core::kRestartExit) return code != 0 && !last_error.empty() ? failed(last_error) : ended(code);
+      if (code != core::kRestartExit) return stopped(code);
       std::cout << "restarting " << manifest.run << "…" << std::endl;
     }
   }

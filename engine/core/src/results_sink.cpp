@@ -493,10 +493,15 @@ struct RunResults::State {
     } catch (const std::exception&) {
       vars.reset();  // variables that do not hold: the run said so, and its params stay as written
     }
+    // a formula variable has no value of its own in the flow file: the one the run computed for it
+    const json computed = vars ? vars->values() : json::object();
     for (const auto& v : start.variables.is_array() ? start.variables : json::array()) {
       if (!v.is_object()) continue;
       const std::string name = opt_text(v, "name");
-      pbr::Parameter p{.kind = "variable", .name = name, .value = datum(v.value("value", json()))};
+      json had = v.value("value", json());
+      if (had.is_null())
+        if (const auto it = computed.find(name); it != computed.end()) had = *it;
+      pbr::Parameter p{.kind = "variable", .name = name, .value = datum(had)};
       if (const std::string unit = opt_text(v, "unit"); !unit.empty()) p.unit = unit;
       p.path = name;
       if (const std::string expr = opt_text(v, "expr"); !expr.empty()) p.description = "= " + expr;

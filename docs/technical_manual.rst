@@ -707,7 +707,7 @@ the run's messages and its samples, as a ``Records`` sink, and writes them as th
 finishes). A new run removes the oldest past ``kKeptRuns`` (3), a crash's folder too. The session makes one for every
 ``graph.run``; ``run_starter`` (a headless ``--run``) one for its run, and zips it to ``PAPERBOAT_RESULTS`` when the
 CLI's ``--results`` set it (``run <flow.psf> --results <file>``, ``open <flow.psf> --run --results <file>``); a
-headless run asked for a file that it couldn't write fails. Such a run does not echo the station's JSON lines (each sample is in the file): ``StationManager`` passes on only the run's ``run.finished``, its warnings and errors, and prints ``results: <file>`` when the run is done; ``--verbose`` passes every line on, as the station host check (``scripts/station_host_check.py``) needs to compare them with the file.
+headless run asked for a file that it couldn't write fails. Such a run does not echo the station's JSON lines (each sample is in the file; from 0.5.1): ``StationManager`` passes on only the run's ``run.finished``, its warnings and errors (an error to stderr), and prints ``results: <file>`` when the run is done, failed or not, if it wrote the file; ``--verbose`` passes every line on, as the station host check (``scripts/station_host_check.py``) needs to compare them with the file.
 
 - **Tables.** A series is a monitor input (``node``, or ``node.port`` for a Scope's), as JulixBase's ``FlowRun``
   names it. The series first sampled at one time make a table (``main``, then ``main2``…), its columns in id order,
@@ -851,7 +851,7 @@ Each package's catalog is what ``paperboat-catalog`` prints for a descriptor imp
 note per block, ``<package>/blocks/<type>.md``, at the Sphinx site's paths: its description, its ports and its
 params from the catalog, the prose in its folder's ``doc.rst`` (or ``doc.md``; a block with no folder of its own, ``docs/blocks/<type>.rst``), and the block drawn by the kit's ``flowPreviewSvg`` on
 a one-block flow with the catalog's ports, as ``<type>-light.svg`` and ``<type>-dark.svg``, which the reader shows as
-one picture in its theme. A package's ``docs/index.rst`` (or ``.md``) is its page when it has one; the reStructuredText the toolkits keep for Sphinx is converted to Markdown for the hub, and a construct the converter lacks fails the command. It fails, writing nothing, when
+one picture in its theme. A package's ``docs/index.rst`` (or ``.md``) is its page when it has one; the reStructuredText the toolkits keep for Sphinx is converted to Markdown for the hub (from 0.5.1: the package's page keeps all its prose, as the Sphinx site has it), and a construct the converter lacks fails the command. It fails, writing nothing, when
 a drawing's ports aren't its catalog's. CI's engine job makes it from every built-in package and checks its export;
 ``web/test/toolkitDocs.test.ts`` keeps a fixture toolkit's hub (``web/test/fixtures/toolkit``).
 
@@ -861,6 +861,7 @@ Working on the code
 - From 0.5.0 the engine's help, usage lines and messages name ``simplicial`` (``simplicial new``, ``simplicial start <station>``),
   not ``paperboat``: ``paperboat`` is the platform's CLI and runs only the commands ``commands.toml`` lists, while
   ``simplicial <command>`` reaches every one.
+  From 0.5.1 so do ``--version``, the scratchpad's start line and the web app's.
 - ``ARCHITECTURE.md`` maps the code: what each folder holds, how data moves, and where to make common changes.
   ``scripts/README.md`` lists every script and what CI runs.
 - From 0.4.1 the repository is formatted and linted with Biome (TypeScript, JavaScript, CSS and JSON) and

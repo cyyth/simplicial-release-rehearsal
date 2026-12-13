@@ -1909,7 +1909,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (cmd == "--version" || cmd == "-v" || cmd == "version") {
-    std::cout << "paperboat " << tui::kVersion << "\n";
+    std::cout << "simplicial " << tui::kVersion << "\n";
     return 0;
   }
 

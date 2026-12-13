@@ -2170,6 +2170,37 @@ TEST_CASE("paperboat open validates project file and station") {
        std::to_string(core::StationManager::find_free_port(23000, 23999))});
   CHECK(res11.exit_code == 0);
   CHECK(res11.stdout_text.find("\"type\":\"signal\"") != std::string::npos);
+  // a run that failed after writing its file still says where it is (its log and what made it are the useful part), and
+  // says what went wrong on stderr; a file left by an earlier run is not this run's
+  const auto port_for_run = [] { return std::to_string(core::StationManager::find_free_port(23000, 23999)); };
+  fs::remove(results);
+  script(
+      "mkdir -p \"$(dirname \"$PAPERBOAT_RESULTS\")\" && echo results > \"$PAPERBOAT_RESULTS\"\n"
+      "echo '{\"type\":\"log\",\"level\":\"error\",\"text\":\"boom\"}'\n"
+      "echo '{\"type\":\"run.finished\",\"run\":\"run-1\",\"status\":\"failed\"}'\n"
+      "exit 1");
+  const auto res12 = core::ProcessRunner::run_sync({cli.string(), "run", valid_proj.string(), "--no-build", "--results",
+                                                    results.string(), "--port", port_for_run()});
+  INFO(res12.stdout_text << res12.stderr_text);
+  CHECK(res12.exit_code == 1);
+  CHECK(res12.stdout_text.find("results: " + fs::absolute(results).lexically_normal().string()) != std::string::npos);
+  CHECK(res12.stdout_text.find("boom") == std::string::npos);
+  CHECK(res12.stderr_text.find("boom") != std::string::npos);
+  CHECK(res12.stdout_text.find("\"run.finished\"") != std::string::npos);
+  script("exit 1");  // it wrote nothing: the file is the earlier run's
+  const auto res13 = core::ProcessRunner::run_sync({cli.string(), "run", valid_proj.string(), "--no-build", "--results",
+                                                    results.string(), "--port", port_for_run()});
+  CHECK(res13.exit_code == 1);
+  CHECK(res13.stdout_text.find("results: ") == std::string::npos);
+  // a station that says why it stopped (a results file it can't write): said once, as the station said it
+  script("echo 'error: no results written to somewhere' >&2\nexit 1");
+  const auto res14 = core::ProcessRunner::run_sync({cli.string(), "run", valid_proj.string(), "--no-build", "--results",
+                                                    results.string(), "--port", port_for_run()});
+  INFO(res14.stdout_text << res14.stderr_text);
+  CHECK(res14.exit_code == 1);
+  const std::string said = res14.stdout_text + res14.stderr_text;
+  CHECK(said.find("no results written to somewhere") != std::string::npos);
+  CHECK(said.find("no results written to somewhere") == said.rfind("no results written to somewhere"));
   auto res8 = core::ProcessRunner::run_sync({cli.string(), "open", valid_proj.string(), "--results", results.string()});
   CHECK(res8.exit_code == 2);
   CHECK(res8.stderr_text.find("--results needs a run that ends") != std::string::npos);
@@ -2247,6 +2278,22 @@ TEST_CASE("every command in the table is in the help menu and the prompt's help"
     INFO("command: " << name);
     CHECK(help.find("  " + name) != std::string::npos);  // a line of the manual starts with it
   }
+}
+
+TEST_CASE("the version and the usage paperboat shows name simplicial and every option of a headless run") {
+  const fs::path cli = find_cli();
+  REQUIRE(fs::is_regular_file(cli));
+  CHECK(core::ProcessRunner::run_sync({cli.string(), "--version"}).stdout_text.starts_with("simplicial "));
+  const auto table =
+      nlohmann::json::parse(core::ProcessRunner::run_sync({cli.string(), "commands", "--json"}).stdout_text);
+  int seen = 0;
+  for (const auto& c : table)
+    if (c["name"] == "run" || c["name"] == "open") {
+      ++seen;
+      INFO("command: " << c["name"]);
+      CHECK(c.dump().find("--verbose") != std::string::npos);  // as the engine's own help lists it
+    }
+  CHECK(seen == 2);
 }
 
 TEST_CASE("start, stop and restart are one command each, and run no longer aliases start") {

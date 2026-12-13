@@ -11,6 +11,8 @@ engine=$here/simplicial-engine
 export PAPERBOAT_ROOT="$root"  # this app, not a checkout the folder happens to be in
 
 case $1 in
+  # answers and ends: not the app server (every other -word is its option)
+  -h | --help | -v | --version) exec "$engine" "$@" ;;
   "" | -* | /* | . | ./* | .. | ../*)
     folder= port=30471
     while [ $# -gt 0 ]; do

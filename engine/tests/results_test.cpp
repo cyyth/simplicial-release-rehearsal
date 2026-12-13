@@ -67,11 +67,11 @@ struct Ran {
 
 // A run of `graph` on the rig, its results spooled in `spool` (and zipped at `target`)
 Ran run_into(const fs::path& spool, const json& graph, const fs::path& station_dir = {}, const fs::path& flow = {},
-             const fs::path& target = {}) {
+             const fs::path& target = {},
+             const json& variables = json::array({{{"name", "gain"}, {"type", "number"}, {"value", 2.5}}})) {
   const core::Station cfg{
       .engine = "rig", .catalog = &rig::catalog(), .run = {.dt = 0.01, .duration = 1.0, .real_time = false}};
   const json station = json::parse(rig::catalog().station);
-  const json variables = json::array({{{"name", "gain"}, {"type", "number"}, {"value", 2.5}}});
   core::ResultsStart start{.run = "run-1",
                            .engine = "rig",
                            .station_dir = station_dir,
@@ -219,6 +219,28 @@ TEST_CASE("parameters.csv records the value a variable or a formula gave, not th
   CHECK(std::get<std::string>(kp->value) == "2.5");
   CHECK(kd->type == "f64");
   CHECK(std::get<std::string>(kd->value) == "5");
+  fs::remove_all(spool);
+}
+
+TEST_CASE("parameters.csv gives a formula variable the value the run computed for it") {
+  const fs::path spool = fresh_dir("paperboat_results_formula_variable");
+  const json variables = json::array({{{"name", "gain"}, {"type", "number"}, {"value", 2.5}},
+                                      {{"name", "k"}, {"type", "number"}, {"expr", "2 * gain"}}});
+  const Ran ran = run_into(spool, json::parse(rig::catalog().graph), {}, {}, {}, variables);
+  REQUIRE(ran.status == "done");
+  const auto params = pbr::Results::open(ran.folder).parameters();
+  const pbr::Parameter* gain = nullptr;
+  const pbr::Parameter* k = nullptr;
+  for (const auto& p : params) {
+    if (p.kind == "variable" && p.name == "gain") gain = &p;
+    if (p.kind == "variable" && p.name == "k") k = &p;
+  }
+  REQUIRE(gain != nullptr);
+  REQUIRE(k != nullptr);
+  CHECK(std::get<std::string>(gain->value) == "2.5");
+  CHECK(k->type == "f64");
+  CHECK(std::get<std::string>(k->value) == "5");  // the formula's, not an empty cell
+  CHECK(k->description == "= 2 * gain");
   fs::remove_all(spool);
 }
 

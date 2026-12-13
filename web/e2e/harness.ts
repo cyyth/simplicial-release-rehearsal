@@ -108,6 +108,18 @@ export const port = () => 20000 + Math.floor(Math.random() * 10000);
 // each browser spawnBrowser started, by its DevTools port: what it said on stderr, for connect to tell why it didn't start
 const browsers = new Map<number, { child: ChildProcess; said: () => string }>();
 
+// what a browser's message carries of its stderr: the first words (where a FATAL line is) and the last (the end of a
+// stack dump), when it said more than both
+const SAID_HEAD = 2000;
+const SAID_TAIL = 2000;
+
+/** How a process ended, for a message: its exit code, or the signal that killed it. A Chromium that aborts (on "Socket
+ *  path too long", say) has no exit code: Node reports `signalCode` and `exitCode` is `null`. */
+export function howEnded(k: ChildProcess) {
+  if (k.signalCode !== null) return ` (it was killed by ${k.signalCode})`;
+  return k.exitCode !== null ? ` (it exited with ${k.exitCode})` : "";
+}
+
 /** A page over CDP: evaluate, wait for, type, press. */
 export async function connect(debug: number) {
   let url = "";
@@ -117,7 +129,7 @@ export async function connect(debug: number) {
     const b = browsers.get(debug);
     // a browser that has already ended won't come up: say what it said (a FATAL line, say "Socket path too long" when
     // the sandbox's real path is long: the sandbox then needs a shorter one), not only that it didn't start
-    if (b && b.child.exitCode !== null) break;
+    if (b && (b.child.exitCode !== null || b.child.signalCode !== null)) break;
     try {
       url =
         (
@@ -132,9 +144,8 @@ export async function connect(debug: number) {
   }
   if (!url) {
     const b = browsers.get(debug);
-    const how = b?.child.exitCode != null ? ` (it exited with ${b.child.exitCode})` : "";
     const said = b?.said().trim();
-    assert.fail(`the browser didn't start${how}${said ? `. It said:\n${said.slice(-2000)}` : ""}`);
+    assert.fail(`the browser didn't start${b ? howEnded(b.child) : ""}${said ? `. It said:\n${said}` : ""}`);
   }
   const ws = new WebSocket(url);
   await new Promise((r, j) => {
@@ -291,11 +302,19 @@ export function spawnBrowser(tmp: string, debug: number) {
     // stderr is kept (not ignored): Chromium says why it can't start there, e.g. "Socket path too long"
     { stdio: ["ignore", "ignore", "pipe"] },
   );
-  let err = "";
+  // the first words are kept as well as the last: the FATAL line is the first of a long stack dump
+  let first = "";
+  let last = "";
+  let all = 0;
   child.stderr?.on("data", (d) => {
-    err = (err + d).slice(-8000);
+    all += String(d).length;
+    if (first.length < SAID_HEAD + SAID_TAIL) first = (first + d).slice(0, SAID_HEAD + SAID_TAIL);
+    last = (last + d).slice(-SAID_TAIL);
   });
-  browsers.set(debug, { child, said: () => err });
+  browsers.set(debug, {
+    child,
+    said: () => (all <= SAID_HEAD + SAID_TAIL ? first : `${first.slice(0, SAID_HEAD)}\n[...]\n${last}`),
+  });
   return child;
 }
 

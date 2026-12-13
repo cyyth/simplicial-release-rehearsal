@@ -14,7 +14,20 @@ for image in $(grep -o '\(src\|srcset\)="[^"]*"' "$here/simplicial/README.md" | 
   case $image in http*) continue ;; esac
   [ -f "$here/simplicial/$image" ] || { echo "the README refers to $image, which the release doesn't have"; exit 1; }
 done
+# and it says which Simplicial this is and the Paperboat it needs, and links no folder the release doesn't carry
+version=$(sed -n 's/^project(paperboat VERSION \([0-9.]*\).*/\1/p' "$(dirname "$0")/../CMakeLists.txt")
+grep -q "This is Simplicial $version\.\*\* It needs Paperboat [0-9.]* or newer" "$here/simplicial/README.md" ||
+  { echo "the release's README doesn't name Simplicial $version and the Paperboat it needs"; exit 1; }
+for link in $(grep -o ']([^)#]*)' "$here/simplicial/README.md" | sed 's/^](//; s/)$//'); do
+  case $link in http*) continue ;; esac
+  [ -e "$here/simplicial/$link" ] || { echo "the README links $link, which the release doesn't have"; exit 1; }
+done
 export PAPERBOAT_RUNTIME_DIR="$here/rt" PAPERBOAT_HOME="$here/home"  # this test's stations only
+# --help and --version answer and end, they don't start the app server
+for flag in --help --version; do
+  timeout 30 "$here/simplicial/bin/simplicial" $flag > "$here/flag.log" 2>&1 || { echo "simplicial $flag didn't answer and end"; cat "$here/flag.log"; exit 1; }
+done
+grep -q "^simplicial $version" "$here/flag.log" || { echo "simplicial --version says: $(cat "$here/flag.log")"; exit 1; }
 port=$((20000 + $$ % 10000))  # below the ephemeral range (32768+), clear of Paperboat's own (30471, 513xx, 592xx)
 (cd "$here/elsewhere" && exec "$here/simplicial/bin/paperboat-scratchpad" --port $port) > "$here/running.log" 2>&1 &
 running=$!

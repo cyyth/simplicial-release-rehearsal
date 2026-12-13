@@ -202,7 +202,7 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
       StationManager::unregister_running_station(page_port);
       std::_Exit(0);
     });
-  std::cout << "Paperboat web app on http://localhost:" << port << "/  (Ctrl+C stops it)" << std::endl;
+  std::cout << "Simplicial web app on http://localhost:" << port << "/  (Ctrl+C stops it)" << std::endl;
   server.wait();
   StationManager::unregister_running_station(port);
   return 0;

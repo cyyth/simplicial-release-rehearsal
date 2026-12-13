@@ -1,7 +1,7 @@
 {
   "schema": "paperboat-help-ids/1",
   "app": "simplicial",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "ids": [
     {
       "id": "simplicial.page.start",

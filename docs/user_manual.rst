@@ -196,7 +196,7 @@ tables, what made the run, as much as there is:
    $ paperboat run flows/motor-step.psf --results runs/motor-step.pbr
    $ paperboat open flows/motor-step.psf --run --results runs/motor-step.pbr
 
-The file is the zip form, made when the run ends; a run that can't write it exits with 1. The samples are in the file, not on the screen: the command prints how the run ended, a warning or an error of the run, and the file's path (``--verbose`` prints every message too). From 0.5.1 the path is printed when the run failed as well (its file holds the log and what made it), an error of the run goes to the error output, and a file that can't be written is reported once. In Julia,
+The file is the zip form, made when the run ends; a run that can't write it exits with 1. The samples are in the file, not on the screen: the command prints how the run ended, a warning or an error of the run, and the file's path. From 0.5.1 the path is printed when the run failed as well (its file holds the log and what made it), an error of the run goes to the error output, and a file that can't be written is reported once; ``--verbose`` prints every message of the station too. In Julia,
 ``load_results("runs/motor-step.pbr")`` (JulixBase) reads it; unzipped, a spreadsheet opens each table.
 
 Runtimes and toolkits

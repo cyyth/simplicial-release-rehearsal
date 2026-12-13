@@ -724,7 +724,8 @@ headless run asked for a file that it couldn't write fails. Such a run does not 
   sends ``run.seeds`` (each block's, in id order), which ``[[seed]]`` keeps as ``<node>.seed``. A story's block made
   again when a path arrives draws again, unreported.
 - **What made it.** ``parameters.csv``: the variables (``variable``), every node's ``params`` (``parameter``), the
-  station objects' ``props`` (``prop``) and the run's settings (``setting``), as the run was given them;
+  station objects' ``props`` (``prop``) and the run's settings (``setting``), with the value the run had (from 0.5.1: a param or prop given by a
+  variable or a formula has the value it got, not the reference, and a formula variable has the value the run computed);
   ``[results.solver]``: the settings, the solver's options flattened. ``events.csv``: ``monitor.state`` (kind
   ``monitor``), ``node.state`` running, done and failed (``state``), and the stop. ``log.csv``: ``log`` messages,
   the first 10 000 and the last 1 000. ``[[component]]``: the station's module (the station host's ``--module``,

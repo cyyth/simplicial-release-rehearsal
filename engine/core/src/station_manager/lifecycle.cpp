@@ -6,6 +6,22 @@ namespace paperboat::core {
 
 using namespace station_manager_detail;
 
+namespace {
+
+// A station's JSON line that a headless run writing its results file still prints: how the run ended, and a warning
+// or an error of its own. Every other message (each sample, each state) is in the file.
+bool is_attention(std::string_view line) {
+  const auto m = nlohmann::json::parse(line, nullptr, false);
+  if (!m.is_object()) return true;  // not a message: said as it is
+  const std::string type = m.value("type", "");
+  if (type == "run.finished") return true;
+  if (type != "log") return false;
+  const std::string level = m.value("level", "");
+  return level == "warn" || level == "error";
+}
+
+}  // namespace
+
 StationKind StationManager::detect_station_kind(const fs::path& path) {
   if (fs::is_regular_file(path)) {
     if (path.filename() == "server.py") return StationKind::Python;
@@ -246,9 +262,21 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
   const std::string domain_name = is_prebuilt_wb ? "scratchpad" : dir.filename().string();
   // Flushed per line: when stdout is a pipe (the console, a log file) lines still come live.
   std::string last_error;  // the station's last `error: …` line: why it stopped, for the window waiting on it
-  auto log_cb = [domain_name, &last_error](std::string_view stream, std::string_view line) {
+  // A headless run that writes its results file (`run <flow.psf> --results`) has every sample and message in it: the
+  // station's JSON lines are not echoed (only a warning or an error of the run's), so stdout says what ran and where
+  // the file is, not one line per sample; --verbose prints them all.
+  const bool results_file = opts.run && !opts.results.empty() && !opts.verbose;
+  auto log_cb = [domain_name, results_file, &last_error](std::string_view stream, std::string_view line) {
+    if (results_file && stream != "stderr" && line.starts_with('{') && !is_attention(line)) return;
     (stream == "stderr" ? std::cerr : std::cout) << "[" << domain_name << "] " << line << std::endl;
     if (line.starts_with("error: ")) last_error = line.substr(7);
+  };
+  // The headless run is over: where its results are, when it wrote them
+  const auto ended = [&](int code) {
+    std::error_code ec;
+    if (results_file && code == 0 && fs::is_regular_file(opts.results, ec))
+      std::cout << "results: " << fs::absolute(opts.results, ec).lexically_normal().string() << std::endl;
+    return code;
   };
 
   // Where this start is, for `paperboat status` (pb#332): each stage as it begins, gone when this
@@ -377,7 +405,7 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     };
     with_options();
 
-    std::cout << "paperboat running " << shown << " on " << ws_url(port) << std::endl;
+    std::cout << "simplicial running " << shown << " on " << ws_url(port) << std::endl;
     // Say we supervise: the station asks to be started again when it is rebuilt, instead of
     // spawning a replacement that our kill-on-close job would take down with us.
     std::vector<std::pair<std::string, std::string>> env = run_env(manifest, opts);
@@ -391,7 +419,7 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     now_at("starting", "waiting");
     for (;;) {
       const int code = ProcessRunner::run_stream(args, run_cwd, env, log_cb);
-      if (code != core::kRestartExit) return code != 0 && !last_error.empty() ? failed(last_error) : code;
+      if (code != core::kRestartExit) return code != 0 && !last_error.empty() ? failed(last_error) : ended(code);
       std::cout << "restarting " << shown << "…" << std::endl;
       if (!native) {  // its module again: built now if it went stale meanwhile
         if (const auto why = in_host()) return failed(*why);
@@ -415,13 +443,13 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     std::vector<std::pair<std::string, std::string>> env = run_env(manifest, opts);
     env.emplace_back(core::kSupervisedEnv, "1");
     env.emplace_back(core::kServerIdEnv, core::fresh_server_id());  // the same through its restarts, as above
-    std::cout << "paperboat running " << manifest.run << " (" << manifest.language << ") on " << ws_url(port)
+    std::cout << "simplicial running " << manifest.run << " (" << manifest.language << ") on " << ws_url(port)
               << std::endl;
     now_at("starting", "waiting");
     for (;;) {
       const int code = ProcessRunner::run_stream(args, dir, env, log_cb);
       // a runtime paperboatd can't give (no backend, a broken podman): said, not waited on forever (a stop says nothing)
-      if (code != core::kRestartExit) return code != 0 && !last_error.empty() ? failed(last_error) : code;
+      if (code != core::kRestartExit) return code != 0 && !last_error.empty() ? failed(last_error) : ended(code);
       std::cout << "restarting " << manifest.run << "…" << std::endl;
     }
   }

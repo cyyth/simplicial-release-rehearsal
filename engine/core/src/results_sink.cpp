@@ -13,6 +13,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -32,6 +33,7 @@
 #include <paperboat/toolkit/installer.hpp>
 #include <paperboat/toolkit/platform.hpp>
 #include <paperboat/toolkit/self.hpp>
+#include <paperboat/toolkit/variables.hpp>
 
 #ifndef PAPERBOAT_VERSION  // set by engine/core/CMakeLists.txt from the project version
 #define PAPERBOAT_VERSION "0.0.0-dev"
@@ -192,6 +194,24 @@ std::optional<pbr::Value> toml_value(const json& v) {
   if (v.is_number()) return pbr::Value(v.get<double>());
   if (v.is_string()) return pbr::Value(v.get<std::string>());
   return std::nullopt;
+}
+
+// A param's (or prop's) value as the run had it: a {"var"} or {"expr"} reference is its variable's value or the
+// formula's, not the reference. A reference that does not resolve (the run failed on it, and says so) stays as written.
+json value_the_run_had(const std::optional<toolkit::Variables>& vars, const std::string& key, const json& given) {
+  if (!vars || !toolkit::is_reference(given)) return given;
+  try {
+    toolkit::ParamDef def;  // only its id and type are read: a formula is a number, a variable fits any type
+    def.id = key;
+    if (given.contains("var") && given["var"].is_string()) {
+      const json values = vars->values();
+      const auto it = values.find(given["var"].get<std::string>());
+      return it == values.end() ? given : *it;
+    }
+    return vars->value_for(given, def, "");
+  } catch (const std::exception&) {
+    return given;
+  }
 }
 
 std::string opt_text(const json& object, const char* key) {
@@ -467,6 +487,12 @@ struct RunResults::State {
   // the value it ran with
   void parameters() {
     std::vector<pbr::Parameter> rows;
+    std::optional<toolkit::Variables> vars;  // to resolve the references in params and props
+    try {
+      vars.emplace(start.variables.is_array() ? start.variables : json::array());
+    } catch (const std::exception&) {
+      vars.reset();  // variables that do not hold: the run said so, and its params stay as written
+    }
     for (const auto& v : start.variables.is_array() ? start.variables : json::array()) {
       if (!v.is_object()) continue;
       const std::string name = opt_text(v, "name");
@@ -482,7 +508,10 @@ struct RunResults::State {
       const auto params = n.find("params");
       if (params == n.end() || !params->is_object()) continue;
       for (const auto& [key, value] : params->items())
-        rows.push_back({.kind = "parameter", .name = key, .value = datum(value), .path = id + "." + key});
+        rows.push_back({.kind = "parameter",
+                        .name = key,
+                        .value = datum(value_the_run_had(vars, key, value)),
+                        .path = id + "." + key});
     }
     const json objects = start.station.is_object() ? start.station.value("objects", json::array()) : json::array();
     for (const auto& o : objects) {
@@ -491,7 +520,8 @@ struct RunResults::State {
       const auto props = o.find("props");
       if (props == o.end() || !props->is_object()) continue;
       for (const auto& [key, value] : props->items())
-        rows.push_back({.kind = "prop", .name = key, .value = datum(value), .path = id + "." + key});
+        rows.push_back(
+            {.kind = "prop", .name = key, .value = datum(value_the_run_had(vars, key, value)), .path = id + "." + key});
     }
     if (start.settings.is_object())
       for (const auto& [key, value] : start.settings.items()) {

@@ -45,3 +45,8 @@ the linter's safe fixes. `npm run format:check` and `npm run lint` run one half.
 | `package_station.py` | pack and verify a station package (.pst); packs a station's module (`station.wasm`, with its `station.wasm.json`), never one built from older sources, and names it in `PACKAGE.json`'s `module` (#256); for a C++ station it builds a missing or stale one first with `paperboat module build`, and refuses without podman or docker (paperboat#300) | `--help` |
 | `sandbox.sh -- <command>...` | a command against a private podman store, paperboatd (`PAPERBOAT_RUNTIME_DIR`), `PAPERBOAT_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `TMPDIR` and `HOME` (new hubs' `~/Documents/paperboat`, `XDG_DOCUMENTS_DIR`): the sandbox you are in, else this checkout's own in `~/.cache/pbs/<id>`, with its `XDG_RUNTIME_DIR` in `/run/user/<uid>/pb-sandbox` (paperboat's `scripts/sandbox.sh`, kept the same) | `npm test`, `npm run e2e` and `test.sh` run in it; a test that starts paperboatd refuses to run outside one (`sandbox.sh --check`) |
 | `sandbox-test.sh` | the guard's own test: with nothing set, `--check` refuses and `--` makes a sandbox where nothing is yours | `npm test` (`web/test/sandbox.test.ts`) |
+
+A sandbox you name (`sandbox.sh <dir> ...`) must be short and outside the checkout: Chromium refuses to start when the
+real path of its profile folder is over about 50 characters ("Socket path too long": the e2e says so, with what the
+browser printed), and a sandbox inside the checkout makes the e2e's stand-in CLI and ctest's installed-package test
+find the checkout's own files. The default, `sandbox.sh --` (`~/.cache/pbs/<id>`), is both.

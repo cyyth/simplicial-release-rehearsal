@@ -26,3 +26,5 @@ rm -rf "$stage"
 # Articula's exported ones do; the engine finds it beside its own bin/ (installer sdk_dir)
 cmake --install "$build" --prefix "$top" --component dev > /dev/null
 cd "$root" && cp -r protocol scripts commands.toml addons.toml LICENSE README.md "$top/"
+# the README's banners (its two images, light and dark), so the README shows them where it is unpacked
+mkdir -p "$top/.github" && cp -r .github/readme "$top/.github/"

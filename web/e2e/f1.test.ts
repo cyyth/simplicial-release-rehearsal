@@ -1,14 +1,16 @@
 // End to end: F1 in the page (paperboat-ui docs/export.md), as App has it (docs.ts f1Key). With the focus in a panel or
-// a dialog it opens that one's page in the docs (help/<id>.html, at "next" for a checkout); with nothing that has one,
-// Simplicial's docs. A refusal of the engine's (its id in X-Paperboat-Msg) is a toast whose Learn more opens the
+// a dialog it opens that one's page in the docs (help/<id>.html, at the release's own docs on its tag, else at "next");
+// with nothing that has one, Simplicial's docs. A refusal of the engine's (its id in X-Paperboat-Msg) is a toast whose Learn more opens the
 // engine's message's page. window.open is a stand-in that writes down where it was sent.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { missing, sleep, startApp, tempDir, testEnv } from "./harness.ts";
+import { docsVersion } from "@paperboatlab/ui/export/files";
+import { missing, ROOT, sleep, startApp, tempDir, testEnv } from "./harness.ts";
 
-const DOCS = "https://paperboatlab.org/docs/simplicial/next/";
+// the docs the page opens are the build's (web/scripts/build.ts): this release's on the commit of its tag, else "next"
+const DOCS = `https://paperboatlab.org/docs/simplicial/${docsVersion(ROOT)}/`;
 
 test("F1: the docs' page of the focused panel or dialog, else the docs; Learn more on an engine's refusal", {
   skip: missing,

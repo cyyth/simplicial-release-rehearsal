@@ -707,7 +707,7 @@ the run's messages and its samples, as a ``Records`` sink, and writes them as th
 finishes). A new run removes the oldest past ``kKeptRuns`` (3), a crash's folder too. The session makes one for every
 ``graph.run``; ``run_starter`` (a headless ``--run``) one for its run, and zips it to ``PAPERBOAT_RESULTS`` when the
 CLI's ``--results`` set it (``run <flow.psf> --results <file>``, ``open <flow.psf> --run --results <file>``); a
-headless run asked for a file that it couldn't write fails.
+headless run asked for a file that it couldn't write fails. Such a run does not echo the station's JSON lines (each sample is in the file): ``StationManager`` passes on only the run's ``run.finished``, its warnings and errors, and prints ``results: <file>`` when the run is done; ``--verbose`` passes every line on, as the station host check (``scripts/station_host_check.py``) needs to compare them with the file.
 
 - **Tables.** A series is a monitor input (``node``, or ``node.port`` for a Scope's), as JulixBase's ``FlowRun``
   names it. The series first sampled at one time make a table (``main``, then ``main2``…), its columns in id order,
@@ -849,9 +849,9 @@ descriptor:
 Each package's catalog is what ``paperboat-catalog`` prints for a descriptor importing it (or a file, ``--catalog
 <package>=<file.json>``); with no package named, every package of ``engine/toolkit/src`` (``--src``). The hub has a
 note per block, ``<package>/blocks/<type>.md``, at the Sphinx site's paths: its description, its ports and its
-params from the catalog, the prose in its folder's ``doc.md``, and the block drawn by the kit's ``flowPreviewSvg`` on
+params from the catalog, the prose in its folder's ``doc.rst`` (or ``doc.md``; a block with no folder of its own, ``docs/blocks/<type>.rst``), and the block drawn by the kit's ``flowPreviewSvg`` on
 a one-block flow with the catalog's ports, as ``<type>-light.svg`` and ``<type>-dark.svg``, which the reader shows as
-one picture in its theme. A package's ``docs/index.md`` is its page when it has one. It fails, writing nothing, when
+one picture in its theme. A package's ``docs/index.rst`` (or ``.md``) is its page when it has one; the reStructuredText the toolkits keep for Sphinx is converted to Markdown for the hub, and a construct the converter lacks fails the command. It fails, writing nothing, when
 a drawing's ports aren't its catalog's. CI's engine job makes it from every built-in package and checks its export;
 ``web/test/toolkitDocs.test.ts`` keeps a fixture toolkit's hub (``web/test/fixtures/toolkit``).
 

@@ -118,9 +118,10 @@ Start and stop (Paperboat and stations):
                              starting (launched, not answering yet), failed (and why: kept a
                              minute), running. --json is what a wait screen polls
   run [path | file.pst]      Start a station (the same options as start)
-  run <file.psf> [--results <file.pbr>]
+  run <file.psf> [--results <file.pbr>] [--verbose]
                              Run a saved flow once, headless (open <file.psf> --run); --results writes
-                             its results file (.pbr): every sample, and what made the run
+                             its results file (.pbr): every sample, and what made the run. It prints how
+                             the run ended and where the file is; --verbose also prints every message
   host <path> [--port <N>] [--run] [--psf <file>] [--var <key=val>]
                              Serve a Julia or Python station, its code in a runtime from paperboatd
                              (what run starts for one)
@@ -133,10 +134,11 @@ Stations:
   stations [--json]          List the stations you can run (built-in, toolkit examples, installed)
   build [path] [--clean]     Compile a C++ station (Python and Julia ones have nothing to compile)
   rebuild [path]             Clean and compile a C++ station (build --clean)
-  open <file.psf> [--run] [--port <N>] [--no-build] [--record <dir>] [--results <file.pbr>]
+  open <file.psf> [--run] [--port <N>] [--no-build] [--record <dir>] [--results <file.pbr>] [--verbose]
                              Open a saved Station's flow (.psf) with its station (--run: headless);
                              --record keeps each run as <dir>/record.json; with --run, --results
-                             writes the run's results file (.pbr)
+                             writes the run's results file (.pbr), and the run prints how it ended
+                             and where the file is, not every message (--verbose: all of them)
 
 Paperboat Web UI:
   web start|stop|restart     The same as start, stop and restart without a target
@@ -622,6 +624,8 @@ int cmd_open(const std::vector<std::string_view>& args) {
       opts.run = true;  // headless: the starter graph once, as `paperboat check` reads it
     } else if (a == "--no-build") {
       opts.build = false;
+    } else if (a == "--verbose") {
+      opts.verbose = true;  // with --results: every message of the run is printed too
     } else if (a == "--record") {
       if (i + 1 >= args.size()) {
         std::cerr << "error: --record takes a directory\n";
@@ -1572,7 +1576,7 @@ const std::vector<CommandSpec>& command_table() {
        "Open a saved Station's flow (.psf)",
        {},
        {},
-       {"--run", "--port", "--no-build", "--record", "--results"},
+       {"--run", "--port", "--no-build", "--record", "--results", "--verbose"},
        "psf"},
       {"new",
        paperboat::cli::cmd_new,

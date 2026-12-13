@@ -116,7 +116,7 @@ def flow_file(work: Path, bench: Path, fixture: str, station: str, solver: str, 
 
 def headless(engine: Path, station: Path, psf: Path, env: dict, results: Path | None = None) -> list[dict]:
     # the flow file opened headless, as `paperboat open <flow> --run` does: its station found at its path
-    asked = ["--results", str(results)] if results else []
+    asked = ["--results", str(results), "--verbose"] if results else []  # every message too: they are compared to the file
     r = subprocess.run([str(engine), "open", str(psf), "--run", *asked], env=env, cwd=station,
                        capture_output=True, text=True, timeout=600)
     if r.returncode != 0:

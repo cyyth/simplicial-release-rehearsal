@@ -9,6 +9,11 @@ rm -rf "$here" && mkdir -p "$here/lab" "$here/elsewhere" "$here/rt"
 "$(dirname "$0")/../../scripts/pack.sh" "$here/simplicial" "$build"
 # the release declares the kinds it installs, as paperboat reads them (paperboat#254)
 grep -q '^kind *= *"toolkit"' "$here/simplicial/addons.toml" || { echo "the release has no addons.toml declaring toolkits"; exit 1; }
+# the README's images are in the folder, as it refers to them
+for image in $(grep -o '\(src\|srcset\)="[^"]*"' "$here/simplicial/README.md" | sed 's/^[a-z]*="//; s/"$//'); do
+  case $image in http*) continue ;; esac
+  [ -f "$here/simplicial/$image" ] || { echo "the README refers to $image, which the release doesn't have"; exit 1; }
+done
 export PAPERBOAT_RUNTIME_DIR="$here/rt" PAPERBOAT_HOME="$here/home"  # this test's stations only
 port=$((20000 + $$ % 10000))  # below the ephemeral range (32768+), clear of Paperboat's own (30471, 513xx, 592xx)
 (cd "$here/elsewhere" && exec "$here/simplicial/bin/paperboat-scratchpad" --port $port) > "$here/running.log" 2>&1 &

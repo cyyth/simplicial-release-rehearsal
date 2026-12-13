@@ -105,12 +105,19 @@ export function cdpCalls(send: (message: string) => void, ms = CMD_MS) {
 // `web start` frees its port first, which would stop a running page server there
 export const port = () => 20000 + Math.floor(Math.random() * 10000);
 
+// each browser spawnBrowser started, by its DevTools port: what it said on stderr, for connect to tell why it didn't start
+const browsers = new Map<number, { child: ChildProcess; said: () => string }>();
+
 /** A page over CDP: evaluate, wait for, type, press. */
 export async function connect(debug: number) {
   let url = "";
   for (let i = 0; i < 240 && !url; i++) {
     // a minute: a loaded machine starts Chromium slowly
     await sleep(250);
+    const b = browsers.get(debug);
+    // a browser that has already ended won't come up: say what it said (a FATAL line, say "Socket path too long" when
+    // the sandbox's real path is long: the sandbox then needs a shorter one), not only that it didn't start
+    if (b && b.child.exitCode !== null) break;
     try {
       url =
         (
@@ -123,7 +130,12 @@ export async function connect(debug: number) {
       /* not up yet */
     }
   }
-  assert.ok(url, "the browser didn't start");
+  if (!url) {
+    const b = browsers.get(debug);
+    const how = b?.child.exitCode != null ? ` (it exited with ${b.child.exitCode})` : "";
+    const said = b?.said().trim();
+    assert.fail(`the browser didn't start${how}${said ? `. It said:\n${said.slice(-2000)}` : ""}`);
+  }
   const ws = new WebSocket(url);
   await new Promise((r, j) => {
     ws.onopen = r;
@@ -262,7 +274,7 @@ export function spawnBrowser(tmp: string, debug: number) {
   assert.ok(found, "no Chromium");
   const [bin, pre] = found;
   const flatpak = bin === "flatpak" ? [`--filesystem=${tmp}`] : [];
-  return spawn(
+  const child = spawn(
     bin,
     [
       ...pre.slice(0, 1),
@@ -276,8 +288,15 @@ export function spawnBrowser(tmp: string, debug: number) {
       "--no-first-run",
       "about:blank",
     ],
-    { stdio: "ignore" },
+    // stderr is kept (not ignored): Chromium says why it can't start there, e.g. "Socket path too long"
+    { stdio: ["ignore", "ignore", "pipe"] },
   );
+  let err = "";
+  child.stderr?.on("data", (d) => {
+    err = (err + d).slice(-8000);
+  });
+  browsers.set(debug, { child, said: () => err });
+  return child;
 }
 
 /** Waits until the page server on `port` answers, or fails after `ms`. */

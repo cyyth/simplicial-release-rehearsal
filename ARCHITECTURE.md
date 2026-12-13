@@ -196,7 +196,7 @@ on conditions: the page's `until` and `settled` (nothing moving), and `waitFor` 
 | A `simplicial` command | `commands.toml` (what users see), `bin/simplicial`, `engine/tools/simplicial_engine.cpp` |
 | A menu item or shortcut | `web/src/menus.ts`, then `npm run docs:export` (the docs list the keys) |
 | A message the user sees | `web/src/messages.ts`, then `npm run docs:export`, which also writes the engine's `said.hpp` |
-| A block's docs page | its catalog (description, ports, params) and its folder's `doc.md`; `web/scripts/toolkitDocs.ts` makes the toolkits' docs hub from them (`npm run docs:toolkits`) |
+| A block's docs page | its catalog (description, ports, params) and its folder's `doc.rst`; `web/scripts/toolkitDocs.ts` makes the toolkits' docs hub from them (`npm run docs:toolkits`) |
 | The Flow canvas, Board or Station page | `web/src/flow/`, `web/src/board/`, `web/src/station/` |
 | The flow file format | `web/src/project.ts` and `engine/core/src/flow_file.cpp` together, and [Flow files](docs/flow_files.rst) |
 | A CI step | the script in `scripts/` and `.github/workflows/ci.yml` |

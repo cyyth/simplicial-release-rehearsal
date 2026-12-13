@@ -2137,6 +2137,39 @@ TEST_CASE("paperboat open validates project file and station") {
   std::string results_seen;
   std::getline(seen_results, results_seen);
   CHECK(results_seen == fs::absolute(results).lexically_normal().string());
+  // what it prints: that it started (as simplicial, not paperboat), how the run ended, the run's own warning, and where
+  // the file is; not one line per sample, which the file has. Without --results every message is still printed.
+  script(
+      "mkdir -p \"$(dirname \"$PAPERBOAT_RESULTS\")\" && echo results > \"$PAPERBOAT_RESULTS\"\n"
+      "echo '{\"type\":\"signal\",\"node\":\"graph\",\"t\":0.5,\"v\":1.25}'\n"
+      "echo '{\"type\":\"log\",\"level\":\"warn\",\"text\":\"careful\"}'\n"
+      "echo '{\"type\":\"run.finished\",\"run\":\"run-1\",\"status\":\"done\"}'");
+  auto res9 = core::ProcessRunner::run_sync({cli.string(), "run", valid_proj.string(), "--no-build", "--results",
+                                             results.string(), "--port",
+                                             std::to_string(core::StationManager::find_free_port(23000, 23999))});
+  INFO(res9.stdout_text << res9.stderr_text);
+  CHECK(res9.exit_code == 0);
+  CHECK(res9.stdout_text.find("simplicial running ") != std::string::npos);
+  CHECK(res9.stdout_text.find("paperboat running") == std::string::npos);
+  CHECK(res9.stdout_text.find("careful") != std::string::npos);
+  CHECK(res9.stdout_text.find("\"run.finished\"") != std::string::npos);
+  CHECK(res9.stdout_text.find("\"type\":\"signal\"") == std::string::npos);
+  CHECK(res9.stdout_text.find("results: " + fs::absolute(results).lexically_normal().string()) != std::string::npos);
+  script("echo '{\"type\":\"signal\",\"node\":\"graph\",\"t\":0.5,\"v\":1.25}'");
+  const auto res10 =
+      core::ProcessRunner::run_sync({cli.string(), "open", valid_proj.string(), "--run", "--no-build", "--port",
+                                     std::to_string(core::StationManager::find_free_port(23000, 23999))});
+  CHECK(res10.stdout_text.find("\"type\":\"signal\"") != std::string::npos);
+  CHECK(res10.stdout_text.find("results: ") == std::string::npos);
+  // --verbose prints every message of such a run too
+  script(
+      "mkdir -p \"$(dirname \"$PAPERBOAT_RESULTS\")\" && echo results > \"$PAPERBOAT_RESULTS\"\n"
+      "echo '{\"type\":\"signal\",\"node\":\"graph\",\"t\":0.5,\"v\":1.25}'");
+  const auto res11 = core::ProcessRunner::run_sync(
+      {cli.string(), "run", valid_proj.string(), "--no-build", "--results", results.string(), "--verbose", "--port",
+       std::to_string(core::StationManager::find_free_port(23000, 23999))});
+  CHECK(res11.exit_code == 0);
+  CHECK(res11.stdout_text.find("\"type\":\"signal\"") != std::string::npos);
   auto res8 = core::ProcessRunner::run_sync({cli.string(), "open", valid_proj.string(), "--results", results.string()});
   CHECK(res8.exit_code == 2);
   CHECK(res8.stderr_text.find("--results needs a run that ends") != std::string::npos);

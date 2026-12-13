@@ -2,15 +2,15 @@
 //                              [--title <title>] [<package>...]
 // The toolkits' docs hub (toolkitDocs.ts, malachite#358) written to <out>, for `malachite hub site <out> <site> --check`.
 // Each package's catalog is what `paperboat-catalog` prints for a descriptor importing it (--engine), or a file
-// (--catalog); its prose is read from <src>/<package>/ (default engine/toolkit/src): docs/index.md and
-// <block>/doc.md. With no package named, every package of <src> with a toolkit.toml. <out> must be new, empty or a
+// (--catalog); its prose is read from <src>/<package>/ (default engine/toolkit/src): docs/index.rst (or .md) and
+// <block>/doc.rst (or .md), the built-in toolkits' own, as Markdown. With no package named, every package of <src> with a toolkit.toml. <out> must be new, empty or a
 // hub this wrote before (which it replaces). Fails, writing nothing, when a block can't be drawn as its catalog says.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { type Catalog, kitThemes, type Toolkit, toolkitHub } from "./toolkitDocs.ts";
+import { type Catalog, kitThemes, sourceProse, type Toolkit, toolkitHub } from "./toolkitDocs.ts";
 
 const root = path.join(import.meta.dirname, "../..");
 const { values: o, positionals } = parseArgs({
@@ -59,10 +59,7 @@ function catalogOf(name: string): Catalog {
 const toolkits: Toolkit[] = packages.map((name) => ({
   name,
   catalog: catalogOf(name),
-  prose: (file) => {
-    const p = path.join(o.src, name, file);
-    return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : undefined;
-  },
+  prose: sourceProse(path.join(o.src, name)),
 }));
 const hub = toolkitHub(toolkits, { title: o.title, themes: kitThemes() });
 

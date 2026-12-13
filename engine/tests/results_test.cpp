@@ -71,13 +71,14 @@ Ran run_into(const fs::path& spool, const json& graph, const fs::path& station_d
   const core::Station cfg{
       .engine = "rig", .catalog = &rig::catalog(), .run = {.dt = 0.01, .duration = 1.0, .real_time = false}};
   const json station = json::parse(rig::catalog().station);
+  const json variables = json::array({{{"name", "gain"}, {"type", "number"}, {"value", 2.5}}});
   core::ResultsStart start{.run = "run-1",
                            .engine = "rig",
                            .station_dir = station_dir,
                            .flow = flow,
                            .graph = graph,
                            .station = station,
-                           .variables = json::array({{{"name", "gain"}, {"value", 2.5}, {"unit", "N"}}}),
+                           .variables = variables,
                            .settings = core::settings_json(cfg.run),
                            .guaranteed = true,
                            .target = target,
@@ -93,7 +94,7 @@ Ran run_into(const fs::path& spool, const json& graph, const fs::path& station_d
     sink(samples);
   };
   ran.status = core::run(
-      "run-1", graph, station, cfg, [&](const json& m) { results.add(m); }, nullptr, {}, nullptr, nullptr, nullptr,
+      "run-1", graph, station, cfg, [&](const json& m) { results.add(m); }, nullptr, {}, nullptr, variables, nullptr,
       nullptr, nullptr, records);
   REQUIRE(results.error().empty());
   REQUIRE(results.finished());
@@ -194,6 +195,31 @@ TEST_CASE("a run spools its results: every sample in a table per time base, and 
   fs::remove_all(spool);
   fs::remove_all(station_dir);
   fs::remove_all(flow.parent_path());
+}
+
+TEST_CASE("parameters.csv records the value a variable or a formula gave, not the reference") {
+  const fs::path spool = fresh_dir("paperboat_results_references");
+  json graph = json::parse(rig::catalog().graph);
+  for (auto& n : graph["nodes"])
+    if (n["id"] == "pid-x") n["params"] = {{"kp", {{"var", "gain"}}}, {"kd", {{"expr", "2 * gain"}}}};
+  const Ran ran = run_into(spool, graph);  // the variables: gain 2.5
+  REQUIRE(ran.status == "done");
+  const auto params = pbr::Results::open(ran.folder).parameters();
+  const auto row = [&](const std::string& path) -> const pbr::Parameter* {
+    for (const auto& p : params)
+      if (p.kind == "parameter" && p.path == path) return &p;
+    return nullptr;
+  };
+  // read back, a value is its text and its type: the number the variable and the formula gave, not {"var":"gain"}
+  const auto* kp = row("pid-x.kp");
+  const auto* kd = row("pid-x.kd");
+  REQUIRE(kp != nullptr);
+  REQUIRE(kd != nullptr);
+  CHECK(kp->type == "f64");
+  CHECK(std::get<std::string>(kp->value) == "2.5");
+  CHECK(kd->type == "f64");
+  CHECK(std::get<std::string>(kd->value) == "5");
+  fs::remove_all(spool);
 }
 
 TEST_CASE("a random flow run again with the seed its results keep gives the same tables (#465)") {

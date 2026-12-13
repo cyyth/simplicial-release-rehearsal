@@ -5,9 +5,9 @@
 // drifts from the code. Pure but for reading the kit's stylesheets; toolkit-docs.ts writes the hub.
 //
 //   index.md                      the toolkits, in a toctree
-//   <package>/index.md            the toolkit: its docs/index.md when it has one, else its name; its blocks' page
+//   <package>/index.md            the toolkit: its docs/index.rst or .md when it has one, else its name; its blocks' page
 //   <package>/blocks/index.md     every block, by group, in a toctree
-//   <package>/blocks/<type>.md    the block: description, drawing, prose (<block>/doc.md), ports, params
+//   <package>/blocks/<type>.md    the block: description, drawing, prose (<block>/doc.rst or .md), ports, params
 //   <package>/blocks/<type>-light.svg, <type>-dark.svg
 //
 // Paths are the Sphinx site's (`toolkits/<package>/blocks/<type>.html`), so pages keep their addresses.
@@ -15,6 +15,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { flowPreviewSvg } from "@paperboatlab/ui/flowpreview";
+import { rstToMarkdown } from "./rst.ts";
 
 export type CatalogPort = {
   id: string;
@@ -41,6 +42,31 @@ export type CatalogBlock = {
   forms?: { name: string }[];
 };
 export type Catalog = { blocks: CatalogBlock[] };
+
+/** A package's prose, read from its source folder `dir` (engine/toolkit/src/<package>): `docs/index.md` or
+ *  `docs/index.rst`, and each block's `<block>/doc.md` or `<block>/doc.rst`, or `docs/blocks/<block>.rst` (a block that
+ *  has no folder of its own). The reStructuredText the built-in toolkits keep, which Sphinx reads, becomes Markdown. */
+export function sourceProse(dir: string): (file: string) => string | undefined {
+  const read = (rel: string) => {
+    const p = path.join(dir, rel);
+    return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : undefined;
+  };
+  const rst = (rel: string, level: number) => {
+    const text = read(rel);
+    return text === undefined ? undefined : rstToMarkdown(text, { level, file: path.join(dir, rel) });
+  };
+  return (file) => {
+    const doc = file.match(/^(.+)\/doc\.md$/)?.[1];
+    return (
+      read(file) ??
+      (file === "docs/index.md"
+        ? rst("docs/index.rst", 1)
+        : doc !== undefined
+          ? (rst(`${doc}/doc.rst`, 2) ?? rst(`docs/blocks/${doc}.rst`, 2))
+          : undefined)
+    );
+  };
+}
 
 /** A toolkit to document: its name, its catalog, and the prose written beside its blocks (`<package>/docs/index.md`
  *  and `<package>/<block>/doc.md`, read by `prose`; absent: none). */

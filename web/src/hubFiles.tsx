@@ -116,6 +116,7 @@ export function useHubFiles({
         open={fly}
         onClose={() => setFly(false)}
         name={ws.name}
+        keep={ws.hub ?? ws.root}
         load={() => listHub(rootOf(ws)!)}
         active={active}
         onOpen={openHubFile}

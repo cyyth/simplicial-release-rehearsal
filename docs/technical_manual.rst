@@ -337,7 +337,7 @@ the module. A block, numeric block or step is a proxy whose calls cross the wire
 give the module the station folder read-only and ``output/`` read-write, at their own paths. A module that fails to
 load falls back to a native plugin of the same name, and the load's message says so.
 
-**The scratchpad's folder** (from the next release). The scratchpad's plugins read the folder the page has open, read-only, and nothing else.
+**The scratchpad's folder** (from 0.5.0). The scratchpad's plugins read the folder the page has open, read-only, and nothing else.
 Its hello says ``workspace: true``, and the page then sends ``workspace`` (``folder``: the folder, or null on the
 Start page) on connect and whenever the folder changes. A run or an analysis makes its blocks inside a
 ``toolkit::OpenedFolder`` for that folder. A block of a WebAssembly plugin is made in a store of its plugin for that
@@ -651,7 +651,7 @@ checks that the module passes the tests; it doesn't compare its bits with native
 Results files
 -------------
 
-``engine/pbr/`` is ``paperboat::pbr`` (`simplicial#464 <https://github.com/paperboatlab/simplicial/issues/464>`_):
+From 0.5.0, ``engine/pbr/`` is ``paperboat::pbr`` (`simplicial#464 <https://github.com/paperboatlab/simplicial/issues/464>`_):
 the Paperboat container, ``.pbr``, and its first kind, results, as Paperboat's ``docs/pbr/`` specifies them
 (``container.md``, ``results.md``). It is the C++ one of the four libraries (the kit's TypeScript, JulixBase's
 Julia, paperboat's Python) held byte for byte to one set of conformance fixtures, and it needs nothing else of the
@@ -836,14 +836,14 @@ The behaviour behind them (F1, toasts, the message format) is the UI kit's, ``@p
 The toolkits' docs
 ------------------
 
-The toolkits' docs are a Malachite hub made from their catalogs
+From 0.5.0 the toolkits' docs are a Malachite hub made from their catalogs
 (`malachite#358 <https://github.com/paperboatlab/malachite/issues/358>`_), so a block's page never drifts from its
 descriptor:
 
 .. code-block:: console
 
    $ npm run docs:toolkits -- <out> --engine engine/build/tools/paperboat-catalog [<package>...]
-   8 toolkits, 101 blocks, to <out>
+   10 toolkits, 115 blocks, to <out>
    $ malachite hub site <out> <site> --check
 
 Each package's catalog is what ``paperboat-catalog`` prints for a descriptor importing it (or a file, ``--catalog
@@ -858,6 +858,9 @@ a drawing's ports aren't its catalog's. CI's engine job makes it from every buil
 Working on the code
 -------------------
 
+- From 0.5.0 the engine's help, usage lines and messages name ``simplicial`` (``simplicial new``, ``simplicial start <station>``),
+  not ``paperboat``: ``paperboat`` is the platform's CLI and runs only the commands ``commands.toml`` lists, while
+  ``simplicial <command>`` reaches every one.
 - ``ARCHITECTURE.md`` maps the code: what each folder holds, how data moves, and where to make common changes.
   ``scripts/README.md`` lists every script and what CI runs.
 - From 0.4.1 the repository is formatted and linted with Biome (TypeScript, JavaScript, CSS and JSON) and

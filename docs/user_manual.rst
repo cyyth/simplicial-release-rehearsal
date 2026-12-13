@@ -27,6 +27,12 @@ or pull a branch out of any of its wires: Ctrl-drag (or right-drag) the wire ont
 **Arrange** lays the blocks out left to right along their wires; a feedback wire runs back below them,
 branching off its output's line like any other.
 
+**Selecting** (from 0.5.0). Ctrl-drag (:kbd:`Cmd` on a Mac) on the canvas draws a selection rectangle, a thin line in the accent colour that
+is there only while you drag. Once you let go, no box is drawn round the selection: each selected block has a thin accent
+outline, and the wires selected with them are drawn in the accent colour, a little thicker, with their arrows, handles
+and remove keys. A bar above the selection names it (*2 blocks · 4 wires*) and offers Comment, Group and Delete. A
+click on one block selects it and draws its wires darker than the rest.
+
 Variables
 ~~~~~~~~~
 
@@ -162,7 +168,7 @@ dock's length and speed are the same settings.
 Run results
 ~~~~~~~~~~~
 
-**Every run keeps its results.** As a run goes, the engine writes its results file (``.pbr``, Paperboat's results
+**Every run keeps its results** (from 0.5.0). As a run goes, the engine writes its results file (``.pbr``, Paperboat's results
 format) into its cache, ``<PAPERBOAT_HOME>/cache/simplicial/runs/``, and keeps the last three runs there; a new run
 takes the place of the oldest. The file is the folder form while it is written and after (unzipped: each part a
 plain-text file you can open), so a run that stops on a crash leaves a file that reads up to where it stopped.
@@ -182,7 +188,7 @@ tables, what made the run, as much as there is:
 - copies of the flow file and of the station's text files (``station.toml``, ``descriptor.toml``, its code), 8 MiB
   in all; the station's module by its hash only.
 
-**From the command line,** a saved flow runs once, headless, and writes its results file where you say:
+**From the command line** (from 0.5.0), a saved flow runs once, headless, and writes its results file where you say:
 
 .. code-block:: console
 
@@ -260,10 +266,10 @@ The scratchpad and Python and Julia stations run such a toolkit's blocks in WebA
 a C++ station's module gives. A C++ station gets the toolkit from its module, as before. optimization's ``nlp`` says
 there that it needs Ipopt, as it does in a module: Ipopt doesn't build for WebAssembly. ``qp`` and ``lp`` run.
 
-From the next Simplicial release, a WebAssembly toolkit's blocks in the scratchpad read only the folder you have
+From 0.5.0, a WebAssembly toolkit's blocks in the scratchpad read only the folder you have
 open, read-only, and nothing else. A file param is relative to that folder, and a file outside it is refused, with a
 message that names the folder; it never falls back to the native plugin. Open the folder that holds the file first.
-With no folder open (the Start page), every file param is refused. In Simplicial 0.4.1 such a block opens no file in the
+With no folder open (the Start page), every file param is refused. Simplicial 0.4.1 opened no file for such a block in the
 scratchpad. A Python or Julia station gives the blocks its own folder read-only and ``output/`` read-write.
 
 Toolkits are also add-ons of Paperboat packages. Simplicial's ``addons.toml`` tells Paperboat that

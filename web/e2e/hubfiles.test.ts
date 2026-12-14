@@ -68,6 +68,15 @@ esac
       `document.activeElement?.closest(".hub-fly") && document.activeElement.classList.contains("file-row")`,
     );
     assert.equal(await run<string>(`document.querySelector(".ws-files").getAttribute("aria-expanded")`), "true");
+    // the card's head: Collapse all is in ⋯ (paperboat-ui#381), and runs from there
+    await mouse(`document.querySelector(".hub-fly-head .files-more-key")`);
+    await until(
+      "the ⋯ menu",
+      `[...document.querySelectorAll('[role=menuitem]')].some((i) => /Collapse all/.test(i.textContent))`,
+    );
+    await mouse(`[...document.querySelectorAll('[role=menuitem]')].find((i) => /Collapse all/.test(i.textContent))`);
+    await until("the menu closed", `!document.querySelector('[role=menu]')`);
+    assert.ok(await run<boolean>(`!!document.querySelector(".hub-fly")`), "the card stays open");
     // the run notch fits beside it, not under it
     // the tree from the bay's top to its foot; the run notch fits beside it, not under it, at a width where the notch's
     // own place (the bay's middle) is under the tree

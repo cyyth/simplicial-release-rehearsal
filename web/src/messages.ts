@@ -148,6 +148,17 @@ export const MESSAGES = msg([
     fix: "Save it when you are ready.",
   },
   {
+    id: "simplicial.msg.board-unreadable",
+    level: "warning",
+    from: "page",
+    title: "Opened {name} with the automatic Board",
+    detail: "its Board layout couldn't be read",
+    params: { name: "the flow" },
+    meaning:
+      "The flow file's `board` is not a layout the Board can place (a size or a place that is not a number, a card that is not an object, text where a list belongs). The flow opened, with the Board in its automatic order; the file is not changed until you save it, and Save then writes the layout you arrange.",
+    fix: "Arrange the Board and Save, or correct the `board` key in the .psf by hand.",
+  },
+  {
     id: "simplicial.msg.flow-without-station",
     level: "info",
     from: "page",

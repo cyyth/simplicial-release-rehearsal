@@ -141,9 +141,22 @@ test("damage is named by where it is", () => {
   );
   assert.match(bad({ ...base, flow, station_objects: { objects: [{ id: "x" }] } }), /station_objects\.objects\[0\]/);
   assert.match(bad({ ...base, flow, variables: [{ name: "x", type: "color" }] }), /variables\[0\]/);
-  assert.match(bad({ ...base, flow, board: {} }), /board\.instruments/);
+  // the Board's layout is read where it is used (boardLayout.ts), not refused here: the rest of the file still is
+  assert.match(bad({ ...base, flow, board: "x", run: { duration: "long" } }), /run\.duration/);
   assert.match(bad({ ...base, flow, run: { duration: "long" } }), /run\.duration/);
   assert.match(bad({ ...base, flow, run: { duration: "long" } }), /^it is damaged: /);
+});
+
+test("a malformed `board` key does not stop the flow opening: it is carried as it is, for the Board to read", () => {
+  const base = { paperboat: 0, station: "b" };
+  for (const board of ["x", 5, [], { instruments: "nope" }, { instruments: [null] }, { decorations: [null] }, {}]) {
+    const f = parseFlow(JSON.stringify({ ...base, flow, board }));
+    assert.deepEqual(f.board, board);
+    assert.deepEqual(f.flow, flow);
+  }
+  assert.equal("board" in parseFlow(JSON.stringify({ ...base, flow })), false);
+  assert.throws(() => parseFlow(JSON.stringify({ ...base, flow: "x", board: "x" })), /flow must be an object/);
+  assert.throws(() => parseFlow("nope"), /not JSON/);
 });
 
 // ---- format 1: the diff from the station's starter, and applying it back ----

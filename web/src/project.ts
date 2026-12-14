@@ -272,7 +272,21 @@ export const stationOf = (f: StationFlow | StationFlow0): StationRef =>
 
 /** A flow file's text as a project (format 1, or 0), or an error that says why not (for "Can't open x: …"); reading
  *  changes nothing. The check is the kit's, so Malachite says the same about a damaged file (paperboat-ui#101). */
-export const parseFlow = (text: string) => parseFile<StationFlow | StationFlow0>(text);
+export function parseFlow(text: string): StationFlow | StationFlow0 {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return parseFile<StationFlow | StationFlow0>(text); // says why
+  }
+  if (!isObj(data) || !("board" in data)) return parseFile<StationFlow | StationFlow0>(text);
+  // The Board's layout is read where it is used (board/boardLayout.ts: one the Board can't place opens the flow with
+  // the automatic layout, and says so), not here: the kit's check would refuse the whole file for it, and the page
+  // would show nothing but Start. The rest of the file is checked as ever.
+  const { board, ...rest } = data;
+  const doc = parseFile<StationFlow | StationFlow0>(JSON.stringify(rest));
+  return board === undefined ? doc : { ...doc, board: board as BoardLayout };
+}
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isText = (v: unknown): v is string => typeof v === "string";

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { arrange } from "@paperboatlab/ui/board";
-import { monitorsOf, readoutsOf, tapsOf } from "../src/board/boardWiring.ts";
+import { monitorIdsOf, monitorsOf, readoutsOf, tapsOf } from "../src/board/boardWiring.ts";
 import { registerInstrument } from "../src/board/host.ts";
 import { makeNode, makeWire } from "../src/flow/flowModel.ts";
 import type { BlockDef } from "../src/protocol.ts";
@@ -121,4 +121,18 @@ test("the hidden Board's readouts: the latest number of each one-input monitor, 
     ["d", 6, undefined],
   ]);
   assert.deepEqual(readoutsOf(monitors, {}), []);
+});
+
+test("a saved flow's monitors are the blocks whose type is one, before its canvas exists", () => {
+  const graph = {
+    nodes: [
+      { id: "p", type: "plant" },
+      { id: "shown", type: "display" },
+      { id: "lost", type: "no-such-block" },
+      { id: "other", type: "display" },
+    ],
+    edges: [],
+  };
+  assert.deepEqual(monitorIdsOf(graph, [plant, display]), ["shown", "other"]);
+  assert.deepEqual(monitorIdsOf(graph, []), [], "a catalogue without them knows none");
 });

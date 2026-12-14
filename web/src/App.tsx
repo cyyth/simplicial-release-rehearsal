@@ -64,8 +64,8 @@ import {
 import { useEdgesState, useNodesState, useReactFlow, type FitViewOptions } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BoardPanel } from "./board/BoardPanel.tsx";
-import { openingLayout, useBoardLayout } from "./board/boardLayout.ts";
-import { useBoardWiring } from "./board/boardWiring.ts";
+import { dropBrowserLayout, openingLayout, useBoardLayout } from "./board/boardLayout.ts";
+import { monitorIdsOf, useBoardWiring } from "./board/boardWiring.ts";
 import { useEngine } from "./engine.ts";
 import { runSpan, thinNote } from "./replay.ts";
 import { useNews } from "./news.ts";
@@ -319,10 +319,15 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       board: saved,
       run: runSettings,
     });
+  // The station whose browser copy of the Board layout the open flow took: it is removed when that flow is saved, not
+  // before (another flow opened first leaves it be).
+  const copyTaken = useRef("");
   /** Put a flow file in place on this station: its overrides applied to the starter (what doesn't fit kept apart), the
    *  canvas, the Board and the run settings. Without a station (?nostation), only what the file itself holds. A flow
-   *  with no Board layout takes the one the browser kept for this station before layouts moved into the flow file, once
-   *  (`browserBoard`: the browser's, so the flow has a change to save); `browser` false: not this one (Close file). */
+   *  with no Board layout takes the one the browser kept for this station before layouts moved into the flow file, when
+   *  it names one of the flow's monitors and the flow can be saved (`browserBoard`: the browser's, so the flow has a
+   *  change to save; the copy goes when it is saved); `browser` false: not this one (Close file). A `board` the Board
+   *  can't read opens the flow with the automatic layout, and says so. */
   const load = (
     doc: StationFlow | StationFlow0,
     at: OpenedFile | null,
@@ -343,10 +348,17 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     }
     setKept(misfits);
     setRunSettings(doc.run ?? {});
-    const board =
-      browser && !WITHOUT ? openingLayout(doc.board, state.engine) : { layout: doc.board, fromBrowser: false };
+    const board = openingLayout(
+      doc.board,
+      browser && !WITHOUT ? state.engine : "",
+      monitorIdsOf(doc.flow, state.blocks),
+      example,
+    );
+    copyTaken.current = board.fromBrowser ? state.engine : "";
     setBoard(board.layout);
     setFile(at);
+    if (board.unreadable)
+      notes.show(toast("simplicial.msg.board-unreadable", { name: at ? baseName(at.path) : "the flow" }));
     return { misfits, browserBoard: board.fromBrowser };
   };
   // Whether the project is saved, and unsaved work kept for a reload.
@@ -361,6 +373,12 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       setUntitled(s.name === "Untitled");
     },
   );
+  /** The flow is saved: the browser's old Board layout it took, if any, has found its home. */
+  const savedProject = () => {
+    project.saved();
+    if (copyTaken.current) dropBrowserLayout(copyTaken.current);
+    copyTaken.current = "";
+  };
   /** A failure as a toast: the catalogue's message (its `{error}`: what failed said), Learn more on its page. */
   const failed = (id: MessageId, err: unknown, params: Values = {}) => notes.show(failure(id, err, params));
   // the window on another station, or on its flow without one (stationSwitch.ts)
@@ -658,7 +676,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     setFile({ path: a.download });
     setRef(station);
-    project.saved();
+    savedProject();
   };
   /** Save as…: in a hub, our picker; else the system's dialog (its folder, or the hub that holds it, becomes the workspace), else a download. */
   const saveFileAs = async () => {
@@ -692,7 +710,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     const psf = flowFile(station);
     await writeFlow(root, path, { ...psf, flow: collapseLinks(psf.flow) });
     setRef(station);
-    project.saved();
+    savedProject();
     loadRecent();
     if (place) setHome({ ...place, at: root });
     const nameOf = (r: Root) => (r.hub ? hubOf(r.hub).name : baseName(r.folder!));

@@ -1,7 +1,7 @@
 // End to end: the Board's layout is the flow's (the figure Board's build plan, julix#224, stage 2: Simplicial on the
 // kit's Board, its layout in the flow file). Arranging marks the flow changed, Save writes the layout in the .psf, and
 // opened again the layout is back; nothing is kept in the browser. A flow with no layout takes the one the browser kept
-// for its station before (`paperboat.board:<station>`) once, then it is gone. And the kit's Board finds the cell under
+// for its station before (`paperboat.board:<station>`) when it names the flow's monitors, and it is gone once saved. And the kit's Board finds the cell under
 // the pointer in a Board scrolled down (the old one found it as if it never scrolled: simplicial#529).
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -173,7 +173,7 @@ test(
 );
 
 test(
-  "a flow with no layout takes the browser's old one for its station, once",
+  "a flow with no layout takes the browser's old one for its station when it is the flow's, and it stays until saved",
   { skip: missing, timeout: 240_000 },
   () =>
     inFolder(
@@ -181,27 +181,64 @@ test(
       { "own.psf": flow(OWN), "none.psf": flow(), "other.psf": flow() },
       async (page, open, folder) => {
         const { until, key, run } = page;
+        const put = (layout: object) =>
+          run(`localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(JSON.stringify(layout))})`);
         // a flow with its own layout: the browser's old copy (put there now, as the Board kept it before) stays
         await open("own.psf");
         const old = { columns: 6, instruments: [{ block: "time", size: "large", at: [2, 1] }] };
-        await run(`localStorage.setItem(${JSON.stringify(KEY)}, ${JSON.stringify(JSON.stringify(old))})`);
+        await put(old);
         await open("own.psf");
         assert.deepEqual(await area(page, "scope"), { col: 4, row: 0, w: 2, h: 2 });
         assert.deepEqual(await area(page, "time").then((a) => [a.w, a.h]), [1, 1]);
         assert.notEqual(await stored(page), null);
-        // a flow with none takes it: shown, marked changed (to be saved), gone from the browser
+        // another flow's copy (it names no monitor of this one): the automatic layout, not changed, the copy left
+        const foreign = { columns: 4, instruments: [{ block: "ghost", at: [0, 0] }] };
+        await put(foreign);
+        await open("none.psf");
+        assert.deepEqual(await area(page, "time").then((a) => [a.w, a.h]), [1, 1]);
+        assert.equal(await dirty(page), false);
+        assert.deepEqual(JSON.parse((await stored(page)) ?? "null"), foreign);
+        // this flow's: shown, marked changed (to be saved), and still in the browser
+        await put(old);
         await open("none.psf");
         assert.deepEqual(await area(page, "time"), { col: 2, row: 1, w: 2, h: 2 });
         await until("the flow marked changed", `!!document.querySelector(".pg-flow .dirty")`);
-        assert.equal(await stored(page), null);
+        assert.notEqual(await stored(page), null);
+        // not saved, another flow opened (its unsaved work not offered back): the copy is still there for it
+        await run(`localStorage.removeItem("simplicial.autosave:scratchpad")`);
+        await open("other.psf");
+        assert.deepEqual(await area(page, "time"), { col: 2, row: 1, w: 2, h: 2 });
+        // saved: the layout is the file's, and the copy is gone
         await key("s", "KeyS", 83, CTRL);
         await until("the save", `!document.querySelector(".pg-flow .dirty")`);
-        const saved = JSON.parse(fs.readFileSync(path.join(folder, "none.psf"), "utf8"));
+        const saved = JSON.parse(fs.readFileSync(path.join(folder, "other.psf"), "utf8"));
         assert.deepEqual(saved.board.instruments, old.instruments);
-        // once: the next flow with none has the automatic layout, unchanged
-        await open("other.psf");
-        assert.deepEqual(await area(page, "time").then((a) => [a.w, a.h]), [1, 1]);
-        assert.equal(await dirty(page), false);
+        assert.equal(await stored(page), null);
+      },
+    ),
+);
+
+test(
+  "a malformed board key opens the flow with the automatic layout, and says so once",
+  { skip: missing, timeout: 240_000 },
+  () =>
+    inFolder(
+      "board-malformed",
+      {
+        "text.psf": flow("x" as unknown as object),
+        "list.psf": flow({ instruments: "nope" }),
+        "span.psf": flow({ instruments: [{ block: "time", span: [0, -1] }] }),
+        "deco.psf": flow({ decorations: [null] }),
+      },
+      async (page, open) => {
+        for (const f of ["text.psf", "list.psf", "span.psf", "deco.psf"]) {
+          await open(f);
+          assert.deepEqual(await area(page, "time").then((a) => [a.w, a.h]), [1, 1], f);
+          const said = await page.run<number>(
+            `[...document.querySelectorAll(".toast")].filter((t) => t.textContent.includes("automatic Board")).length`,
+          );
+          assert.equal(said, 1, f);
+        }
       },
     ),
 );

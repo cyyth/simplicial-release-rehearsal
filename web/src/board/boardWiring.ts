@@ -4,6 +4,7 @@ import { useMemo, type Dispatch, type SetStateAction } from "react";
 import { absolute } from "../flow/groups.ts";
 import { isBlock, makeWire, portsOf, type BlockNode, type FlowNode, type Wire } from "../flow/flowModel.ts";
 import type { Monitor } from "./boardLayout.ts";
+import type { BlockDef, Graph } from "../protocol.ts";
 import { instrumentMeta, type Sources, type TapPort } from "./host.ts";
 
 /** Every monitor block on the canvas, by id: its instrument kind, the size and order its toolkit asks for, where it sits, what feeds it. */
@@ -41,6 +42,13 @@ export function monitorsOf(nodes: FlowNode[], edges: Wire[]): Record<string, Mon
         ];
       }),
   );
+}
+
+/** The ids of a saved flow's monitor blocks (its Board's instruments), before its canvas is built: the blocks whose
+ *  type the catalogue says is a monitor or has an instrument. A block of a type it lacks is not known to be one. */
+export function monitorIdsOf(graph: Graph, defs: readonly BlockDef[]): string[] {
+  const monitor = new Set(defs.filter((d) => d.kind === "monitor" || !!d.instrument).map((d) => d.type));
+  return graph.nodes.filter((n) => monitor.has(n.type)).map((n) => n.id);
 }
 
 /** What an instrument's + tap offers: every block output that carries numbers. */

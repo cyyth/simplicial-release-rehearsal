@@ -239,6 +239,11 @@
       "title": "Opened {name}"
     },
     {
+      "id": "simplicial.msg.board-unreadable",
+      "kind": "message",
+      "title": "Opened {name} with the automatic Board"
+    },
+    {
       "id": "simplicial.msg.flow-without-station",
       "kind": "message",
       "title": "Opened {name} without a station"

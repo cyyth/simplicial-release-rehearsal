@@ -369,7 +369,11 @@ on the Flow, Ctrl / comments it out instead. The ones you use most:
 - Ctrl R: run; Esc: cancel the run.
 - Ctrl Shift E (or the Files key in the bar's well): **Show files**, the hub's files, over the Flow. A flow or a
   station opens here; another app's file opens in its app (this window turns into it, or a new one opens:
-  Settings › General). Esc closes it.
+  Settings › General). Esc closes it. From 0.5.2, its folders start closed but the ones holding the open flow;
+  the ones you open are kept for this folder or hub on this machine, and **Collapse all** at its top closes them.
+  ↑ ↓ move, Left and Backspace go up to the folder above (nothing in Show files deletes), Enter opens. Deep down,
+  a band over the list names the folders above; click one to go up to it. Long names are cut in the middle,
+  keeping the extension, and a row's tooltip has the whole path.
 - Alt A: **Switch app…**, the apps running on this folder or hub and its recent files; Alt Left (or the
   mouse's back button): back to the app a morph came from, Simplicial included (from 0.4.1). Switch app and **Open in
   Malachite** (Settings › Hub) open one window: this one turns into the app, or a new one opens, as Settings › General

@@ -218,6 +218,7 @@ class Rk45 final : public Arrays {
   }
   void restart() override { h_ = 0; }
   double next_step() const override { return h_; }
+  bool evaluates_at_end() const override { return true; }
   std::string_view name() const override { return "rk45"; }
 
  private:

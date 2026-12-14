@@ -47,7 +47,12 @@ class Expression final : public NumericBlock {
   double next_breakpoint(double t) const override {
     constexpr double none = std::numeric_limits<double>::infinity();
     if (!clocked_ || !break_at_) return none;
-    const double at = of_params(*break_at_), every = break_every_ ? of_params(*break_every_) : 0;
+    if (!breaks_known_) {  // of the params alone, which an instance keeps (a change makes the block again): once (#258)
+      break_at_value_ = of_params(*break_at_);
+      break_every_value_ = break_every_ ? of_params(*break_every_) : 0;
+      breaks_known_ = true;
+    }
+    const double at = break_at_value_, every = break_every_value_;
     const double eps = 1e-9 * std::max(1.0, std::abs(t));
     if (t < at - eps) return at;
     if (!(every > 0)) return none;
@@ -80,7 +85,7 @@ class Expression final : public NumericBlock {
   struct Source {
     enum Kind { Time, Param, Input } kind = Input;
     double value = 0;  // a param's
-    int input = -1;    // an input's place; -1: none of that name
+    int input = -1;  // an input's place; -1: none of that name
   };
   void bind() {
     const auto& ids = input_ids();
@@ -109,6 +114,8 @@ class Expression final : public NumericBlock {
   Values params_;
   std::vector<double> values_;
   std::optional<toolkit::Expression> break_at_, break_every_;
+  mutable bool breaks_known_ = false;  // break_at_value_ and break_every_value_ are of_params' of them
+  mutable double break_at_value_ = 0, break_every_value_ = 0;
   bool clocked_ = true;
   Breaks breaks_;
 };

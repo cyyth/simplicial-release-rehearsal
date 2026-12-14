@@ -85,6 +85,10 @@ class Solver {
   // major step (run.hpp), so the tolerances decide where the trace is sampled.
   virtual double next_step() const { return 0; }
 
+  // Whether its last evaluation of f in a step is at the step's end and the state it returns (rk45's last stage,
+  // first same as last): a run then takes the blocks' outputs there as they are, not evaluated again (#258, E1b).
+  virtual bool evaluates_at_end() const { return false; }
+
   // Fixed-size overload: state as std::array<double, N>.
   template <std::size_t N>
   void step(std::array<double, N>& x, double t, double dt,

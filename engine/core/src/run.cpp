@@ -8,6 +8,7 @@
 #include <paperboat/toolkit/variables.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -436,10 +437,13 @@ std::string Run::go(const json& graph, const json& station, const json& variable
 std::string Run::end(const std::string& status) { return finish(status); }
 
 std::string Run::end(const std::exception& error) {
+  // the block at fault: a Calling's, else the one a hot path's call left named when it threw (#258)
+  const std::string at = failed_.empty() ? std::string(ctx_.node) : failed_;
+  ctx_.node = {};
   if (const auto* err = dynamic_cast<const GraphError*>(&error))  // a path looped, a Step flow without a hat…
-    fail(err->node.empty() ? failed_ : err->node, err->what());
+    fail(err->node.empty() ? at : err->node, err->what());
   else  // a block found its inputs unusable, or failed: the run fails, never the station
-    fail(failed_, error.what());
+    fail(at, error.what());
   return finish("failed");
 }
 
@@ -810,10 +814,21 @@ void Run::sample_times() {
   for (const auto& id : evaluated)
     if (needed.contains(id))
       minor_.push_back(&g_.nodes.at(id));  // a Model's outputs are read at the minor step's state
+    else crossings_rest_.push_back(&g_.nodes.at(id));
   // Held discrete outputs the minor steps read: when one changes at a hit, the solver starts afresh.
-  for (const auto& [to, from] : g_.wires)
-    if ((needed.contains(to.first) || states.contains(to.first)) && !continuous.contains(from.first))
-      held_.push_back({from, std::nullopt});
+  for (const auto& [to, from] : g_.wires) {
+    if (!(needed.contains(to.first) || states.contains(to.first)) || continuous.contains(from.first)) continue;
+    Node& source = g_.nodes.at(from.first);
+    const auto& outs = source.def.outputs;
+    const auto port = std::ranges::find(outs, from.second, &toolkit::PortDef::id);
+    if (source.out_slot && port != outs.end()) {  // read in the run's slots (#258, E1b)
+      held_.push_back(
+          {.from = from, .source = &source, .slot = source.out_slot + static_cast<std::uint32_t>(port - outs.begin())});
+      continue;
+    }
+    if (source.out_slot) source.mirror = true;  // read as a Value
+    held_.push_back({.from = from});
+  }
   if (!continuous_.empty()) solver_ = toolkit::solve::make(settings_.solver, settings_.solver_options);
   if (steps) return;
   log("info", "sample times: continuous, at " + settings_.solver + "'s steps: " + fast +
@@ -826,9 +841,13 @@ void Run::sample_times() {
 void Run::put_states(std::span<const double> x) {
   std::size_t at = 0;
   for (auto& c : continuous_) {
-    c.scratch.assign(x.begin() + static_cast<std::ptrdiff_t>(at), x.begin() + static_cast<std::ptrdiff_t>(at + c.size));
-    if (c.model) c.model->set_x(c.scratch);
-    else c.block->block->set_state(c.scratch);
+    const auto part = x.subspan(at, c.size);  // handed over as it is, no copy between (#258, E1b)
+    if (c.model) c.model->set_x_from(part);
+    else if (auto* numeric = numeric_of(*c.block)) numeric->set_state_from(part);
+    else {
+      c.scratch.assign(part.begin(), part.end());
+      c.block->block->set_state(c.scratch);
+    }
     at += c.size;
   }
 }
@@ -845,9 +864,10 @@ void Run::derivatives_into(double t, std::span<const double> x, std::span<double
   put_states(x);
   for (Node* node : minor_) {
     if (asleep(node)) continue;  // in a story no path is at: it holds
-    const auto call = calling(node->id);
+    ctx_.node = node->id;  // the call (#258: no guard per call; a call that throws leaves it set for end())
     give_outputs(*node);
   }
+  ctx_.node = {};
   std::size_t at = 0;
   for (const auto& c : continuous_) {
     const auto part = dx.subspan(at, c.size);
@@ -856,8 +876,9 @@ void Run::derivatives_into(double t, std::span<const double> x, std::span<double
       std::ranges::fill(part, 0.0);
       continue;
     }
-    const auto& id = c.model ? (c.linked ? c.linked->id : std::string()) : c.block->id;
-    const auto call = calling(id);
+    const std::string_view id =
+        c.model ? (c.linked ? std::string_view(c.linked->id) : std::string_view()) : c.block->id;
+    ctx_.node = id;
     if (c.numeric) {  // u and dx as arrays (#258)
       std::ranges::fill(part, 0.0);
       c.numeric->derivatives_into(t, c.model->x(), model_inputs(c), part);
@@ -865,20 +886,21 @@ void Run::derivatives_into(double t, std::span<const double> x, std::span<double
     }
     if (!c.model)
       if (auto* numeric = numeric_of(*c.block)) {  // into dx, no vector made (#258)
-        numbers_in(*c.block);
+        const auto in = numbers_in(*c.block);
         std::ranges::fill(part, 0.0);
-        numeric->derivatives_into(ctx_, c.block->x, part);
+        numeric->derivatives_into(ctx_, in.x, part);
         continue;
       }
     const auto values = c.model
                             ? c.model->derivatives(t, c.model->x(), c.linked ? inputs_of(*c.linked) : toolkit::Values{})
                             : c.block->block->derivatives(ctx_, inputs_of(*c.block));
     if (values.size() != c.size)
-      throw std::runtime_error((id.empty() ? std::string("a Model") : id) + " gave " +
+      throw std::runtime_error((id.empty() ? std::string("a Model") : std::string(id)) + " gave " +
                                toolkit::integer_text(values.size()) + " derivatives for " +
                                toolkit::integer_text(c.size) + " states");
     std::ranges::copy(values, part.begin());
   }
+  ctx_.node = {};
 }
 
 // The next hit of rate `r` after `t`.
@@ -1119,8 +1141,73 @@ void Run::plan() {
     const bool scope = n.def.instrument == "scope" || n.def.instrument == "graph";
     scope_series_.insert(scope_series_.end(), std::max<std::size_t>(1, n.def.inputs.size()), scope ? 1 : 0);
   }
+  plan_slots();
   order_ = nodes_of(g_.order);
   ++outputs_shape_;
+}
+
+// The pass on slots (#258, E1b). In a clock run without a Step flow, every numeric block's and numeric Model's
+// outputs live in one buffer of doubles: a numeric block reads its inputs there by index (in place when they are one
+// run of slots) and writes its outputs there, with no map, variant or copy per call; a reader of Values (a monitor,
+// a Values block) reads a slot as a number. Their Values are written too only where something reads them as such:
+// a block with an instrument (its first output, sampled) and the held outputs the solver watches (advance()).
+// Commented, looped and lane nodes, and run-once and Step flows, keep their outputs in Values alone, as before.
+void Run::plan_slots() {
+  slots_.assign(1, 0.0);
+  std::size_t widest = 0;
+  for (auto& [id, n] : g_.nodes) {
+    n.out_slot = 0;
+    n.written = n.in_slotted = n.in_ready = false;
+    n.mirror = true;
+    n.in_run = 0;
+    n.in_slots.clear();
+    n.sample_wire = nullptr;
+    for (auto& w : n.wired) {
+      w.source = nullptr;
+      w.source_slot = 0;
+    }
+    widest = std::max(widest, n.def.inputs.size());
+    if (n.numeric_model) widest = std::max(widest, n.numeric_model->input_ids().size());
+  }
+  zeros_.assign(widest, 0.0);
+  if (settings_.mode != RunSettings::Mode::Clock || g_.has_steps || !g_.stories.empty()) return;
+  const auto numeric = [](Node& n) {
+    return !n.commented && !n.in_loop && !n.lanes && (n.numeric_model || (n.block && numeric_of(n)));
+  };
+  for (auto& [id, n] : g_.nodes)
+    if (numeric(n)) {
+      n.out_slot = static_cast<std::uint32_t>(slots_.size());
+      slots_.resize(slots_.size() + n.def.outputs.size(), 0.0);
+      n.mirror = !n.def.instrument.empty();  // a block with an instrument samples its first output from `out`
+    }
+  for (auto& [id, n] : g_.nodes) {
+    bool all = true;
+    for (auto& w : n.wired) {
+      const auto wire = g_.wires.find({id, w.port->id});
+      Node& from = g_.nodes.at(wire->second.first);
+      const auto& outs = from.def.outputs;
+      const auto port = std::ranges::find(outs, w.from_port, &toolkit::PortDef::id);
+      if (!from.out_slot || port == outs.end() || w.checked) {  // read as a Value
+        all = false;
+        if (from.out_slot) from.mirror = true;
+        continue;
+      }
+      w.source = &from;
+      w.source_slot = from.out_slot + static_cast<std::uint32_t>(port - outs.begin());
+    }
+    // a monitor that shows its `in` as it comes (no conversion, one sample per pass): sampled from the slot
+    if (!n.block && !n.object && !n.monitor && !n.def.sample_per_input && !n.commented)
+      for (const auto& w : n.wired)
+        if (w.port->id == "in" && w.source_slot) n.sample_wire = &w;
+    if (!all || !numeric(n)) continue;
+    n.in_slotted = true;
+    n.in_slots.assign(n.def.inputs.size(), 0);
+    for (const auto& w : n.wired) n.in_slots[w.index] = w.source_slot;
+    n.x.assign(n.def.inputs.size(), 0.0);
+    bool run = !n.in_slots.empty() && n.in_slots.front() != 0;
+    for (std::size_t i = 1; run && i < n.in_slots.size(); ++i) run = n.in_slots[i] == n.in_slots.front() + i;
+    n.in_run = run ? n.in_slots.front() : 0;
+  }
 }
 
 std::vector<Node*> Run::nodes_of(const std::vector<std::string>& ids) {
@@ -1133,6 +1220,17 @@ std::vector<Node*> Run::nodes_of(const std::vector<std::string>& ids) {
 const toolkit::Values& Run::inputs_of(const Node& node) {
   auto& in = node.in;  // unconnected inputs stay absent and read as 0
   for (const auto& w : node.wired) {
+    if (w.source_slot) {  // a number in the run's slots (#258, E1b): absent until its source gave it
+      if (!w.source->written) {
+        in.erase(w.port->id);
+        w.slot = nullptr;
+      } else if (!w.slot) {
+        w.slot = &in.insert_or_assign(w.port->id, slots_[w.source_slot]).first->second;
+      } else {
+        *w.slot = slots_[w.source_slot];
+      }
+      continue;
+    }
     if (w.shape != outputs_shape_) {  // the outputs changed shape since it looked: again, by name
       const auto v = w.from->find(w.from_port);
       w.value = v == w.from->end() ? nullptr : &v->second;
@@ -1152,10 +1250,26 @@ const toolkit::Values& Run::inputs_of(const Node& node) {
   return in;
 }
 
-std::uint64_t Run::numbers_in(const Node& node) {
-  node.x.assign(node.def.inputs.size(), 0.0);
+Run::Numbers Run::numbers_in(const Node& node) {
+  const std::size_t n = node.def.inputs.size();
+  if (node.in_ready) {  // every input a slot, every source given (#258, E1b)
+    if (node.in_run) return {std::span<const double>(slots_.data() + node.in_run, n), node.in_mask};
+    for (std::size_t i = 0; i < n; ++i) node.x[i] = slots_[node.in_slots[i]];
+    return {node.x, node.in_mask};
+  }
+  node.x.assign(n, 0.0);
   std::uint64_t wired = 0;
+  bool ready = node.in_slotted;
   for (const auto& w : node.wired) {
+    if (w.source_slot) {
+      if (!w.source->written) {  // absent: 0, not wired
+        ready = false;
+        continue;
+      }
+      if (w.index < 64) wired |= std::uint64_t{1} << w.index;
+      node.x[w.index] = slots_[w.source_slot];
+      continue;
+    }
     if (w.shape != outputs_shape_) {
       const auto v = w.from->find(w.from_port);
       w.value = v == w.from->end() ? nullptr : &v->second;
@@ -1168,20 +1282,39 @@ std::uint64_t Run::numbers_in(const Node& node) {
     if (w.index < 64) wired |= std::uint64_t{1} << w.index;
     if (const double* v = std::get_if<double>(w.value)) node.x[w.index] = *v;  // anything else reads 0, as get_or
   }
-  if (node.def.inputs.size() > 64) wired = ~std::uint64_t{0};
-  return wired;
+  if (n > 64) wired = ~std::uint64_t{0};
+  if (ready) {  // from now on in place or by index: every source keeps giving its outputs
+    node.in_mask = wired;
+    node.in_ready = true;
+  }
+  return {node.x, wired};
 }
 
 std::span<const double> Run::model_inputs(const Continuous& c) {
-  if (c.linked) {
-    numbers_in(*c.linked);
-    return c.linked->x;
-  }
-  no_inputs_.assign(c.numeric->input_ids().size(), 0.0);
-  return no_inputs_;
+  if (c.linked) return numbers_in(*c.linked).x;
+  return {zeros_.data(), c.numeric->input_ids().size()};
 }
 
-void Run::put_numbers(Node& node) {
+std::span<double> Run::numbers_out(Node& node) {
+  const std::size_t n = node.def.outputs.size();
+  if (!node.out_slot) {
+    node.y.assign(n, 0.0);
+    return node.y;
+  }
+  const std::span<double> y(slots_.data() + node.out_slot, n);
+  std::ranges::fill(y, 0.0);
+  return y;
+}
+
+void Run::put_numbers(Node& node, std::span<const double> y) {
+  if (node.out_slot) {  // already in its slots
+    node.written = true;
+    if (!node.mirror) return;
+  }
+  put_values(node, y);
+}
+
+void Run::put_values(Node& node, std::span<const double> y) {
   const auto& ports = node.def.outputs;
   if (node.out_shape != outputs_shape_ || node.out_slots.size() != ports.size()) {
     // its outputs as its ports, each a number: the map made once, then written in place
@@ -1196,13 +1329,18 @@ void Run::put_numbers(Node& node) {
     for (const auto& p : ports) node.out_slots.push_back(&node.out->find(p.id)->second);
     node.out_shape = outputs_shape_;
   }
-  for (std::size_t j = 0; j < ports.size(); ++j) *node.out_slots[j] = node.y[j];
+  for (std::size_t j = 0; j < ports.size(); ++j) *node.out_slots[j] = y[j];
 }
 
-void Run::step_numbers(Node& node, toolkit::NumericBlock& block) {
-  const auto wired = numbers_in(node);
-  node.y.assign(node.def.outputs.size(), 0.0);
-  block.step_into(ctx_, {.in = node.x, .out = node.y, .wired_mask = wired});
+void Run::step_numbers(Node& node, toolkit::NumericBlock& block, std::span<double> out) {
+  const auto in = numbers_in(node);
+  block.step_into(ctx_, {.in = in.x, .out = out, .wired_mask = in.wired});
+}
+
+const toolkit::Values& Run::outputs_of(Node& node) {
+  if (node.out_slot && !node.mirror && node.written)
+    put_values(node, std::span<const double>(slots_.data() + node.out_slot, node.def.outputs.size()));
+  return *node.out;
 }
 
 void Run::set_outputs(toolkit::Values& out, toolkit::Values&& next) {
@@ -1217,12 +1355,14 @@ void Run::set_outputs(toolkit::Values& out, toolkit::Values&& next) {
   for (auto& [port, value] : next) (at++)->second = std::move(value);
 }
 
-Samples Run::pass() {
-  Samples samples = pass_over(order_);
+const Samples& Run::pass() {
+  auto& samples = pass_samples_;
+  pass_over_into(order_, samples);
   commit_variables();  // between passes, so every block saw the same variables this one
   if (!logged_.empty() && settings_.output_step > 0 && !on_output_grid(ctx_.t))  // only the output step's multiples
     std::erase_if(samples, [&](const Sample& s) { return is_scope_sample(s); });
-  return emit_scope_samples(std::move(samples));
+  emit_scope_samples_in(samples);
+  return samples;
 }
 
 bool Run::on_output_grid(double t) const {
@@ -1263,7 +1403,8 @@ void Run::log_between(double t0, double h, const toolkit::solve::State& x0, cons
       put_states(x);
     }
     ctx_.t = tau;
-    Samples samples = pass_over(logged_);
+    auto& samples = between_samples_;
+    pass_over_into(logged_, samples);
     std::erase_if(samples, [&](const Sample& s) { return !is_scope_sample(s); });
     emit_samples(samples);
   }
@@ -1277,18 +1418,39 @@ bool Run::is_scope_sample(const Sample& sample) const {
 }
 
 Samples Run::emit_scope_samples(Samples samples) {
-  // the Scopes' in order, then the rest kept in theirs for frame()
-  const auto rest =
-      std::stable_partition(samples.begin(), samples.end(), [&](const Sample& s) { return is_scope_sample(s); });
-  emit_samples(std::span<const Sample>(samples.begin(), rest));
-  samples.erase(samples.begin(), rest);
+  emit_scope_samples_in(samples);
   return samples;
+}
+
+void Run::emit_scope_samples_in(Samples& samples) {
+  // the Scopes' in order, then the rest kept in theirs for frame(); no buffer made (#258, E1b): a pass whose
+  // samples are all the Scopes' (or none) sends them as they are
+  const auto scope = [&](const Sample& s) { return is_scope_sample(s); };
+  const auto count = static_cast<std::size_t>(std::ranges::count_if(samples, scope));
+  if (count == samples.size()) {
+    emit_samples(samples);
+    samples.clear();
+    return;
+  }
+  if (count == 0) return;
+  scope_samples_.clear();
+  for (auto& s : samples)
+    if (scope(s)) scope_samples_.push_back(std::move(s));
+  emit_samples(scope_samples_);
+  std::erase_if(samples, scope);  // a moved-from sample keeps its series
 }
 
 Samples Run::pass_over(const std::vector<std::string>& order) { return pass_over(nodes_of(order)); }
 
 Samples Run::pass_over(const std::vector<Node*>& order) {
   Samples samples;
+  pass_over_into(order, samples);
+  return samples;
+}
+
+void Run::pass_over_into(const std::vector<Node*>& order, Samples& samples) {
+  samples.clear();
+  memo_valid_ = false;  // the blocks evaluated again, at the pass's time
   // What an instrument shows, `shown` (null: nothing, read as 0), as `signal` samples. `port` is the output it came
   // from, for a vector's component names. `input` names the monitor's input it came in by, for one with several
   // (`sample_per_input`); "" is `in`. `series` is the sample's (Node::series). No string is copied (#258).
@@ -1370,7 +1532,7 @@ Samples Run::pass_over(const std::vector<Node*>& order) {
     const auto& id = node.id;
     if (node.loop) solve_loop(*node.loop);
     if (off_hit(node)) continue;
-    const auto call = calling(id);
+    ctx_.node = id;  // the call (#258: no guard per call; a call that throws leaves it set for end())
     const OwnDt dt(ctx_, own_dt(node));
     if (node.commented && node.comment_mode == "through") {
       give_outputs(node);
@@ -1378,6 +1540,10 @@ Samples Run::pass_over(const std::vector<Node*>& order) {
     }
     if (node.object || node.block) {
       give_outputs(node);
+    } else if (const auto* w = node.sample_wire) {  // a monitor on a slot (#258, E1b): absent (0) until given
+      const toolkit::Value shown = slots_[w->source_slot];
+      sample(node, w->source->written ? &shown : nullptr, nullptr, {}, node.series);
+      continue;
     } else {  // a monitor: what it shows is its "value" output, or its input
       const auto& in = inputs_of(node);
       const auto& inputs = node.def.inputs;
@@ -1403,20 +1569,25 @@ Samples Run::pass_over(const std::vector<Node*>& order) {
       sample(node, it == node.out->end() ? nullptr : &it->second, &port, {}, node.series);
     }
   }
+  ctx_.node = {};
   // Blocks without feedthrough take this pass's inputs now that every block has run (not at a logged point
   // inside a step: there they only give their outputs).
   for (Node* at : logging_ ? std::vector<Node*>{} : order) {
     auto& node = *at;
     if (!node.block || node.def.feedthrough || node.commented || off_hit(node)) continue;
-    const auto call = calling(node.id);
+    ctx_.node = node.id;
     const OwnDt dt(ctx_, own_dt(node));
-    if (auto* numeric = numeric_of(node)) step_numbers(node, *numeric);
-    else node.block->step(ctx_, inputs_of(node));
+    if (auto* numeric = numeric_of(node)) {
+      node.y.assign(node.def.outputs.size(), 0.0);  // not read: its outputs were given in the pass
+      step_numbers(node, *numeric, node.y);
+    } else {
+      node.block->step(ctx_, inputs_of(node));
+    }
   }
+  ctx_.node = {};
   if (!logging_)
     for (Node* at : order)
       if (at->rate_period > 0 && !off_hit(*at)) at->last_hit = ctx_.t;
-  return samples;
 }
 
 void Run::give_outputs(Node& node) {
@@ -1437,11 +1608,11 @@ void Run::give_outputs(Node& node) {
     set_outputs(*node.out, std::move(out));
   } else if (node.numeric_model) {  // the same as arrays (#258): u read only with feedthrough, else all 0
     const auto& m = *node.numeric_model;
-    if (m.feedthrough()) numbers_in(node);
-    else node.x.assign(node.def.inputs.size(), 0.0);
-    node.y.assign(node.def.outputs.size(), 0.0);
-    m.outputs_into(ctx_.t, m.x(), node.x, node.y);
-    put_numbers(node);
+    const auto u =
+        m.feedthrough() ? numbers_in(node).x : std::span<const double>(zeros_.data(), node.def.inputs.size());
+    const auto y = numbers_out(node);
+    m.outputs_into(ctx_.t, m.x(), u, y);
+    put_numbers(node, y);
     return;
   } else if (node.model) {  // g(t, x, in) at the pass's time and state (#256); its inputs only with feedthrough
     set_outputs(*node.out, node.model->outputs(ctx_.t, node.model->x(),
@@ -1449,13 +1620,10 @@ void Run::give_outputs(Node& node) {
   } else if (node.object) {
     set_outputs(*node.out, node.object->read());
   } else if (auto* numeric = numeric_of(node)) {  // numbers in, numbers out: no map made (#258)
-    if (!node.def.feedthrough) {
-      node.y.assign(node.def.outputs.size(), 0.0);
-      numeric->outputs_into(node.y);  // its inputs come after the pass
-    } else {
-      step_numbers(node, *numeric);
-    }
-    put_numbers(node);
+    const auto y = numbers_out(node);
+    if (!node.def.feedthrough) numeric->outputs_into(y);  // its inputs come after the pass
+    else step_numbers(node, *numeric, y);
+    put_numbers(node, y);
     return;
   } else if (!node.def.feedthrough) {
     set_outputs(*node.out, node.block->outputs());  // its inputs come after the pass
@@ -1479,12 +1647,16 @@ void Run::solve_loop(const Loop& loop) {
   const auto bypassed = [](const Node& node) { return node.commented && node.comment_mode == "through"; };
   const auto give = [&](const std::string& id) {
     auto& node = g_.nodes.at(id);
-    const auto call = calling(id);
-    if (!node.block || bypassed(node) || node.block->stateless()) return give_outputs(node);
-    auto out = node.block->outputs_for(ctx_, inputs_of(node));
-    if (!out) fail_with(id + " keeps state and can't give its outputs without stepping (Block::outputs_for)");
-    set_outputs(outputs_[id], std::move(*out));
-    validate_vector_outputs(node, outputs_[id]);
+    ctx_.node = node.id;  // the call (#258: no guard per call)
+    if (!node.block || bypassed(node) || node.block->stateless()) {
+      give_outputs(node);
+    } else {
+      auto out = node.block->outputs_for(ctx_, inputs_of(node));
+      if (!out) fail_with(id + " keeps state and can't give its outputs without stepping (Block::outputs_for)");
+      set_outputs(outputs_[id], std::move(*out));
+      validate_vector_outputs(node, outputs_[id]);
+    }
+    ctx_.node = {};
   };
   // Each torn output as numbers: a number is one, a vector its elements.
   std::vector<std::size_t> sizes;  // per torn output; 0: a number
@@ -1684,11 +1856,12 @@ std::optional<std::string> Run::advance() {
   // what runs on the clock first, from this pass's outputs; then the continuous states over the step
   for (auto& item : objects_) {
     if (std::ranges::any_of(continuous_, [&](const Continuous& c) { return c.model == item.instance.get(); })) continue;
-    const auto call = calling(item.id);
+    ctx_.node = item.id;  // the call (#258: no guard per call)
     auto linked = g_.nodes.find(item.id);
     const bool passive = linked != g_.nodes.end() && linked->second.commented && linked->second.comment_mode == "out";
     item.instance->step(ctx_, linked != g_.nodes.end() && linked->second.object && !passive ? inputs_of(linked->second)
                                                                                             : toolkit::Values{});
+    ctx_.node = {};
   }
   auto ended = state_ ? state_->step(ctx_) : std::nullopt;
   const double t0 = ctx_.t;
@@ -1700,10 +1873,7 @@ std::optional<std::string> Run::advance() {
     // as Simulink computes its outputs at the final time; before #156 the step past the end did it
     if (!continuous_.empty()) {
       toolkit::solve::State x;
-      for (const auto& c : continuous_) {
-        const auto part = c.model ? c.model->x() : c.block->block->state();
-        x.insert(x.end(), part.begin(), part.end());
-      }
+      states_into(x);
       toolkit::solve::State dx(x.size(), 0.0);
       derivatives_into(t0, x, dx);
       put_states(x);
@@ -1712,20 +1882,27 @@ std::optional<std::string> Run::advance() {
     ctx_.dt = 0;
     return ended;
   }
-  toolkit::solve::State x0, f0, x1;  // the step's ends, when it is logged inside (log_between) or has an event
+  // the step's ends, when it is logged inside (log_between) or has an event: empty while the run has no state
+  auto& x0 = step_x0_;
+  auto& x1 = step_x1_;
+  x0.clear();
+  x1.clear();
+  toolkit::solve::State f0;
   // Whether the last step's end gives the event functions at this step's start (#258), asked right after the pass:
   // the solver's stages below move the continuous blocks' outputs and the Models' states (std::nullopt: not asked)
   std::optional<bool> end_holds;
   // the solver's f: the run's derivatives into its arrays (#258)
-  const toolkit::solve::DerivInto f = [this](double at, std::span<const double> s, std::span<double> dx) {
-    derivatives_into(at, s, dx);
-  };
+  // (on a solver whose last evaluation is at the step's end, it also keeps where it evaluated: memo_minor)
+  const toolkit::solve::DerivInto f =
+      solver_ && solver_->evaluates_at_end()
+          ? toolkit::solve::DerivInto([this](double at, std::span<const double> s, std::span<double> dx) {
+              derivatives_into(at, s, dx);
+              memo_minor(at, s);
+            })
+          : toolkit::solve::DerivInto(
+                [this](double at, std::span<const double> s, std::span<double> dx) { derivatives_into(at, s, dx); });
   if (!continuous_.empty()) {
-    toolkit::solve::State x;
-    for (const auto& c : continuous_) {
-      const auto part = c.model ? c.model->x() : c.block->block->state();
-      x.insert(x.end(), part.begin(), part.end());
-    }
+    states_into(x1);  // the step's start, then its end once the solver took it
     // A held discrete output the continuous part reads changed at this hit: what the solver carries
     // (rk45's step, a BDF's history) was for the old one, so it starts afresh (Simulink's reset).
     const auto same = [](const std::optional<toolkit::Value>& a, const std::optional<toolkit::Value>& b) {
@@ -1737,38 +1914,52 @@ std::optional<std::string> Run::advance() {
       return false;  // a handle: taken as changed
     };
     bool changed = false;
-    for (auto& [from, last] : held_) {
-      const auto& out = outputs_[from.first];
-      const auto now = out.find(from.second);
+    for (auto& held : held_) {
+      if (held.slot) {  // a number in the run's slots (#258, E1b), absent until its source gave it
+        const bool now = held.source->written;
+        const double value = slots_[held.slot];
+        // nan-ok: a NaN is taken for a change, as the Values compare below takes it
+        if (now != held.had || (now && !(value == held.number))) changed = true;
+        held.had = now;
+        held.number = value;
+        continue;
+      }
+      const auto& out = outputs_[held.from.first];
+      const auto now = out.find(held.from.second);
       std::optional<toolkit::Value> value = now == out.end() ? std::nullopt : std::optional(now->second);
-      if (!same(value, last)) {
+      if (!same(value, held.last)) {
         changed = true;
-        last = std::move(value);
+        held.last = std::move(value);
       }
     }
     if (changed) solver_->restart();
     const double t = ctx_.t;
-    x0 = x;
+    x0 = x1;
     if (crossings_ && continuous_blocks_) end_holds = end_crossings_hold(t, x0);
     if (!logged_.empty()) {  // for the logging between the step's ends (log_between) alone
       f0 = derivatives(t, x0);
       put_states(x0);
     }
-    solver_->step_into(x, t, ctx_.dt, f);
-    put_states(x);
+    // the step's end, where crossings() looks next, for a solver whose last evaluation is there
+    memo_t_ = t + ctx_.dt;
+    memo_valid_ = false;
+    solver_->step_into(x1, t, ctx_.dt, f);
+    put_states(x1);
     ctx_.t = t;
-    x1 = std::move(x);
   }
   // Zero crossings (#114): a sign change of a block's or a Model's event function inside the step ends the
   // step there, located by bisection.
-  std::vector<std::pair<std::size_t, std::size_t>> events;  // (continuous_ index, its event) at the step's end
+  auto& events = step_events_;  // (continuous_ index, its event) at the step's end
+  events.clear();
   if (crossings_ && continuous_blocks_) {
     // Watching changes nothing the run computes: a story's outputs (no pass outside it gives them again) are
     // put back after.
     std::vector<std::pair<Node*, toolkit::Values>> kept;
     for (const auto& [n, story] : story_of_node_) kept.emplace_back(const_cast<Node*>(n), *n->out);
     // the functions at the step's start: as the last step's end gave them, when that still holds (#258)
-    auto g0 = (end_holds ? *end_holds : end_crossings_hold(t0, x0)) ? std::move(end_g_) : crossings(t0, x0);
+    auto& g0 = step_g0_;
+    if (end_holds ? *end_holds : end_crossings_hold(t0, x0)) g0.swap(end_g_);
+    else crossings(t0, x0, g0);
     end_valid_ = false;
     if (rest_side_.size() != g0.size()) rest_side_.clear();  // a story came or went: other functions
     // a function the last event left at zero (a Model reset its state there: a ball on the floor) is on the side it
@@ -1776,9 +1967,11 @@ std::optional<std::string> Run::advance() {
     // the other way (the bounce)
     for (std::size_t i = 0; i < g0.size() && i < rest_side_.size(); ++i)
       if (rest_side_[i] != 0 && g0[i] == 0) g0[i] = rest_side_[i] * 1e-300;
-    auto g1 = crossings(t0 + ctx_.dt, x1);
+    auto& g1 = step_g1_;
+    crossings(t0 + ctx_.dt, x1, g1);
     const bool g1_keeps = crossing_inputs_ok_;
-    const auto owners = crossing_owner_;
+    const auto& owners = step_owners_;  // as the bisection's crossings() leave crossing_owner_
+    step_owners_.assign(crossing_owner_.begin(), crossing_owner_.end());
     crossings_ = !g1.empty();
     const auto across = [](double a, double b) { return (a < 0 && b >= 0) || (a > 0 && b <= 0); };
     // a function whose events chatter (a ball coming to rest: ever closer bounces, a Zeno point) no longer ends
@@ -1791,7 +1984,8 @@ std::optional<std::string> Run::advance() {
       return false;
     };
     rest_side_.assign(g1.size(), 0.0);
-    std::vector<bool> fired(g1.size(), false);
+    auto& fired = step_fired_;
+    fired.assign(g1.size(), false);
     const bool located = g0.size() == g1.size() && crossed(g0, g1);
     if (located) {
       const double h = ctx_.dt;
@@ -1806,10 +2000,12 @@ std::optional<std::string> Run::advance() {
       double lo = 0, hi = h;
       for (int i = 0; i < 100 && hi - lo > 1e-12 * std::max(1.0, t0 + h); ++i) {
         const double mid = (lo + hi) / 2;
-        (crossed(g0, crossings(t0 + mid, state_at(mid))) ? hi : lo) = mid;
+        crossings(t0 + mid, state_at(mid), step_g_);
+        (crossed(g0, step_g_) ? hi : lo) = mid;
       }
       x1 = state_at(hi);
-      const auto g = crossings(t0 + hi, x1);
+      auto& g = step_g_;
+      crossings(t0 + hi, x1, g);
       for (std::size_t i = 0; i < g.size() && i < g0.size(); ++i) fired[i] = cuts(i) && across(g0[i], g[i]);
       ctx_.dt = hi;  // the step taken: to the crossing
       if (solver_) solver_->restart();
@@ -1843,7 +2039,7 @@ std::optional<std::string> Run::advance() {
     // A step that ran whole with no event: its end's functions stand for the next step's start if nothing they
     // are of changes in between (end_crossings_hold)
     if (crossings_reusable_ && g1_keeps && !located && std::ranges::none_of(fired, [](bool one) { return one; })) {
-      end_g_ = std::move(g1);
+      end_g_.swap(g1);
       end_inputs_.swap(crossing_inputs_);
       end_x_ = x1;
       end_epoch_ = params_epoch_;
@@ -1859,10 +2055,11 @@ std::optional<std::string> Run::advance() {
   for (const auto& [c, which] : events) {
     auto& item = continuous_[c];
     auto x = item.model->x();
-    const auto call = calling(item.linked ? item.linked->id : std::string());
+    ctx_.node = item.linked ? std::string_view(item.linked->id) : std::string_view();  // the call (#258)
     if (item.numeric) item.numeric->take_event(which, t0 + ctx_.dt, x, model_inputs(item));
     else item.model->on_event(which, t0 + ctx_.dt, x, item.linked ? inputs_of(*item.linked) : toolkit::Values{});
     item.model->set_x(x);
+    ctx_.node = {};
   }
   ctx_.t = t0;
   return ended;
@@ -1870,16 +2067,55 @@ std::optional<std::string> Run::advance() {
 
 // Every continuous block evaluated at (t, x), then their zero crossings and the Models' events, in order;
 // crossing_owner_ says whose each is.
-toolkit::solve::State Run::crossings(double t, const toolkit::solve::State& x) {
+void Run::states_into(toolkit::solve::State& x) {
+  x.clear();
+  for (const auto& c : continuous_) {
+    if (c.model) {
+      x.insert(x.end(), c.model->x().begin(), c.model->x().end());
+    } else if (auto* numeric = numeric_of(*c.block)) {
+      const auto at = x.size();
+      x.resize(at + c.size);
+      ctx_.node = c.block->id;  // the call: a state of another size than it said ends the run, naming it
+      numeric->state_into(std::span<double>(x).subspan(at, c.size));
+      ctx_.node = {};
+    } else {
+      const auto part = c.block->block->state();
+      x.insert(x.end(), part.begin(), part.end());
+    }
+  }
+}
+
+void Run::memo_minor(double t, std::span<const double> x) {
+  memo_valid_ = crossings_reusable_ && crossings_;
+  // nan-ok: bits on purpose, the same point exactly
+  memo_valid_ = memo_valid_ && std::bit_cast<std::uint64_t>(t) == std::bit_cast<std::uint64_t>(memo_t_);
+  if (!memo_valid_) return;
+  memo_x_.assign(x.begin(), x.end());
+  memo_params_ = params_epoch_;
+}
+
+bool Run::at_memo(double t, std::span<const double> x) const {
+  if (!memo_valid_ || memo_params_ != params_epoch_) return false;
+  // nan-ok: bits on purpose, t and x the same as where the minor steps evaluated, bit for bit
+  if (std::bit_cast<std::uint64_t>(t) != std::bit_cast<std::uint64_t>(memo_t_)) return false;
+  return x.size() == memo_x_.size() &&
+         (x.empty() || std::memcmp(x.data(), memo_x_.data(), x.size() * sizeof(double)) == 0);
+}
+
+void Run::crossings(double t, const toolkit::solve::State& x, toolkit::solve::State& g) {
   const Minor inside(ctx_);
   ctx_.t = t;
+  // the minor steps' blocks already evaluated here, bit for bit (rk45's last stage, at its step's end): they hold
+  const bool held = at_memo(t, x);
   if (!x.empty()) put_states(x);
-  for (Node* n : continuous_nodes_) {
+  for (Node* n : held ? crossings_rest_ : continuous_nodes_) {
     if (asleep(n)) continue;
-    const auto call = calling(n->id);
+    ctx_.node = n->id;  // the call (#258: no guard per call)
     give_outputs(*n);
   }
-  toolkit::solve::State g;
+  ctx_.node = {};
+  memo_valid_ = false;  // its own evaluation, at a point of its own
+  g.clear();
   crossing_owner_.clear();
   crossing_inputs_.assign(1, t);  // what the functions are of (#258): the time, then each one's inputs
   crossing_inputs_ok_ = true;
@@ -1895,11 +2131,11 @@ toolkit::solve::State Run::crossings(double t, const toolkit::solve::State& x) {
       if (auto* numeric = numeric_of(*n)) {  // into g, no vector made (#258)
         const auto count = numeric->zero_crossing_count();
         if (count == 0) continue;
-        numbers_in(*n);
-        crossing_inputs_.insert(crossing_inputs_.end(), n->x.begin(), n->x.end());
+        const auto in = numbers_in(*n);
+        crossing_inputs_.insert(crossing_inputs_.end(), in.x.begin(), in.x.end());
         const auto at = g.size();
         g.resize(at + count, 0.0);
-        numeric->zero_crossings_into(ctx_, n->x, std::span<double>(g).subspan(at, count));
+        numeric->zero_crossings_into(ctx_, in.x, std::span<double>(g).subspan(at, count));
         crossing_owner_.insert(crossing_owner_.end(), count, std::pair<std::size_t, std::size_t>{kNoModel, 0});
         continue;
       }
@@ -1931,7 +2167,6 @@ toolkit::solve::State Run::crossings(double t, const toolkit::solve::State& x) {
     }
     if (!e.empty()) crossing_inputs_ok_ = false;  // a Values Model's: its inputs aren't kept
   }
-  return g;
 }
 
 // What crossings(t, ·) reads its functions' inputs from, as the run's outputs are now: without evaluating the
@@ -1941,8 +2176,8 @@ void Run::crossing_inputs_of_owners(double t, std::vector<double>& out) {
   for (Node* n : continuous_nodes_)
     if (n->block && !asleep(n))
       if (auto* numeric = numeric_of(*n); numeric && numeric->zero_crossing_count() > 0) {
-        numbers_in(*n);
-        out.insert(out.end(), n->x.begin(), n->x.end());
+        const auto in = numbers_in(*n);
+        out.insert(out.end(), in.x.begin(), in.x.end());
       }
   for (const auto& item : continuous_)
     if (item.model && item.numeric && item.numeric->event_count() > 0) {
@@ -1981,13 +2216,13 @@ void Run::frame(const Samples& samples, std::optional<double> progress) {
   for (const auto& [id, node] : g_.nodes)  // as blocks() lists them
     if (node.block && !(node.commented && node.comment_mode == "out"))
       for (auto& e : node.block->entities()) frame_entities_.push_back(std::move(e));
-  json patch = json::array();
-  if (!frame_entities_.empty()) {
+  if (!frame_entities_.empty()) {  // no JSON made when nothing draws (#258, E1b)
+    json patch = json::array();
     for (const auto& e : frame_entities_) patch.push_back(entity_json(e));
     patch = changed(std::move(patch));
+    // the state after advance(): the end of the step just taken, not its start (an adaptive step is long)
+    if (!patch.empty()) emit_({{"type", "scene.patch"}, {"t", sample_time(ctx_.t + ctx_.dt)}, {"entities", patch}});
   }
-  // the state after advance(): the end of the step just taken, not its start (an adaptive step is long)
-  if (!patch.empty()) emit_({{"type", "scene.patch"}, {"t", sample_time(ctx_.t + ctx_.dt)}, {"entities", patch}});
   // A run as fast as it can makes thousands of frames a second: a message each cost up to 7% of a small flow's run,
   // and no one sees a bar (or the run notch's clock, at a tenth of a second in a minute's run) move by less than a
   // thousandth (#258). A run in real time sends every frame's, as it always has.

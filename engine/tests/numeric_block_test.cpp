@@ -50,6 +50,59 @@ struct Watch final : tk::NumericBlock {
   static inline std::size_t evaluated = 0;
 };
 
+// y = u, keeping the times it was evaluated at the solver's minor steps
+struct Tally final : tk::NumericBlock {
+  void step_into(const tk::Context& ctx, tk::Ports ports) override {
+    if (ctx.minor) at.push_back(ctx.t);
+    ports.out[0] = ports.in[0];
+  }
+  bool stateless() const override { return true; }
+  static inline std::vector<double> at;
+};
+
+// y = u until t reaches 1, then it throws: a block that fails in the pass
+struct Brittle final : tk::NumericBlock {
+  void step_into(const tk::Context& ctx, tk::Ports ports) override {
+    if (ctx.t >= 1) throw std::runtime_error("brittle");
+    ports.out[0] = ports.in[0];
+  }
+  bool stateless() const override { return true; }
+};
+
+// x' = −x from 1, y = x; its derivatives throw from t = 1.5: a block that fails at the solver's minor steps
+struct Leaky final : tk::NumericBlock {
+  void step_into(const tk::Context&, tk::Ports) override {}
+  void outputs_into(std::span<double> out) const override { out[0] = x; }
+  bool feedthrough() const override { return false; }
+  std::size_t states() const override { return 1; }
+  std::vector<double> state() const override { return {x}; }
+  void set_state(const std::vector<double>& s) override { x = s[0]; }
+  void derivatives_into(const tk::Context& ctx, std::span<const double>, std::span<double> dx) const override {
+    if (ctx.t >= 1.5) throw std::runtime_error("leaky");
+    dx[0] = -x;
+  }
+  double x = 1;
+};
+
+// x' = 0 from 1, y = x; from t = 1 its state has two numbers for the one it says it has
+struct Grower final : tk::NumericBlock {
+  void step_into(const tk::Context& ctx, tk::Ports) override { grown = ctx.t >= 1; }
+  void outputs_into(std::span<double> out) const override { out[0] = x; }
+  bool feedthrough() const override { return false; }
+  std::size_t states() const override { return 1; }
+  std::vector<double> state() const override { return grown ? std::vector{x, x} : std::vector{x}; }
+  void set_state(const std::vector<double>& s) override { x = s[0]; }
+  void derivatives_into(const tk::Context&, std::span<const double>, std::span<double> dx) const override { dx[0] = 0; }
+  double x = 1;
+  bool grown = false;
+};
+
+// y = 5, at a rate of its own: every 4 s from t = 2 (its params sample_time and sample_offset)
+struct Late final : tk::NumericBlock {
+  void step_into(const tk::Context&, tk::Ports ports) override { ports.out[0] = 5; }
+  bool stateless() const override { return true; }
+};
+
 const tk::Catalog& catalog() {
   static const tk::Registry registry = [] {
     tk::Registry r = rig::registry();
@@ -57,7 +110,19 @@ const tk::Catalog& catalog() {
         "rig", {.type = "mix", .label = "Mix", .inputs = {{"a"}, {"b"}}, .outputs = {{"y"}, {"wired"}}}));
     r.add(tk::define_block<Total>(
         "rig", {.type = "total", .label = "Total", .inputs = {{"u"}}, .outputs = {{"y"}}, .feedthrough = false}));
+    r.add(tk::define_block<Tally>("rig", {.type = "tally", .label = "Tally", .inputs = {{"u"}}, .outputs = {{"y"}}}));
     r.add(tk::define_block<Watch>("rig", {.type = "watch", .label = "Watch", .inputs = {{"u"}}, .outputs = {{"y"}}}));
+    r.add(tk::define_block<Late>(
+        "rig", {.type = "late",
+                .label = "Late",
+                .outputs = {{"y"}},
+                .params = {{.id = "sample_time", .default_value = 4}, {.id = "sample_offset", .default_value = 2}}}));
+    r.add(tk::define_block<Brittle>("rig",
+                                    {.type = "brittle", .label = "Brittle", .inputs = {{"u"}}, .outputs = {{"y"}}}));
+    r.add(tk::define_block<Grower>(
+        "rig", {.type = "grower", .label = "Grower", .inputs = {{"u"}}, .outputs = {{"y"}}, .feedthrough = false}));
+    r.add(tk::define_block<Leaky>(
+        "rig", {.type = "leaky", .label = "Leaky", .inputs = {{"u"}}, .outputs = {{"y"}}, .feedthrough = false}));
     return r;
   }();
   static const tk::Catalog c =
@@ -108,6 +173,23 @@ TEST_CASE("a numeric block runs on numbers in port order, an unwired input 0") {
       {"edges", {wire("c", "y", "m", "a"), wire("m", "y", "g", "in"), wire("m", "wired", "w", "in")}}};
   CHECK(run_graph(graph, "g") == std::vector<double>{5, 5, 5, 5});
   CHECK(run_graph(graph, "w") == std::vector<double>{0, 0, 0, 0});
+}
+
+TEST_CASE("an input whose source hasn't given its outputs yet is unwired, read from the run's slots or as Values") {
+  // Late runs at its own hits, from t = 2 (#126): before, its output is absent, so Mix's b reads 0 and is not wired;
+  // from its first hit on, it is (#258, E1b: the slots keep this). Mix runs at every clock step (its a comes from
+  // Total, on the clock). A graph on Late reads 0 before, 5 after.
+  const json graph = {{"nodes",
+                       {node("one", "constant", {{"value", 1}}), node("total", "total"), node("late", "late"),
+                        node("m", "mix"), node("g", "graph"), node("h", "graph")}},
+                      {"edges",
+                       {wire("one", "y", "total", "u"), wire("total", "y", "m", "a"), wire("late", "y", "m", "b"),
+                        wire("m", "wired", "g", "in"), wire("late", "y", "h", "in")}}};
+  std::vector<double> wired, late;
+  for (const auto& [t, v] : run_samples(graph, "g", 1, 4, nullptr)) wired.push_back(v);
+  for (const auto& [t, v] : run_samples(graph, "h", 1, 4, nullptr)) late.push_back(v);
+  CHECK(wired == std::vector<double>{0, 0, 1, 1, 1});
+  CHECK(late == std::vector<double>{0, 0, 5, 5, 5});
 }
 
 TEST_CASE("a numeric block without feedthrough gives its outputs before its inputs, and takes them after") {
@@ -163,6 +245,28 @@ TEST_CASE("a step's end gives the event functions for the next step's start: eva
   }
 }
 
+TEST_CASE("on rk45 a step's end takes the last stage's outputs for its event functions (#258, E1b)") {
+  // 1 → Integrator → Tally → Integrator, the Tally read at the solver's stages, and Tally → Watch, a crossing never
+  // reached. rk45's last stage is at its step's end, at the state it returns: the event functions there take the
+  // Tally's outputs as that stage left them. So at a step's end it is evaluated three times at the minor steps (rk45's
+  // sixth and seventh stages, both there, then the next step's first), not four. The first step's end is evaluated
+  // four times: the functions at its start (t = 0, not given by a step before) are evaluated after the solver's step.
+  const json graph = {{"nodes",
+                       {node("one", "constant", {{"value", 1}}), node("x", "integrator"), node("c", "tally"),
+                        node("acc", "integrator"), node("w", "watch"), node("g", "graph")}},
+                      {"edges",
+                       {wire("one", "y", "x", "u"), wire("x", "y", "c", "u"), wire("c", "y", "acc", "u"),
+                        wire("c", "y", "w", "u"), wire("w", "y", "g", "in")}}};
+  Tally::at.clear();
+  const auto seen = run_samples(graph, "g", 0.125, 1, {{"solver", "rk45"}, {"solver_options", {{"max_step", 0.125}}}});
+  REQUIRE(seen.size() == 9);
+  for (std::size_t i = 1; i + 1 < seen.size(); ++i) {
+    const double end = seen[i].first;
+    INFO("the step's end " << end);
+    CHECK(std::ranges::count(Tally::at, end) == (i == 1 ? 4 : 3));
+  }
+}
+
 TEST_CASE("a step's end stands for the next start only when the pass left the functions' inputs as they were (#258)") {
   // x = 1.125 − t (an Integrator of −1) through |x| (Hypot) plus a Step to −0.25 at t = 1, into a Saturation whose
   // min is −0.0625 and whose output an Integrator reads (so the chain is evaluated at the solver's stages); rk4 at
@@ -181,4 +285,40 @@ TEST_CASE("a step's end stands for the next start only when the pass left the fu
   const auto seen = run_samples(graph, "g", 0.5, 2, {{"solver", "rk4"}});
   CHECK(
       std::ranges::any_of(seen, [](const auto& s) { return std::abs(s.first - 1.3125) < 1e-9; }));  // a step ends there
+}
+
+TEST_CASE("a clock run names the block that throws, in the pass or at the solver's minor steps (#258)") {
+  // The pass and the solver's evaluations name the block they call without a guard per call: one that throws leaves
+  // its name for the run's end, which reports it as the block at fault.
+  const core::Station station{
+      .engine = "test", .catalog = &catalog(), .run = {.dt = 0.25, .duration = 3, .real_time = false}};
+  const auto failed = [&](const json& graph) {
+    std::vector<json> out;
+    const auto status = core::run("r", graph, nullptr, station, [&](const json& m) { out.push_back(m); }, nullptr, {},
+                                  {{"solver", "rk4"}});
+    CHECK(status == "failed");
+    std::string node, text;
+    for (const auto& m : out) {
+      if (m["type"] == "node.state" && m["state"] == "failed") node = m["node"];
+      if (m["type"] == "log" && m["level"] == "error") text = m["text"];
+    }
+    return std::pair{node, text};
+  };
+  const json pass = {{"nodes", {node("one", "constant", {{"value", 1}}), node("b", "brittle"), node("g", "graph")}},
+                     {"edges", {wire("one", "y", "b", "u"), wire("b", "y", "g", "in")}}};
+  const auto [in_pass, said] = failed(pass);
+  CHECK(in_pass == "b");
+  CHECK(said == "b: brittle");
+  const json minor = {{"nodes", {node("k", "leaky"), node("one", "constant", {{"value", 1}}), node("g", "graph")}},
+                      {"edges", {wire("one", "y", "k", "u"), wire("k", "y", "g", "in")}}};
+  const auto [at_minor, why] = failed(minor);
+  CHECK(at_minor == "k");
+  CHECK(why == "k: leaky");
+  // a state the solver takes of another size than the block said: the run ends there, naming it, not a step
+  // integrated over a state out of place
+  const json grows = {{"nodes", {node("k", "grower"), node("one", "constant", {{"value", 1}}), node("g", "graph")}},
+                      {"edges", {wire("one", "y", "k", "u"), wire("k", "y", "g", "in")}}};
+  const auto [grew, what] = failed(grows);
+  CHECK(grew == "k");
+  CHECK(what == "k: gave 2 states for 1");
 }

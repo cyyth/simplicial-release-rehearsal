@@ -556,6 +556,10 @@ class NumericBlock : public Block {
   // Its continuous states' derivatives at its state for `in` (Block::derivatives), states() of them.
   virtual void derivatives_into(const Context& /*ctx*/, std::span<const double> /*in*/,
                                 std::span<double> /*dx*/) const {}
+  // Its continuous states (Block::state, set_state) on arrays, states() of them (#258, E1b): what the run's solver
+  // reads and writes at every evaluation, with no vector made. The defaults adapt state() and set_state().
+  virtual void state_into(std::span<double> x) const;
+  virtual void set_state_from(std::span<const double> x);
   // Its zero crossings (Block::zero_crossings): zero_crossing_count() of them, the same on every call.
   virtual std::size_t zero_crossing_count() const { return 0; }
   virtual void zero_crossings_into(const Context& /*ctx*/, std::span<const double> /*in*/,

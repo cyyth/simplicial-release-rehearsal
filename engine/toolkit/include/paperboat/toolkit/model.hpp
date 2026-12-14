@@ -82,6 +82,8 @@ class Model : public StationObject {
   virtual void on_event(std::size_t /*which*/, double /*t*/, solve::State& /*x*/, const Values& /*in*/) {}
   // Its state, set by a run that integrates it (#108).
   void set_x(const solve::State& x) { x_.assign(x.begin(), x.end()); }
+  // The same from a part of the run's state, with no vector made for it (#258, E1b).
+  void set_x_from(std::span<const double> x) { x_.assign(x.begin(), x.end()); }
 
   // Its discrete state (articula#183): the values a hybrid Model holds between events, outside x. They are a
   // Modelica model's Integer, Boolean and discrete Real variables, its held relations and its when-conditions,

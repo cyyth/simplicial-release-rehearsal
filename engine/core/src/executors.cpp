@@ -87,7 +87,7 @@ class Steps final : public Executor {
     for (int k = 0;; ++k) {
       if (run.cancelled()) return "cancelled";
       run.at_time(t);
-      const Samples samples = run.pass();
+      const Samples& samples = run.pass();  // the run's buffer: good until the next pass
 
       // Whether a path other than paths[skip] is in block `at`.
       auto others_in = [&](const std::string& at, std::size_t skip) {
@@ -241,7 +241,7 @@ bool ClockSteps::step() {
   const double h = run_.next_step(t_, s.duration > 0 ? s.duration - t_ : 0);
   fixed_ = fixed_ && h == s.dt;
   run_.at_time(t_);
-  const Samples samples = run_.pass();  // blocks see dt as the step since the last pass
+  const Samples& samples = run_.pass();  // blocks see dt as the step since the last pass; the run's buffer
   if (on_pass) on_pass();
   run_.context().dt = h;                // the step the station objects now take
   const auto ended = run_.advance();

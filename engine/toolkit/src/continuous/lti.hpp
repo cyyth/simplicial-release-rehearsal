@@ -279,6 +279,8 @@ class Lti : public NumericBlock {
   }
   std::vector<double> state() const override { return x_; }
   void set_state(const std::vector<double>& x) override { x_.assign(x.begin(), x.end()); }
+  void state_into(std::span<double> x) const override { std::ranges::copy(x_, x.begin()); }
+  void set_state_from(std::span<const double> x) override { x_.assign(x.begin(), x.end()); }
   void derivatives_into(const Context&, std::span<const double> in, std::span<double> dx) const override {
     const double u = in[0];
     for (std::size_t i = 0; i < order_ && i < dx.size(); ++i) {
@@ -402,6 +404,12 @@ class Designed : public NumericBlock {
   std::vector<double> state() const override { return lti_ ? lti_->state() : std::vector<double>{}; }
   void set_state(const std::vector<double>& x) override {
     if (lti_) lti_->set_state(x);
+  }
+  void state_into(std::span<double> x) const override {
+    if (lti_) lti_->state_into(x);
+  }
+  void set_state_from(std::span<const double> x) override {
+    if (lti_) lti_->set_state_from(x);
   }
   void derivatives_into(const Context& ctx, std::span<const double> in, std::span<double> dx) const override {
     if (lti_) lti_->derivatives_into(ctx, in, dx);

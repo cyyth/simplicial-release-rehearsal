@@ -38,6 +38,8 @@ class Pid : public NumericBlock {  // input e, output u
   std::size_t states() const override { return kd_ == 0 || o_.n > 0 ? 2 : 0; }
   std::vector<double> state() const override { return {i_, w_}; }
   void set_state(const std::vector<double>& x) override { i_ = x.at(0), w_ = x.at(1); }
+  void state_into(std::span<double> x) const override { x[0] = i_, x[1] = w_; }
+  void set_state_from(std::span<const double> x) override { i_ = x[0], w_ = x[1]; }
   void derivatives_into(const Context&, std::span<const double> in, std::span<double> dx) const override {
     const double e = in[0];
     const double raw = continuous_raw(e), u = limited(raw);

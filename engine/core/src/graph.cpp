@@ -431,12 +431,10 @@ std::unique_ptr<toolkit::Block> make_block(const Node& node) {
                              node.params, *node.lanes, std::move(numbers));
 }
 
-toolkit::NumericBlock* numeric_of(Node& node) {
-  if (node.numeric_for != node.block.get() || !node.block) {
-    node.numeric_for = node.block.get();
-    node.numeric = dynamic_cast<toolkit::NumericBlock*>(node.block.get());
-    if (node.numeric) node.numeric->set_ports(ids_of(node.def.inputs), ids_of(node.def.outputs));
-  }
+toolkit::NumericBlock* numeric_of_uncached(Node& node) {
+  node.numeric_for = node.block.get();
+  node.numeric = dynamic_cast<toolkit::NumericBlock*>(node.block.get());
+  if (node.numeric) node.numeric->set_ports(ids_of(node.def.inputs), ids_of(node.def.outputs));
   return node.numeric;
 }
 

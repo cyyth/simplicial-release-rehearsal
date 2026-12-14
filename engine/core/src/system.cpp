@@ -795,8 +795,9 @@ int32_t pb_run_step(int32_t run, double* y, double* t) {
       r.outputs = system_of(r.system).outputs;
       r.y.assign(r.outputs.size(), 0.0);
       if (!r.outputs.empty())
-        r.run->on_pass(
-            [&r](Run& stepped) { write_outputs(r.outputs, *stepped.graph().nodes.at(kSystemNode).out, r.y.data()); });
+        r.run->on_pass([&r](Run& stepped) {
+          write_outputs(r.outputs, stepped.outputs_of(stepped.graph().nodes.at(kSystemNode)), r.y.data());
+        });
     }
     if (r.stepped && !r.run->status().empty())
       throw Refused{PB_E_STATE, "the run has finished (" + r.run->status() + ")"};

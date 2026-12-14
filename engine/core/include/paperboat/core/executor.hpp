@@ -33,7 +33,8 @@ namespace paperboat::core {
 
 // While alive, Context::node names the block (or station object) being called, so what it
 // logs is tagged with its id. If the call throws, the id is kept: the run reports which
-// block failed.
+// block failed. (The run's own hot paths, the pass and the solver's evaluations, set and clear Context::node
+// around each call without a guard, #258: a call that throws leaves it set, and Run::end reports that block.)
 class Calling {
  public:
   Calling(toolkit::Context& ctx, std::string_view node, std::string& failed);
@@ -101,13 +102,16 @@ class Run {
   // active story's end (#126) or a block's breakpoint.
   double story_step(double t);
   // Every signal block outside stories, once, in order. Returns the monitors' samples
-  // (flat records, sent by frame()).
-  Samples pass();
+  // (flat records, sent by frame()), in a buffer of the run's that the next pass() fills again (#258, E1b).
+  const Samples& pass();
   Samples pass_over(const std::vector<std::string>& order);
   Samples pass_over(const std::vector<Node*>& order);
+  // The same into `samples`, which it clears first: a buffer kept from pass to pass, no vector made (#258, E1b).
+  void pass_over_into(const std::vector<Node*>& order, Samples& samples);
   // A Scope (or a Graph) is an instrument: its samples go out on every pass, not once per frame. This
-  // sends those and returns the other monitors' samples for frame().
+  // sends those and returns the other monitors' samples for frame(); the second form keeps those in `samples`.
   Samples emit_scope_samples(Samples samples);
+  void emit_scope_samples_in(Samples& samples);
   bool is_scope_sample(const Sample& sample) const;
   // One block of a run that evaluates once: its outputs from the run's cache when nothing it
   // depends on changed since a run computed them (node.state "cached", the logs, metrics and
@@ -139,12 +143,24 @@ class Run {
   // `next` as `out`, value by value in place when it has the same ports (no map node made or freed, the wires'
   // places stay good), else whole, with the shape bumped.
   void set_outputs(toolkit::Values& out, toolkit::Values&& next);
-  // A numeric block's inputs (#258): into node.x in port order (absent: 0), with which are wired.
-  std::uint64_t numbers_in(const Node& node);
-  // node.y into its outputs, in place.
-  void put_numbers(Node& node);
-  // Calls a numeric node's step_into: its outputs from its inputs (feedthrough), or its inputs taken.
-  void step_numbers(Node& node, toolkit::NumericBlock& block);
+  // A numeric block's inputs (#258) in port order (absent: 0), with which are wired: in place in the run's slots, or
+  // gathered into node.x. Good until the next call for this node.
+  struct Numbers {
+    std::span<const double> x;
+    std::uint64_t wired = 0;
+  };
+  Numbers numbers_in(const Node& node);
+  // Where a numeric node writes its outputs (#258, E1b): its slots, else node.y; all 0 when given.
+  std::span<double> numbers_out(Node& node);
+  // `y` (numbers_out's) as its outputs: written once (Node::written) and into its Values for a reader of Values.
+  void put_numbers(Node& node, std::span<const double> y);
+  // `y` into the node's Values, in place.
+  void put_values(Node& node, std::span<const double> y);
+  // Calls a numeric node's step_into: its outputs from its inputs into `out` (feedthrough), or its inputs taken.
+  void step_numbers(Node& node, toolkit::NumericBlock& block, std::span<double> out);
+  // A node's outputs as Values, for a host that reads them (the station ABI's on_pass): a node whose outputs live in
+  // the run's slots alone (#258, E1b) has them written there first.
+  const toolkit::Values& outputs_of(Node& node);
 
   // True once the user cancelled; logs it. The executor then returns "cancelled".
   bool cancelled();
@@ -242,7 +258,9 @@ class Run {
   json pending_;  // the variables list with this pass's set_variable writes; null when none
   std::map<std::string, std::chrono::steady_clock::time_point, std::less<>>
       progress_sent_;  // node → last node.progress
-  double progress_framed_ = -1;  // the fraction of the last run.progress frame() sent
+  double progress_framed_ = -1;
+  // pass()'s samples, the Scopes' when a pass has others too, and log_between()'s: kept from pass to pass (#258)
+  Samples pass_samples_, scope_samples_, between_samples_;  // the fraction of the last run.progress frame() sent
   // Pacing's anchor (#219): run time pace_t_ was due at wall time pace_wall_, at settings_.speed
   // since. A speed change moves it to now, so the run neither jumps ahead nor stalls.
   std::chrono::steady_clock::time_point pace_wall_{};
@@ -265,7 +283,10 @@ class Run {
   };
   // A NumericModel's inputs as numbers (#258): its linked block's, else all 0.
   std::span<const double> model_inputs(const Continuous& c);
-  std::vector<double> no_inputs_ = {};
+  // The pass on slots (#258, E1b): the numeric nodes' outputs, one buffer of doubles made by plan() and never
+  // resized while the run lasts; slot 0 is always 0 (an unwired input). zeros_: as many 0s as any node has inputs.
+  std::vector<double> slots_ = {0.0};
+  std::vector<double> zeros_ = {};
   std::vector<toolkit::Entity> frame_entities_ = {};  // a frame's, reused (Run::frame)
   void sample_times();
   // dX/dt at (t, X) for every continuous state, the continuous blocks evaluated there.
@@ -276,7 +297,16 @@ class Run {
   std::vector<Continuous> continuous_;
   std::vector<Node*> minor_;  // what the derivatives evaluate, in order: what a continuous state reads
   // the held discrete outputs the minor steps read, and their value at the last hit
-  std::vector<std::pair<PortRef, std::optional<toolkit::Value>>> held_;
+  struct Held {
+    PortRef from;
+    std::optional<toolkit::Value> last = {};
+    // a numeric source's (#258, E1b): its output's slot, and whether it had given it at the last hit, and as what
+    const Node* source = nullptr;
+    std::uint32_t slot = 0;
+    bool had = false;
+    double number = 0;
+  };
+  std::vector<Held> held_;
   bool hits_ = false;               // discrete blocks: every major step is a sample hit (the clock step)
   bool continuous_blocks_ = false;  // anything continuous (a state, or f(t) as a Sine): it follows the solver's steps
   // Logging inside a major step (#126 c, RunSettings::refine and output_step): the continuous blocks and the
@@ -302,7 +332,26 @@ class Run {
     bool on = false;  // chattering: taken at each step's end, no longer ending steps
   };
   std::map<std::pair<std::size_t, std::size_t>, Chatter> chatter_;  // by owner (kNoModel, index for a block's)
-  toolkit::solve::State crossings(double t, const toolkit::solve::State& x);
+  // Where the minor steps' blocks were evaluated last (#258, E1b): on a solver whose last evaluation is at the step's
+  // end (rk45's last stage), advance()'s f keeps the state of an evaluation at the step's end time `memo_t_`.
+  // crossings() at that very point, bit for bit, with no pass, other evaluation or param change since
+  // (`memo_valid_`), evaluates only `crossings_rest_`, the continuous blocks the minor steps don't.
+  bool memo_valid_ = false;
+  std::uint64_t memo_params_ = 0;
+  double memo_t_ = 0;
+  std::vector<double> memo_x_;
+  std::vector<Node*> crossings_rest_;
+  void memo_minor(double t, std::span<const double> x);
+  bool at_memo(double t, std::span<const double> x) const;
+  // The functions at (t, x) into g, which it clears first.
+  void crossings(double t, const toolkit::solve::State& x, toolkit::solve::State& g);
+  // advance()'s per step, reused from step to step (#258, E1b): the state at the step's ends, the event functions
+  // there and at a bisection's midpoint, whose each is, and which fired
+  toolkit::solve::State step_x0_, step_x1_, step_g0_, step_g1_, step_g_;
+  std::vector<std::pair<std::size_t, std::size_t>> step_owners_, step_events_;
+  std::vector<bool> step_fired_;
+  // The continuous states now, in continuous_'s order, into x (#258, E1b: a numeric block's with no vector made)
+  void states_into(toolkit::solve::State& x);
   // The event functions once per step end (#258): what the last step's end gave (end_g_), with what they were
   // functions of then (end_inputs_: the time, then each function's inputs and a Model's state, as crossings()
   // read them; end_x_: the state), is the next step's start when all of it is the same, bit for bit, after the
@@ -347,6 +396,7 @@ class Run {
   std::map<std::string, toolkit::Values> outputs_;  // an entry per node, never erased: Node::out points into it
   std::vector<Node*> order_;  // g_.order's nodes
   void plan();
+  void plan_slots();  // the pass on slots (#258, E1b): Node::out_slot and its readers
   std::vector<Node*> nodes_of(const std::vector<std::string>& ids);
   std::map<std::string, Samples, std::less<>>
       story_samples_;  // monitor → its latest story pass's samples, until the next frame

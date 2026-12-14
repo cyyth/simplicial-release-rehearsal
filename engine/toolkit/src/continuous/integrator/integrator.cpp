@@ -35,6 +35,8 @@ class Integrator : public NumericBlock {  // inputs u, reset; output y
   std::size_t states() const override { return solver_name_ == "auto" || solver_name_.empty() ? 1 : 0; }
   std::vector<double> state() const override { return {y_}; }
   void set_state(const std::vector<double>& x) override { y_ = std::clamp(x.at(0), lower_, upper_); }
+  void state_into(std::span<double> x) const override { x[0] = y_; }
+  void set_state_from(std::span<const double> x) override { y_ = std::clamp(x[0], lower_, upper_); }
   void derivatives_into(const Context&, std::span<const double> in, std::span<double> dx) const override {
     dx[0] = rate(in[0]);
   }

@@ -759,6 +759,15 @@ std::vector<double> NumericBlock::derivatives(const Context& ctx, const Values& 
   return dx;
 }
 
+void NumericBlock::state_into(std::span<double> x) const {
+  const auto s = state();
+  if (s.size() != x.size())
+    throw std::runtime_error("gave " + integer_text(s.size()) + " states for " + integer_text(x.size()));
+  std::ranges::copy(s, x.begin());
+}
+
+void NumericBlock::set_state_from(std::span<const double> x) { set_state(std::vector<double>(x.begin(), x.end())); }
+
 std::vector<double> NumericBlock::zero_crossings(const Context& ctx, const Values& in) const {
   need_ports(inputs_, outputs_);
   std::vector<double> x, g(zero_crossing_count(), 0.0);

@@ -632,4 +632,228 @@ void rewrite_results(const std::filesystem::path& source, const std::filesystem:
       {}, form);
 }
 
+namespace {
+
+// A part's [[part]] entry less what the writer fills in again (its bytes and hash), for a part written anew.
+Value entry_extra(const Value& entry) {
+  Value extra;
+  for (std::size_t i = 0; i < entry.size(); ++i) {
+    const auto& k = entry.keys()[i];
+    if (k != "path" && k != "type" && k != "role" && k != "bytes" && k != "sha256") extra.set(k, entry.items()[i]);
+  }
+  return extra;
+}
+
+std::optional<double> time_of(const Row& row, std::size_t at) {
+  if (at >= row.size() || !row[at]) return std::nullopt;
+  try {
+    return parse_double(*row[at]);
+  } catch (const Error&) {
+    return std::nullopt;
+  }
+}
+
+std::size_t column_of(const std::vector<std::string>& header, std::string_view name) {
+  return static_cast<std::size_t>(std::find(header.begin(), header.end(), name) - header.begin());
+}
+
+}  // namespace
+
+void subset_results(const std::filesystem::path& source, const std::filesystem::path& target,
+                    const ResultsSubset& subset, Form form) {
+  const Results r = Results::open(source);
+  const Container& c = r.container;
+  const auto& range = subset.range;
+
+  std::set<std::string> dropped;  // the signals left out, by id
+  if (subset.signals) {
+    const std::set<std::string> keep(subset.signals->begin(), subset.signals->end());
+    for (const Value* s : items(c.manifest, "signal"))
+      if (const std::string id = s->string_or("id"); !keep.contains(id)) dropped.insert(id);
+  }
+  // each table: its part, whether it stays, and the columns it drops
+  struct Table {
+    std::string id = {}, part = {}, kind = {};
+    bool kept = true;
+    std::set<std::string> drop = {};
+  };
+  std::vector<Table> tables;
+  for (const Value* t : items(c.manifest, "table")) {
+    Table table{t->string_or("id"), t->string_or("part"), t->string_or("kind")};
+    bool any = false, kept = false;
+    for (const Value* s : items(c.manifest, "signal")) {
+      if (s->string_or("table") != table.id) continue;
+      any = true;
+      if (dropped.contains(s->string_or("id"))) {
+        for (const auto& col : element_ids(*s)) table.drop.insert(col);
+      } else {
+        kept = true;
+      }
+    }
+    table.kept = !any || kept;
+    tables.push_back(std::move(table));
+  }
+
+  Value manifest = c.manifest;
+  std::map<std::string, Value> listed;
+  if (const Value* ps = manifest.find("part"); ps && ps->is_array())
+    for (const auto& p : ps->items())
+      if (p.is_table() && p.find("path") && p.at("path").is_string()) listed[p.at("path").as_string()] = p;
+  manifest.erase("part");
+  manifest.erase("format");
+  manifest.erase("state");
+  if (Value* section = manifest.find("results"); section && section->is_table()) {
+    const auto filtered = [&](std::string_view key, const auto& keep) {
+      Value* list = section->find(key);
+      if (!list || !list->is_array()) return;
+      Value out = Value::array();
+      for (const auto& e : list->items())
+        if (!e.is_table() || keep(e)) out.push_back(e);
+      section->set(key, std::move(out));
+    };
+    filtered("table", [&](const Value& e) {
+      const std::string id = e.string_or("id");
+      return std::ranges::any_of(tables, [&](const Table& t) { return t.id == id && t.kept; });
+    });
+    filtered("signal", [&](const Value& e) { return !dropped.contains(e.string_or("id")); });
+    if (Value* views = section->find("view"); views && views->is_array() && !dropped.empty()) {
+      Value out = Value::array();
+      for (const auto& v : views->items()) {
+        if (!v.is_table()) {
+          out.push_back(v);
+          continue;
+        }
+        Value view = v;
+        const auto without = [&](std::string_view key) {
+          Value* list = view.find(key);
+          if (!list || !list->is_array()) return;
+          Value kept = Value::array();
+          for (const auto& x : list->items())
+            if (!x.is_string() || !dropped.contains(x.as_string())) kept.push_back(x);
+          view.set(key, std::move(kept));
+        };
+        const Value* had = v.find("signals");
+        without("signals");
+        if (had && had->is_array() && had->size() > 0 && view.at("signals").size() == 0) continue;
+        without("hidden");
+        if (Value* units = view.find("display_units"); units && units->is_table()) {
+          Value kept;
+          for (std::size_t i = 0; i < units->size(); ++i)
+            if (!dropped.contains(units->keys()[i])) kept.set(units->keys()[i], units->items()[i]);
+          view.set("display_units", kept.size() ? kept : Value::table());
+        }
+        out.push_back(std::move(view));
+      }
+      if (out.size() > 0) section->set("view", std::move(out));
+      else section->erase("view");
+    }
+    if (range) {
+      Value& run = section->get_or_add("run", Value::table());
+      run.set("start", range->first);
+      run.set("stop", range->second);
+    }
+  }
+  make_doubles(manifest);
+
+  // what is written anew: the kept tables that lose a column or rows, events.csv in a range, parameters.csv's rows
+  std::set<std::string> anew, gone;
+  for (const auto& t : tables) {
+    if (!t.kept) gone.insert(t.part);
+    else if (!t.drop.empty() || range) anew.insert(t.part);
+  }
+  if (range && c.parts.contains("events.csv")) anew.insert("events.csv");
+  if (!subset.drop_parameters.empty() && c.parts.contains("parameters.csv")) anew.insert("parameters.csv");
+
+  Writer w(target, manifest, c.kind_spec);
+  try {
+    for (const auto& [path, part] : c.parts) {
+      if (gone.contains(path) || anew.contains(path)) continue;
+      const auto it = listed.find(path);
+      w.keep(path, c.read(path), it == listed.end() ? std::nullopt : std::optional<Value>(it->second));
+    }
+    const auto open = [&](const std::string& path) -> std::ofstream& {
+      const auto it = listed.find(path);
+      const Value entry = it == listed.end() ? Value() : it->second;
+      const std::string type = entry.string_or("type");
+      return w.append(path, type.empty() ? media_type(path) : type, entry.string_or("role"), entry_extra(entry));
+    };
+    std::map<std::string, std::int64_t> counted;  // a table's rows, by its id
+    for (const auto& t : tables) {
+      if (!anew.contains(t.part) || !c.parts.contains(t.part)) continue;
+      std::ofstream& out = open(t.part);
+      Rows rows = c.csv(t.part);
+      const auto& header = rows.header();
+      std::vector<std::size_t> at;
+      for (std::size_t i = 0; i < header.size(); ++i)
+        if (!t.drop.contains(header[i])) at.push_back(i);
+      const auto pick = [&](const Row& row) {
+        Row cells;
+        for (const auto i : at) cells.push_back(i < row.size() ? row[i] : Cell());
+        return cells;
+      };
+      out << format_row(pick(Row(header.begin(), header.end())));
+      const std::size_t ti = column_of(header, "t");
+      std::int64_t n = 0;
+      std::optional<Row> before;  // a changes table's last row before the range: its value at the start
+      Row row;
+      while (rows.next(row)) {
+        if (range) {
+          const auto x = time_of(row, ti);
+          if (!x || *x < range->first) {
+            if (t.kind == "changes") before = pick(row);
+            continue;
+          }
+          if (*x > range->second) break;
+          if (before) {
+            out << format_row(*before);
+            ++n;
+            before.reset();
+          }
+        }
+        out << format_row(pick(row));
+        ++n;
+      }
+      if (before) {
+        out << format_row(*before);
+        ++n;
+      }
+      counted[t.id] = n;
+    }
+    if (anew.contains("events.csv")) {
+      std::ofstream& out = open("events.csv");
+      Rows rows = c.csv("events.csv");
+      const auto& header = rows.header();
+      out << format_row(Row(header.begin(), header.end()));
+      const std::size_t ti = column_of(header, "t"), ki = column_of(header, "kind");
+      Row row;
+      while (rows.next(row)) {
+        // the run's stop stays wherever it falls: it says how the run ended
+        const bool stop = ki < row.size() && row[ki] && *row[ki] == "stop";
+        const bool timed = ti < row.size() && row[ti];
+        const auto x = time_of(row, ti);
+        if (stop || !timed || (x && *x >= range->first && *x <= range->second)) out << format_row(row);
+      }
+    }
+    if (anew.contains("parameters.csv")) {
+      std::ofstream& out = open("parameters.csv");
+      Rows rows = c.csv("parameters.csv");
+      const auto& header = rows.header();
+      out << format_row(Row(header.begin(), header.end()));
+      const std::size_t ki = column_of(header, "kind");
+      Row row;
+      while (rows.next(row))
+        if (ki >= row.size() || !row[ki] || !subset.drop_parameters.contains(*row[ki])) out << format_row(row);
+    }
+    if (Value* section = w.manifest.find("results"); section && section->is_table())
+      if (Value* list = section->find("table"); list && list->is_array())
+        for (auto& e : list->items())
+          if (e.is_table() && e.find("rows"))
+            if (const auto it = counted.find(e.string_or("id")); it != counted.end()) e.set("rows", it->second);
+  } catch (...) {
+    w.abort();
+    throw;
+  }
+  w.close(form);
+}
+
 }  // namespace paperboat::pbr

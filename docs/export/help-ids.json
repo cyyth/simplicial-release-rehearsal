@@ -544,6 +544,21 @@
       "title": "{name} is in an example, which is read-only: copy the example to change it"
     },
     {
+      "id": "simplicial.msg.not-a-results-file",
+      "kind": "message",
+      "title": "not a .pbr in the hub or folder"
+    },
+    {
+      "id": "simplicial.msg.results-gone",
+      "kind": "message",
+      "title": "this run's results aren't kept any more"
+    },
+    {
+      "id": "simplicial.msg.results-saved",
+      "kind": "message",
+      "title": "Saved {path}"
+    },
+    {
       "id": "simplicial.msg.cant-write",
       "kind": "message",
       "title": "can't write {name}"

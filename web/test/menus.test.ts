@@ -14,6 +14,7 @@ const view: View = {
   theme: "system",
   running: false,
   whyNot: "",
+  resultsWhy: "",
   flow: { lock: "", undo: true, redo: false, copy: true, paste: false, arrange: true, picked: false },
   board: false,
   sampleTimes: false,
@@ -51,6 +52,18 @@ test("Run says why it can't; Cancel only while running", () => {
   assert.equal(find(off, "run.run").why, "Not connected to a station");
   assert.equal(on(find(off, "run.cancel")), false);
   assert.equal(on(find(registry({ ...view, running: true, whyNot: "A run is in progress" }, act), "run.cancel")), true);
+});
+
+test("Save results… (Ctrl Alt S) runs, or says why it can't", () => {
+  const c = find(registry(view, act), "run.saveResults");
+  assert.equal(c.shortcut, "Ctrl Alt S");
+  assert.deepEqual(c.chord, { key: "s", ctrl: true, alt: true });
+  assert.equal(on(c), true);
+  c.run();
+  assert.equal(calls.at(-1), "saveResults()");
+  const off = find(registry({ ...view, resultsWhy: "Run the flow first" }, act), "run.saveResults");
+  assert.equal(on(off), false);
+  assert.equal(off.why, "Run the flow first");
 });
 
 test("no station: its page stays, greyed with why, and Lookout has no Station drawer", () => {

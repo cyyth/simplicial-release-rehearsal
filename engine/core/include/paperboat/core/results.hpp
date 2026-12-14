@@ -68,6 +68,9 @@ class RunResults {
   void live_input();  // something live fed the run (a key, a tuned or live variable): not guaranteed
 
   bool finished() const;
+  // Once finished, what run.finished tells the page of them (Save results…, simplicial#466): {spool (the folder's name
+  // in the spool, what /__paperboat/results/save takes), guaranteed, tables, signals}.
+  json summary() const;
   const std::filesystem::path& folder() const;  // the spool's folder (its .writing name until finished)
   const std::string& error() const;  // why the results stopped, "" when they didn't
 

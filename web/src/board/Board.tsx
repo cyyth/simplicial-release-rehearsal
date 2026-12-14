@@ -120,6 +120,8 @@ export type BoardProps = {
   onTap: (monitor: string, id: string) => void;
   /** Run › Toolkits…: a missing toolkit's Install (paperboat#452), for that toolkit. */
   onToolkits?: (toolkit: string) => void;
+  /** Save results… from an instrument's Export (a Scope's): its monitor and the time it shows. */
+  saveResults?: { why: string; run: (monitor: string, range: [number, number] | null) => void };
 };
 
 export function Board({
@@ -136,6 +138,7 @@ export function Board({
   taps,
   onTap,
   onToolkits,
+  saveResults,
 }: BoardProps) {
   // the toolkits' parts placed since the page loaded: a station's hello (its module built) or a toolkit installed says
   // the toolkits again, and the parts are loaded then; the Board draws again with each that registers (QA B1)
@@ -218,6 +221,7 @@ export function Board({
               onSettings={(next) => settle(p.block, next)}
               taps={taps}
               onTap={(id) => onTap(p.block, id)}
+              saveResults={saveResults && { why: saveResults.why, run: (range) => saveResults.run(p.block, range) }}
             />
             {missing && <MissingPart {...missing} onToolkits={onToolkits} />}
           </>

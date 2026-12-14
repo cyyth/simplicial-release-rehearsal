@@ -50,6 +50,7 @@ test("Run settings… opens, and says why it can't without a station", () => {
     theme: "system",
     running: false,
     whyNot: "",
+    resultsWhy: "",
     flow: { lock: "", undo: false, redo: false, copy: false, paste: false, arrange: false, picked: false },
     board: false,
     sampleTimes: false,

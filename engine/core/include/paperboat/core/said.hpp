@@ -48,6 +48,8 @@ inline constexpr Message all[] = {
     {"simplicial.msg.paperboat-said", "{why}"},
     {"simplicial.msg.not-a-flow-file", "not a .psf or .pss in the hub or folder"},
     {"simplicial.msg.example-read-only", "{name} is in an example, which is read-only: copy the example to change it"},
+    {"simplicial.msg.not-a-results-file", "not a .pbr in the hub or folder"},
+    {"simplicial.msg.results-gone", "this run's results aren't kept any more"},
     {"simplicial.msg.cant-write", "can't write {name}"},
     {"simplicial.msg.bad-request", "bad request: {why}"},
     {"simplicial.msg.another-server", "another server: the one this page came from stopped"},

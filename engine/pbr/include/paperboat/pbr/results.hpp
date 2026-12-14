@@ -162,4 +162,18 @@ struct ResultsEdit {
 void rewrite_results(const std::filesystem::path& source, const std::filesystem::path& target, const ResultsEdit& edit,
                      Form form = Form::zip);
 
+// Some of a results file: the paperboat-ui kit's resultsSubset (Export › Results), and Simplicial's Save results.
+struct ResultsSubset {
+  std::optional<std::vector<std::string>> signals = {};  // the signals kept, by id; nullopt: every one
+  std::optional<std::pair<double, double>> range = {};    // the time kept, both ends in; nullopt: the whole run
+  std::set<std::string> drop_parameters = {};             // the kinds of parameters.csv's rows left out
+};
+// `source` written again as `target` with only `subset` of it. A table none of the kept signals is on is left out; a
+// kept table keeps t, its kept signals' columns and any column no signal names. With a range, a table keeps its rows in
+// it (a `changes` table also the last row before it, the value at its start), events.csv its events in it (and those
+// with no time, and the run's stop: how it ended), and [results.run] gets the range as its start and stop. Every other
+// part, key and column, known or not, is kept as it was (container.md 5.1). The tables are read and written row by row.
+void subset_results(const std::filesystem::path& source, const std::filesystem::path& target,
+                    const ResultsSubset& subset, Form form = Form::zip);
+
 }  // namespace paperboat::pbr

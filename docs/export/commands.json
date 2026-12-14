@@ -351,6 +351,16 @@
       ]
     },
     {
+      "id": "run.saveResults",
+      "label": "Save results…",
+      "menu": [
+        "Run"
+      ],
+      "keys": [
+        "Ctrl Alt S"
+      ]
+    },
+    {
       "id": "run.settings",
       "label": "Run settings…",
       "menu": [

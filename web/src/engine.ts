@@ -47,6 +47,8 @@ export type RunState = {
   /** The last error it logged that names no block (a setting the station refused): the run notch says it when no
    *  block failed the run. */
   logged?: string;
+  /** Where the engine kept its results, every sample (run.finished.results): Save results… writes them from there. */
+  results?: Extract<ServerMsg, { type: "run.finished" }>["results"];
 };
 
 /** Each block's resolved sample time in the last run (run.sample_times, #126), by node id. */
@@ -443,7 +445,7 @@ const handlers: { [K in Action["type"]]?: (s: EngineState, m: Extract<Action, { 
     return s.run?.id === m.run
       ? {
           ...s,
-          run: { ...s.run, status: m.status, integrated: m.integrated, error: m.error },
+          run: { ...s.run, status: m.status, integrated: m.integrated, error: m.error, results: m.results },
           active: [],
           queued: [],
         }

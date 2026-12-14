@@ -495,3 +495,106 @@ TEST_CASE("pbr: a writer appends rows as it goes, and a crash leaves a readable 
   CHECK(bits(std::get<double>(s.value[2][0])) == "8000000000000000");
   for (const auto& [p, status] : r.check()) CHECK(status == "ok");
 }
+
+TEST_CASE("pbr: some of a results file, its signals and its time, the rest kept as it was", "[pbr]") {
+  TempDir tmp;
+  const fs::path whole = tmp.path / "whole.pbr";
+  pbr::Value m;
+  m.set("created", pbr::Value::datetime("2026-12-09T14:42:09Z"));
+  m.set("title", "A run");
+  pbr::Value results;
+  pbr::Value ctrl;
+  ctrl.set("id", "ctrl");
+  ctrl.set("kind", "changes");
+  results.set("table", pbr::Value::array({ctrl}));
+  const auto signal = [](const std::string& id, const std::string& table, int width = 0) {
+    pbr::Value s;
+    s.set("id", id);
+    s.set("table", table);
+    if (width) s.set("shape", pbr::Value::array({pbr::Value(std::int64_t{width})}));
+    return s;
+  };
+  results.set("signal", pbr::Value::array({signal("x", "main"), signal("v", "main", 2), signal("u", "ctrl")}));
+  pbr::Value view;
+  view.set("name", "both");
+  view.set("signals", pbr::Value::array({pbr::Value("x"), pbr::Value("u")}));
+  pbr::Value only_u;
+  only_u.set("name", "u alone");
+  only_u.set("signals", pbr::Value::array({pbr::Value("u")}));
+  results.set("view", pbr::Value::array({view, only_u}));
+  m.set("results", results);
+  {
+    pbr::ResultsWriter w(whole, m);
+    auto& main = w.open_table("main", {"t", "x", "v[1]", "v[2]"});
+    for (int i = 0; i <= 8; ++i) main.append({i * 0.25, i * 1.0, -0.0, std::numeric_limits<double>::quiet_NaN()});
+    auto& changes = w.open_table("ctrl", {"t", "u"});
+    changes.append({0.0, 1.0});
+    changes.append({0.3, 2.0});
+    changes.append({0.8, 3.0});
+    changes.append({1.5, 4.0});
+    w.events({{.t = 0.25, .kind = "monitor", .name = "a"},
+              {.t = 0.75, .kind = "monitor", .name = "b"},
+              {.kind = "note", .name = "untimed"},
+              {.t = 2.0, .kind = "stop", .name = "run-1", .value = std::string("finished")}});
+    w.parameters({{.kind = "variable", .name = "k", .value = 2.0},
+                  {.kind = "prop", .name = "mass", .value = 1.5},
+                  {.kind = "setting", .name = "dt", .value = 0.25}});
+    w.add("extensions/other/kept.txt", "an app's own\n", "text/plain", "extension");
+    w.close();
+  }
+
+  SECTION("some signals: a table none of them is on goes, a dropped signal's columns go, the views follow") {
+    const fs::path some = tmp.path / "some.pbr";
+    pbr::subset_results(whole, some, {.signals = std::vector<std::string>{"x"}});
+    const auto r = pbr::Results::open(some);
+    REQUIRE(r.tables.size() == 1);
+    CHECK(r.tables[0]->string_or("id") == "main");
+    CHECK(r.table("main")->at("rows").as_int() == 9);
+    REQUIRE(r.signals.size() == 1);
+    CHECK(r.signals[0]->string_or("id") == "x");
+    const auto cols = r.columns("main");
+    REQUIRE(cols.size() == 2);
+    CHECK(cols[1].id == "x");
+    CHECK(!r.container.parts.contains("tables/ctrl.csv"));
+    const auto& views = r.manifest().at("results").at("view");
+    REQUIRE(views.size() == 1);
+    CHECK(views.items()[0].at("signals").size() == 1);
+    CHECK(r.manifest().at("title").as_string() == "A run");
+    CHECK(r.container.read("extensions/other/kept.txt") == "an app's own\n");
+    CHECK(r.parameters().size() == 3);
+    for (const auto& [p, status] : r.check()) CHECK(status == "ok");
+  }
+
+  SECTION("a time range, and parameters' kinds left out") {
+    const fs::path part = tmp.path / "part.pbr";
+    pbr::subset_results(whole, part, {.range = std::pair{0.5, 1.0}, .drop_parameters = {"variable", "prop"}});
+    const auto r = pbr::Results::open(part);
+    const auto x = r.series("x");
+    REQUIRE(x.t.size() == 3);
+    CHECK(x.t.front() == 0.5);
+    CHECK(x.t.back() == 1.0);
+    const auto v = r.series("v");
+    CHECK(bits(std::get<double>(v.value[0][0])) == "8000000000000000");
+    CHECK(std::isnan(std::get<double>(v.value[0][1])));
+    // a changes table keeps the value at the range's start: its last row before it
+    const auto u = r.series("u");
+    REQUIRE(u.t.size() == 2);
+    CHECK(u.t[0] == 0.3);
+    CHECK(u.t[1] == 0.8);
+    CHECK(r.table("ctrl")->at("rows").as_int() == 2);
+    const auto events = r.events();
+    // the run's stop is kept outside the range: it says how the run ended
+    REQUIRE(events.size() == 3);
+    CHECK(events[0].name == "b");
+    CHECK(events[1].name == "untimed");
+    CHECK(events[2].kind == "stop");
+    const auto params = r.parameters();
+    REQUIRE(params.size() == 1);
+    CHECK(params[0].kind == "setting");
+    const auto& run = r.manifest().at("results").at("run");
+    CHECK(run.at("start").as_double() == 0.5);
+    CHECK(run.at("stop").as_double() == 1.0);
+    CHECK(r.manifest().at("results").at("view").size() == 2);
+    for (const auto& [p, status] : r.check()) CHECK(status == "ok");
+  }
+}

@@ -97,6 +97,9 @@ import { useProject } from "./projectSession.ts";
 import { SettingsWindow } from "./SettingsWindow.tsx";
 import { RunNotch } from "./RunNotch.tsx";
 import { RunSettingsDialog } from "./RunSettingsDialog.tsx";
+import { SaveResultsDialog, type SaveResultsAsk } from "./SaveResultsDialog.tsx";
+import { saveBody, savedText, whyNoResults, type ResultsChoice } from "./saveResults.ts";
+import { fidelity } from "./runNotch.ts";
 import { Toolkits } from "./Toolkits.tsx";
 import {
   clearRecent,
@@ -110,6 +113,7 @@ import {
   openInMalachite,
   readFlow,
   rootOf,
+  saveResults,
   settingsIO,
   setWorkspace,
   PAGE_SERVER,
@@ -896,6 +900,24 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   );
   // Screenshot and annotate (Alt S, the kit's): Save writes into the hub's or folder's screenshots/; none in an example
   const shotRoot = ws ? rootOf(ws) : null;
+  // Save results… (simplicial#466): the run notch's ⋯, Run › Save results… (Ctrl Alt S) and a Scope's Export open it;
+  // the engine writes the file into the window's folder or hub from the run's results as it kept them
+  const [resultsAsk, setResultsAsk] = useState<SaveResultsAsk | null>(null);
+  const resultsWhy = whyNoResults(state.run ?? null, {
+    running,
+    root: !!shotRoot,
+    readOnly: example ? READ_ONLY : "",
+  });
+  const askResults = (ask: SaveResultsAsk = {}) => {
+    if (!resultsWhy) setResultsAsk(ask);
+  };
+  const writeResults = async (choice: ResultsChoice) => {
+    const spool = state.run?.results?.spool;
+    if (!shotRoot || !spool) throw new Error(resultsWhy || "This run's results weren't kept");
+    await saveResults(shotRoot, choice.path, saveBody(spool, choice));
+    setResultsAsk(null);
+    notes.show(toast("simplicial.msg.results-saved", { path: choice.path, what: savedText(choice) }));
+  };
   const shot = useScreenshot({
     app: "simplicial",
     folder: ws?.name,
@@ -920,6 +942,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         theme,
         running,
         whyNot,
+        resultsWhy,
         flow: {
           lock,
           undo: history.canUndo,
@@ -945,6 +968,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         player: () => player.current?.toggle(),
         station: () => open("picker"),
         runSettings: WITHOUT ? undefined : () => open("runSettings"),
+        saveResults: () => askResults(),
         toolkits: WITHOUT ? undefined : () => dispatch({ type: "dialogs/toolkits" }),
         runtimes: () => void manageRuntimes().catch((e) => failed("simplicial.msg.launcher-not-opened", e)),
         report: () => window.open(ISSUES, "_blank", "noopener"),
@@ -1069,6 +1093,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       native={state.native}
       failed={state.run?.error ?? (state.failed.length ? `${state.failed[0]} failed` : state.run?.logged)}
       onSettings={WITHOUT ? undefined : () => open("runSettings")}
+      saveResults={{ why: resultsWhy, run: () => askResults() }}
       handle={player}
     />
   );
@@ -1310,6 +1335,10 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                     onBlock={showBlock}
                     taps={taps}
                     onTap={tap}
+                    saveResults={{
+                      why: resultsWhy,
+                      run: (monitor, range) => askResults({ monitor, range }),
+                    }}
                     onToolkits={
                       WITHOUT
                         ? undefined
@@ -1352,6 +1381,17 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           />
         )}
         {about && <AboutWindow engine={state.engine} version={state.version} onClose={() => close("about")} />}
+        {resultsAsk && state.run && (
+          <SaveResultsDialog
+            run={state.run}
+            monitors={Object.keys(monitors)}
+            flowPath={file?.path}
+            fidelity={fidelity(runSettings, state.runDefaults)}
+            ask={resultsAsk}
+            onSave={writeResults}
+            onClose={() => setResultsAsk(null)}
+          />
+        )}
         {runDialog && (
           <RunSettingsDialog
             defaults={state.runDefaults}

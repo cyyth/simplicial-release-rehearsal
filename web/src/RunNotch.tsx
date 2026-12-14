@@ -141,6 +141,8 @@ export type RunNotchProps = Next & {
    *  error when no block failed it. */
   failed?: string;
   onSettings?: () => void;
+  /** Save results… under ⋯ (simplicial#466): why it can't now ("" when it can). */
+  saveResults?: { why: string; run: () => void };
   /** For Run › Run controls (Ctrl ., the page's registry): opens it with focus in, or closes it. */
   handle?: Ref<NotchHandle>;
 };
@@ -281,7 +283,7 @@ export function RunNotch(p: RunNotchProps) {
               kind="quiet"
               round
               icon="kebab-vertical"
-              label="More: the run's length, loop, run settings"
+              label="More: the run's length, loop, run settings, save results"
               aria-expanded={more}
               onClick={toggleMore}
             />
@@ -320,6 +322,22 @@ export function RunNotch(p: RunNotchProps) {
                   >
                     Run settings…
                   </Key>
+                )}
+                {p.saveResults && (
+                  <span title={p.saveResults.why || "The run's results, every sample, as a .pbr (Ctrl Alt S)"}>
+                    <Key
+                      size="sm"
+                      kind="quiet"
+                      className="run-save-results"
+                      disabled={!!p.saveResults.why}
+                      onClick={() => {
+                        setMore(false);
+                        p.saveResults!.run();
+                      }}
+                    >
+                      Save results…
+                    </Key>
+                  </span>
                 )}
                 {timeline && p.note && <p className="run-note">{p.note}</p>}
                 {p.native && <p className="run-note run-native-note">{p.native}</p>}

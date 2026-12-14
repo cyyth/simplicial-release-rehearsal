@@ -14,11 +14,14 @@
 #include <thread>
 #include <vector>
 
+#include <paperboat/pbr/results.hpp>
+
 #include "paperboat/toolkit/installer.hpp"
 #include "paperboat/toolkit/platform.hpp"
 #include "paperboat/core/examples.hpp"
 #include "paperboat/core/hubs.hpp"
 #include "paperboat/core/process.hpp"
+#include "paperboat/core/results.hpp"
 #include "paperboat/core/said.hpp"
 #include "paperboat/core/server.hpp"
 #include "paperboat/core/station_manager.hpp"
@@ -200,6 +203,63 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
   return respond(200, "application/json", "{}");
 }
 
+// POST /__paperboat/results/save?hub=|folder=&path=<a .pbr in it>: Save results… (the results format's stage 11): a run's
+// results as the engine kept them (results_spool_dir(), the last few runs), every sample, nothing thinned. The body:
+// {run (the spool's name: run.finished's results.spool), monitors (the monitors kept, by node; absent: every one),
+// range ([from, to] in s; absent: the whole run), parameters (false: the flow's variables and the station's props left
+// out of parameters.csv)}. Only into the folder or hub this window has open, never an example's; written beside the
+// file, then renamed onto it, so a sync client never sees half of it.
+ix::HttpResponsePtr results_save(const Ask& a) {
+  if (!posted(a.request)) return not_from_page();
+  const std::string rel = query(a.request->uri, "path");
+  const auto file = hubs::inside(a.root, rel);
+  if (!file || file->extension() != ".pbr" || file->filename().string().starts_with("."))
+    return refuse(400, say("simplicial.msg.not-a-results-file"));
+  if (const fs::path open = opened_root(); open.empty() || canonical_or_normal(a.root) != open)
+    return refuse(403, say("simplicial.msg.not-this-folder"));
+  if (examples::inside(*file))
+    return refuse(403, say("simplicial.msg.example-read-only", {{"name", file->filename().string()}}));
+  const json body = json::parse(a.request->body, nullptr, false);
+  const json run = body.is_object() ? body.value("run", json()) : json();
+  const std::string spool_name = run.is_string() ? run.get<std::string>() : "";
+  if (spool_name.empty() || spool_name.starts_with(".") || !spool_name.ends_with(".pbr") ||
+      spool_name.find_first_of("/\\") != std::string::npos)
+    return refuse(400, say("simplicial.msg.bad-request", {{"why", "Save results names a run's results by its name"}}));
+  std::error_code ec;
+  const fs::path spool = results_spool_dir() / spool_name;
+  if (!fs::is_directory(spool, ec)) return refuse(404, say("simplicial.msg.results-gone"));
+  paperboat::pbr::ResultsSubset subset;
+  try {
+    if (const json monitors = body.value("monitors", json()); monitors.is_array()) {
+      std::vector<std::string> kept;
+      for (const auto* s : paperboat::pbr::Results::open(spool).signals) {
+        const std::string id = s->string_or("id");
+        for (const auto& m : monitors)
+          if (m.is_string() && (id == m.get<std::string>() || id.starts_with(m.get<std::string>() + "."))) {
+            kept.push_back(id);
+            break;
+          }
+      }
+      subset.signals = std::move(kept);
+    }
+    if (const json range = body.value("range", json());
+        range.is_array() && range.size() == 2 && range[0].is_number() && range[1].is_number())
+      subset.range = std::pair{range[0].get<double>(), range[1].get<double>()};
+    if (body.value("parameters", json(true)) == json(false)) subset.drop_parameters = {"variable", "prop"};
+    fs::create_directories(file->parent_path(), ec);
+    if (!subset.signals && !subset.range && subset.drop_parameters.empty()) {  // all of it: the spool zipped as it is
+      const fs::path zipping = file->parent_path() / ("." + file->filename().string() + ".zipping");
+      paperboat::pbr::zip_folder(spool, zipping);
+      fs::rename(zipping, *file);
+    } else {
+      paperboat::pbr::subset_results(spool, *file, subset);
+    }
+  } catch (const std::exception& err) {
+    return refuse(500, say("simplicial.msg.cant-write", {{"name", file->filename().string() + ": " + err.what()}}));
+  }
+  return respond(200, "application/json", json{{"path", rel}}.dump());
+}
+
 ix::HttpResponsePtr not_found(const Ask&) { return refuse(404, say("simplicial.msg.not-found")); }
 
 }  // namespace
@@ -229,6 +289,7 @@ std::vector<Route> hub_routes() {
       {"/__paperboat/hub/malachite", exact, in_root, hub_malachite},
       {"/__paperboat/hub/open", exact, in_root, hub_open},
       {"/__paperboat/hub/file", exact, in_root, hub_file},
+      {"/__paperboat/results/save", exact, in_root, results_save},
       {"/__paperboat/hub", prefix, in_root, not_found},
   };
 }

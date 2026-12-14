@@ -475,6 +475,12 @@ void Session::State::Messages::graph_run(const json& msg) {
       if (m.value("type", "") == "run.finished") {  // before the UI hears it: its next edit is not a tuning
         int mine = number;
         s.live_run.compare_exchange_strong(mine, 0);  // not if a newer run has started meanwhile
+        if (results && results->finished()) {  // where its results are kept, for Save results… (simplicial#466)
+          json said = m;
+          said["results"] = results->summary();
+          s.emit(said);
+          return;
+        }
       }
       s.emit(m);
     };

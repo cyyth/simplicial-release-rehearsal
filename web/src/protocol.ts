@@ -900,6 +900,17 @@ export type ServerMsg =
     integrated?: "none" | "clock" | "solver";
     /** Why a failed run failed, when its host knows better than any block (paperboat#301): Paperboat's station host says so when a station's module ran out of its memory or stopped. The run notch shows it. Absent: the run's logs say why. */
     error?: string;
+    /** Where the engine kept the run's results, every sample (simplicial#465), for Save results… (simplicial#466). Absent: they weren't kept. */
+    results?: {
+      /** The results' name in the engine's cache: what POST /__paperboat/results/save takes as `run`. */
+      spool: string;
+      /** The run is covered by the bit-identity guarantee (a station's module, nothing live fed it). */
+      guaranteed: boolean;
+      /** Its tables: one per time base. */
+      tables: number;
+      /** Its signals: one per monitor input. */
+      signals: number;
+    };
   }
   | {
     type: "run.sample_times";

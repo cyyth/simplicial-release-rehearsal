@@ -46,6 +46,8 @@ export type View = {
   running: boolean;
   /** Why Run can't start now; "" when it can. */
   whyNot: string;
+  /** Why Save results… can't run now (saveResults.ts); "" when it can. */
+  resultsWhy: string;
   /** The Flow canvas: what its Edit items can do now, and why the flow can't be edited ("" when it can).
    *  `picked`: something is picked on it, so Ctrl / comments it out there (the canvas's key) instead of opening the shortcuts. */
   flow: {
@@ -78,6 +80,8 @@ export type Do = {
   station: () => void;
   /** Run settings…; absent without a station. */
   runSettings?: () => void;
+  /** Save results…: the last run's results as a .pbr (simplicial#466). */
+  saveResults: () => void;
   /** Toolkits…; absent without a station. */
   toolkits?: () => void;
   /** Manage runtimes…: the Launcher's Runtimes page. */
@@ -330,6 +334,17 @@ export function registry(v: View, a: Do): Command[] {
       shortcut: "Ctrl .",
       chord: { key: ".", ctrl: true },
       run: a.player,
+    },
+    {
+      id: "run.saveResults",
+      label: "Save results…",
+      menu: "run",
+      group: "results",
+      shortcut: "Ctrl Alt S",
+      chord: { key: "s", ctrl: true, alt: true },
+      enabled: !v.resultsWhy,
+      why: v.resultsWhy,
+      run: a.saveResults,
     },
     {
       id: "run.settings",

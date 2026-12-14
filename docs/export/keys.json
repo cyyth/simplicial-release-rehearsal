@@ -211,6 +211,14 @@
       "where": "window"
     },
     {
+      "keys": "Ctrl Alt S",
+      "mac": "⌘ Option S",
+      "command": "run.saveResults",
+      "label": "Save results…",
+      "menu": "Run",
+      "where": "window"
+    },
+    {
       "keys": "F1",
       "mac": "F1",
       "command": "help.docs",

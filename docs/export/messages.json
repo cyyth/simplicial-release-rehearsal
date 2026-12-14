@@ -839,6 +839,35 @@
       "fix": "File › Copy example… copies it to a folder of yours, where it can change."
     },
     {
+      "id": "simplicial.msg.not-a-results-file",
+      "level": "error",
+      "from": "server",
+      "title": "not a .pbr in the hub or folder",
+      "meaning": "Save results writes a results file (.pbr) into the hub or folder this window has open.",
+      "fix": "Give a name ending in .pbr, in this hub or folder."
+    },
+    {
+      "id": "simplicial.msg.results-gone",
+      "level": "error",
+      "from": "server",
+      "title": "this run's results aren't kept any more",
+      "meaning": "The engine keeps the results of the last three runs, every sample of them; this one has gone, or it wasn't kept.",
+      "fix": "Run the flow again, then Save results…."
+    },
+    {
+      "id": "simplicial.msg.results-saved",
+      "level": "done",
+      "from": "page",
+      "title": "Saved {path}",
+      "detail": "{what}",
+      "params": {
+        "path": "the file",
+        "what": "what it holds"
+      },
+      "meaning": "The run's results are in the file: every sample of the signals chosen, and what made the run.",
+      "fix": "Nothing to do. Every Paperboat app opens it."
+    },
+    {
       "id": "simplicial.msg.cant-write",
       "level": "error",
       "from": "server",

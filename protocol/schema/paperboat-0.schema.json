@@ -1294,6 +1294,32 @@
         "error": {
           "type": "string",
           "description": "Why a failed run failed, when its host knows better than any block (paperboat#301): Paperboat's station host says so when a station's module ran out of its memory or stopped. The run notch shows it. Absent: the run's logs say why."
+        },
+        "results": {
+          "type": "object",
+          "description": "Where the engine kept the run's results, every sample (simplicial#465), for Save results\u2026 (simplicial#466). Absent: they weren't kept.",
+          "properties": {
+            "spool": {
+              "type": "string",
+              "description": "The results' name in the engine's cache: what POST /__paperboat/results/save takes as `run`."
+            },
+            "guaranteed": {
+              "type": "boolean",
+              "description": "The run is covered by the bit-identity guarantee (a station's module, nothing live fed it)."
+            },
+            "tables": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Its tables: one per time base."
+            },
+            "signals": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Its signals: one per monitor input."
+            }
+          },
+          "required": ["spool", "guaranteed", "tables", "signals"],
+          "additionalProperties": false
         }
       },
       "required": ["type", "run", "status"],

@@ -1,7 +1,7 @@
 /**
  * The Scope as a Board instrument (#37): the toolkit's side of it. It turns a scope monitor's channels into what
- * the kit's Scope shows (each named by the output wired into it), keeps its settings in the Board layout, and
- * hands a tap to the host to wire.
+ * the kit's Scope shows (each named by the output wired into it), keeps its settings in the Board layout, hands a tap
+ * to the host to wire, and gives its ⋯ › Export the host's Save results… (the run's results, every sample).
  */
 import type { Channel, InstrumentProps } from "@paperboat/host";
 import { Scope, type ScopeSettings } from "@paperboatlab/ui/scope";
@@ -16,6 +16,7 @@ export function ScopeInstrument({
   inputs,
   taps,
   onTap,
+  saveResults,
 }: InstrumentProps) {
   // A scalar input reads as its source ("plant.θ"); a vector's components as theirs, prefixed with the
   // source when there is more than one input ("m.y.x").
@@ -46,6 +47,14 @@ export function ScopeInstrument({
       }
       taps={taps}
       onTap={onTap}
+      saveResults={
+        saveResults && {
+          shortcut: "Ctrl Alt S",
+          disabled: !!saveResults.why,
+          why: saveResults.why,
+          run: saveResults.run,
+        }
+      }
     />
   );
 }

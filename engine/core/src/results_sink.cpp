@@ -851,6 +851,15 @@ void RunResults::live_input() { state_->live = true; }
 
 bool RunResults::finished() const { return state_->finished; }
 
+json RunResults::summary() const {
+  auto& s = *state_;
+  std::lock_guard lock(s.mutex);
+  return {{"spool", s.done_folder.filename().string()},
+          {"guaranteed", s.start.guaranteed && !s.live},
+          {"tables", s.tables.size()},
+          {"signals", s.series.size()}};
+}
+
 const fs::path& RunResults::folder() const { return state_->finished ? state_->done_folder : state_->folder; }
 
 const std::string& RunResults::error() const { return state_->error; }

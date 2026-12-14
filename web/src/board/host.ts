@@ -50,6 +50,9 @@ export interface InstrumentProps {
   /** Every block output that carries numbers, and wiring one into this monitor's first free input. */
   taps: readonly TapPort[];
   onTap?: (id: string) => void;
+  /** Save results… (simplicial#466): the run's results as the engine kept them, of this monitor, `range` the time it
+   *  shows (null: the whole run); `why` it can't now ("" when it can). */
+  saveResults?: { why: string; run: (range: [number, number] | null) => void };
 }
 
 export type InstrumentRenderer = ComponentType<InstrumentProps>;

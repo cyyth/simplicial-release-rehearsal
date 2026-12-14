@@ -1,51 +1,17 @@
-// node web/scripts/results-read.ts <file.pbr>...: a run's results, written by the engine (paperboat::pbr), read back
+// node --import ./web/scripts/kit.ts web/scripts/results-read.ts <file.pbr>...: a run's results, written by the engine (paperboat::pbr), read back
 // by the kit's TypeScript reader (@paperboatlab/ui/results, simplicial#465): the container whole, its hashes right,
 // every table's rows as its manifest counts them and as wide as its columns, and its events, parameters and log.
-// The page's kit pin has no results reader yet (stage 11 raises it), so the reader's sources are fetched at KIT into
-// build/kit-results and run as they are (node strips their types). CI runs it on engine/bench/results/*.pbr.
-import { execFileSync } from "node:child_process";
+// CI runs it on engine/bench/results/*.pbr; the browser tests (web/e2e/results.test.ts) on a file Save results wrote,
+// with --json: a line per file of what it holds (its signals, rows, run span and parameters' kinds).
 import fs from "node:fs";
-import path from "node:path";
+import { readResults } from "@paperboatlab/ui/results";
 
-const KIT = "68523da53ae7dbbb93dc99357c8ea282dbc548dc"; // paperboat-ui: results, a copy's media type (#329)
-const root = path.join(import.meta.dirname, "../..");
-const kit = path.join(root, "build", "kit-results");
-
-function fetchKit(): void {
-  const at = fs.existsSync(path.join(kit, ".git"))
-    ? execFileSync("git", ["-C", kit, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()
-    : "";
-  if (at === KIT) return;
-  fs.rmSync(kit, { recursive: true, force: true });
-  fs.mkdirSync(kit, { recursive: true });
-  const git = (...args: string[]) => execFileSync("git", ["-C", kit, ...args], { stdio: "inherit" });
-  git("init", "-q");
-  git("fetch", "-q", "--depth", "1", "https://github.com/paperboatlab/paperboat-ui.git", KIT);
-  git("checkout", "-q", "FETCH_HEAD");
-}
-
-type Results = {
-  opens: string;
-  stopped: boolean;
-  unknown: string[];
-  pbr: { state: string; parts: { path: string; listed: boolean }[]; check(path: string): Promise<string> };
-  tables: { id: string; rows?: number; signals: unknown[] }[];
-  columns(id: string): unknown[];
-  rows(id: string): AsyncGenerator<unknown[]>;
-  events(): Promise<unknown[]>;
-  parameters(): Promise<unknown[]>;
-  log(): Promise<unknown[]>;
-};
-
-const files = process.argv.slice(2);
+const json = process.argv.includes("--json");
+const files = process.argv.slice(2).filter((a) => a !== "--json");
 if (files.length === 0) {
-  console.error("usage: node web/scripts/results-read.ts <file.pbr>...");
+  console.error("usage: node --import ./web/scripts/kit.ts web/scripts/results-read.ts [--json] <file.pbr>...");
   process.exit(2);
 }
-fetchKit();
-const { readResults } = (await import(path.join(kit, "src", "results", "index.ts"))) as {
-  readResults(from: Uint8Array): Promise<Results>;
-};
 
 let failed = false;
 for (const file of files) {
@@ -80,9 +46,23 @@ for (const file of files) {
   const log = await r.log();
   if (events.length === 0) fail("no event (a finished run has its stop)");
   if (parameters.length === 0) fail("no parameter");
-  console.log(
-    `${file}: ${r.tables.length} table(s), ${rows} rows, ${events.length} events, ${parameters.length} parameters, ` +
-      `${log.length} log lines`,
-  );
+  if (json) {
+    const run = (r.manifest.results as { run?: { start?: unknown; stop?: unknown } } | undefined)?.run;
+    console.log(
+      JSON.stringify({
+        file,
+        signals: r.signals.map((s) => s.id),
+        tables: r.tables.length,
+        rows,
+        start: run?.start,
+        stop: run?.stop,
+        parameters: [...new Set(parameters.map((p) => p.kind))].sort(),
+      }),
+    );
+  } else
+    console.log(
+      `${file}: ${r.tables.length} table(s), ${rows} rows, ${events.length} events, ${parameters.length} parameters, ` +
+        `${log.length} log lines`,
+    );
 }
 process.exit(failed ? 1 : 0);

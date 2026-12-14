@@ -651,11 +651,13 @@ checks that the module passes the tests; it doesn't compare its bits with native
 Results files
 -------------
 
-From 0.5.0, ``engine/pbr/`` is ``paperboat::pbr`` (`simplicial#464 <https://github.com/paperboatlab/simplicial/issues/464>`_):
+``paperboat::pbr`` (`simplicial#464 <https://github.com/paperboatlab/simplicial/issues/464>`_, in paperboat-devel since
+`paperboat#586 <https://github.com/paperboatlab/paperboat/issues/586>`_) is
 the Paperboat container, ``.pbr``, and its first kind, results, as Paperboat's ``docs/pbr/`` specifies them
 (``container.md``, ``results.md``). It is the C++ one of the four libraries (the kit's TypeScript, JulixBase's
 Julia, paperboat's Python) held byte for byte to one set of conformance fixtures, and it needs nothing else of the
-engine: Articula builds it alone, with ``FetchContent`` at a Simplicial tag and ``SOURCE_SUBDIR engine/pbr``. toml++
+engine: it lives in paperboat's ``src/pbr``, and the engine builds it from there at the paperboat commit in
+``PAPERBOAT_PBR_COMMIT`` (``engine/CMakeLists.txt``), with ``FetchContent`` and ``SOURCE_SUBDIR src/pbr``. toml++
 reads a manifest, miniz deflates and inflates, and the zip itself is the library's own, so what an entry may be
 (stored or deflated, Zip64, no link, the manifest first) is the container's rule, not a zip library's.
 
@@ -679,10 +681,8 @@ end, ``rewrite`` writes a file again keeping every part and key it doesn't know,
 kind on it: ``Results``, ``ResultsWriter`` and ``rewrite_results``. A part is read as a stream, never all at once, so
 a large run's tables don't have to fit in memory.
 
-``paperboat_pbr_tests`` (``engine/tests/pbr_test.cpp``) reads every ``read/`` fixture to its expected values, each
-double compared by its bits, and writes every ``write/`` fixture, comparing each part's bytes and opening the zip
-again (and with ``unzip -t``). The fixtures are the copy in ``engine/tests/pbr/``, at the paperboat commit in its
-``PIN``; CI checks the copy is that commit's, so a fixture changes only in paperboat.
+Its conformance tests, every ``read/`` and ``write/`` fixture, run in paperboat (``tests/pbr_test.cpp``); here
+``results_test`` and ``cli_test`` hold the engine's runs to it.
 
 What the spec left to each library, as this one does it:
 

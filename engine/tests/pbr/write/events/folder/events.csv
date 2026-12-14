@@ -1,5 +1,0 @@
-t,kind,name,value,note
-0.5,crossing,ball.hit,,h = 0
-1,when,ctrl.sample,,
-1,mode,clutch,locked,was slipping
-2,stop,stop,,stop time reached

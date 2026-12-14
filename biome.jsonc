@@ -10,9 +10,7 @@
       "!docs/export",
       // test fixtures, kept as written
       "!engine/tests/data",
-      "!engine/tests/sdk-station/expected.json",
-      // the pbr conformance fixtures, paperboat's bytes (engine/tests/pbr/PIN)
-      "!engine/tests/pbr"
+      "!engine/tests/sdk-station/expected.json"
     ]
   },
   "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },

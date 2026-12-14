@@ -1,9 +1,0 @@
-{
-  "forms": [
-    "folder",
-    "zip"
-  ],
-  "opens": false,
-  "refusal": "version",
-  "needs": "2.0"
-}

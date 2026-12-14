@@ -1,6 +1,0 @@
-kind,name,value,type,unit,path,description
-parameter,J,0.01,f64,kg.m2,motor.inertia.J,Rotor inertia
-initial,w,0,f64,rad/s,motor.inertia.w,
-variable,K,2.5,f64,1,K,Pole-placed gain
-prop,steps,4,i64,,motor.steps,
-setting,mode,closed loop,text,,,

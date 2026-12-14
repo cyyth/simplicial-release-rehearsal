@@ -1,3 +1,1 @@
-# The pbr fixtures are exact bytes (paperboat's docs/pbr/conformance/README.md): no line-end conversion
-engine/tests/pbr/** -text
 *.pbr binary

@@ -1,4 +1,0 @@
-wall,t,level,source,text
-2026-12-09T14:42:07Z,,info,run,started
-2026-12-09T14:42:08.250Z,1,warning,ctrl,"saturated, u = 10"
-2026-12-09T14:42:09Z,2,info,run,finished

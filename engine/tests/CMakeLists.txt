@@ -231,14 +231,6 @@ add_dependencies(paperboat_tests toolkit_signal_probe)
 include(Catch)
 catch_discover_tests(paperboat_tests)
 
-# The .pbr container and its results kind (engine/pbr) against paperboat's conformance fixtures, the copy in pbr/ at
-# the paperboat commit in pbr/PIN (CI checks it): every read/ case reads to its values, every write/ case its bytes.
-add_executable(paperboat_pbr_tests pbr_test.cpp)
-target_link_libraries(paperboat_pbr_tests
-  PRIVATE paperboat::pbr nlohmann_json::nlohmann_json Catch2::Catch2WithMain paperboat_warnings)
-target_compile_definitions(paperboat_pbr_tests PRIVATE PBR_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/pbr")
-catch_discover_tests(paperboat_pbr_tests)
-
 # WebAssembly toolkit plugins loaded and run by the engine (simplicial#412): the test toolkit as abitest.plugin.wasm
 # (the WebAssembly build's, in PAPERBOAT_TEST_WASM_PLUGINS), against the same toolkit compiled in natively under another
 # name. Its cases skip without Wasmtime (PAPERBOAT_WASMTIME) or without the module (scripts/test_wasm_plugins.sh has both).

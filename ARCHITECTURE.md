@@ -33,7 +33,6 @@ as `simplicial <command>` through `bin/simplicial`; its help and messages say so
 | `engine/` | The C++20 engine: libraries, binaries, tests and the benchmark ([engine/README.md](engine/README.md)) |
 | `engine/toolkit/` | The station SDK, the descriptor loader, variables and expressions, solvers, the built-in toolkits, installers |
 | `engine/core/` | Stations, the graph compiler and run loop, the station ABI, the `paperboat/0` server, records, processes |
-| `engine/pbr/` | `paperboat::pbr`: the `.pbr` container and its results kind, Paperboat's results file, which builds alone too |
 | `engine/tools/` | `simplicial-engine`, `paperboat-catalog`, `paperboat-toolkit`, and `new`'s templates (`templates/`) |
 | `engine/scratchpad/` | The scratchpad station: the built-in toolkits and no domain |
 | `engine/cmake/` | Vendored dependencies (SUNDIALS, pocketfft, Boost.Math) and the CMake for station modules and toolkit plugins |
@@ -89,11 +88,10 @@ includes a host header. The Technical Manual's "The run core and the host" has t
 | `paperboat::toolkit_plugin_module` | `engine/toolkit/` | `plugin_module.cpp`: a toolkit built as a WebAssembly plugin, `<name>.plugin.wasm`, exporting the toolkit plugin ABI (`include/paperboat/plugin.h`; its wire format in `plugin_wire.cpp`, in the run core) |
 | `paperboat::core` (host) | `engine/core/` | `session.cpp` and `serve.cpp` (the `paperboat/0` session and a station's WebSocket and HTTP server), `web/` (the page server, `page_server.cpp`, with its routes by subject: `hub_routes.cpp`, `package_routes.cpp`, `station_routes.cpp`, `workspace_routes.cpp`; and `http.hpp`, what both servers' HTTP answers share), `record.cpp`, `results_sink.cpp` (every run's results file, spooled in the engine's cache: `results.hpp`), `process.cpp` and `process_win.cpp` (child processes), `station_manager/` (StationManager's functions, a file per subject: `ports.cpp`, `records.cpp` (running and starting stations' records, `status`), `builds.cpp` (C++ stations, the station host), `environments.cpp` (Python and Julia), `lifecycle.cpp` (finding, running, stopping a station), `web_app.cpp`, `check.cpp`, `package.cpp`; `common.hpp`, what they share), `remote.cpp` (Julia and Python stations), `hubs.cpp`, `workspace.cpp`, `examples.cpp`, `subsystems.cpp`, `main.cpp` (a station's command line) |
 
-`paperboat::pbr` (host, `engine/pbr/`) is the `.pbr` container and its results kind (Paperboat's `docs/pbr/`): `pbr.hpp`
+`paperboat::pbr` (host) is the `.pbr` container and its results kind (Paperboat's `docs/pbr/`): `pbr.hpp`
 (`Container`, `Writer`, `rewrite`, the number spelling, the CSV dialect, the canonical manifest, its own zip) and
-`results.hpp` (`Results`, `ResultsWriter`). It needs nothing else of the engine, so Articula builds it alone; it is
-held byte for byte to paperboat's conformance fixtures, copied in `engine/tests/pbr/` at the commit in its `PIN`
-(`pbr_test.cpp`).
+`results.hpp` (`Results`, `ResultsWriter`). It is paperboat-devel's library, built from paperboat's `src/pbr` at the
+commit in `engine/CMakeLists.txt` (`PAPERBOAT_PBR_COMMIT`), and held to the conformance fixtures there.
 
 A station's **module**, `station.wasm`, is its own code built with the run core for WebAssembly
 (`core/src/station_module.cpp` is its entry; `engine/cmake/StationModule.cmake` and `engine/cmake/station_module/`

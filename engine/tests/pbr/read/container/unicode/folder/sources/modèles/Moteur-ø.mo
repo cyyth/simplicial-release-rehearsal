@@ -1,2 +1,0 @@
-model Moteur
-end Moteur;

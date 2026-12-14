@@ -42,7 +42,7 @@ jobs:
         run: |
           scripts/changed.sh "engine=engine,protocol,bin,scripts,commands.toml,:(glob)**/CMakeLists.txt,:(glob)**/*.cmake,.github/workflows" \
             "wasm=engine/core,engine/toolkit,engine/tests,engine/cmake,engine/CMakeLists.txt,engine/CMakePresets.json,:(glob)scripts/*wasm*,scripts/build_station_module.sh,scripts/test_station_module.sh,scripts/package_station.py,scripts/changed.sh,:(glob)**/CMakeLists.txt,:(glob)**/*.cmake,.github/workflows/ci.yml" \
-            "station=engine/core,engine/toolkit,engine/tools,engine/pbr,engine/bench/stations,engine/bench/flows,engine/bench/results,engine/cmake,engine/CMakeLists.txt,engine/CMakePresets.json,scripts/build_station_host.sh,scripts/test_station_host.sh,scripts/station_host_check.py,scripts/build_station_module.sh,scripts/wasm_toolchain.sh,scripts/changed.sh,:(glob)**/CMakeLists.txt,:(glob)**/*.cmake,.github/workflows/ci.yml"
+            "station=engine/core,engine/toolkit,engine/tools,engine/bench/stations,engine/bench/flows,engine/bench/results,engine/cmake,engine/CMakeLists.txt,engine/CMakePresets.json,scripts/build_station_host.sh,scripts/test_station_host.sh,scripts/station_host_check.py,scripts/build_station_module.sh,scripts/wasm_toolchain.sh,scripts/changed.sh,:(glob)**/CMakeLists.txt,:(glob)**/*.cmake,.github/workflows/ci.yml"
 
   engine:
     name: Engine (build and tests)
@@ -245,11 +245,6 @@ jobs:
       # one version (#300): the engine's (engine/CMakeLists.txt) is package.json's; v0.1.8's engine said 0.1.7
       - name: Engine version is package.json's
         run: python3 scripts/check_version.py --self-test && python3 scripts/check_version.py
-      # the pbr conformance fixtures (engine/tests/pbr) are paperboat's at the commit in their PIN, byte for byte
-      - name: pbr fixtures are paperboat's at their PIN
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/paperboatlab/paperboat/$(cat engine/tests/pbr/PIN)/scripts/pbr-fixtures.py" \
-            | python3 - pin-check engine/tests/pbr
       # every workflow parses: release.yml didn't after #125, and GitHub ran none of its jobs, a tag's included
       - name: Workflows parse, actions pinned
         run: |

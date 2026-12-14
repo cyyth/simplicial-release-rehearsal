@@ -235,8 +235,18 @@ else()
 endif()
 add_subdirectory(toolkit)
 add_subdirectory(core)
-if(NOT PAPERBOAT_CORE_ONLY)  # the .pbr container and its results kind (paperboat::pbr); nothing in the run needs it
-  add_subdirectory(pbr)
+# The .pbr container and its results kind (paperboat::pbr); nothing in the run needs it. paperboat-devel's library,
+# built from paperboat's src/pbr at the commit below (its kinds from paperboat's docs/pbr/kinds, its tests there too);
+# -DFETCHCONTENT_SOURCE_DIR_PAPERBOAT_SRC=<a paperboat checkout> builds another.
+set(PAPERBOAT_PBR_COMMIT cfb6613d2529ab2468979700134f15249b8b2460)
+set(PAPERBOAT_PBR_SHA256 864ff820d328eb2c30afb958d002f4ed2698e6c2a50faa6721ecd899f9fbd10e)
+if(NOT PAPERBOAT_CORE_ONLY)
+  FetchContent_Declare(paperboat_src
+    URL https://github.com/paperboatlab/paperboat/archive/${PAPERBOAT_PBR_COMMIT}.tar.gz
+    URL_HASH SHA256=${PAPERBOAT_PBR_SHA256}
+    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    SOURCE_SUBDIR src/pbr)
+  FetchContent_MakeAvailable(paperboat_src)
 endif()
 
 # Apple's libc++ up to the macOS 15 SDK (Xcode 16) still ships <stop_token> and std::jthread as
@@ -285,7 +295,8 @@ if(PAPERBOAT_INSTALL)
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime)
   install(DIRECTORY core/include/ toolkit/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT dev)
   if(NOT PAPERBOAT_CORE_ONLY)
-    install(DIRECTORY pbr/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT dev)
+    install(DIRECTORY ${paperboat_src_SOURCE_DIR}/include/paperboat/pbr DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/paperboat
+            COMPONENT dev)
   endif()
   install(EXPORT PaperboatTargets NAMESPACE paperboat:: DESTINATION ${PAPERBOAT_CMAKE_DIR} COMPONENT dev)
   configure_package_config_file(cmake/PaperboatConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/PaperboatConfig.cmake

@@ -6,6 +6,7 @@ import {
   CanvasTools,
   ConnectionLine,
   CANVAS_GESTURES,
+  nodeGeometry,
   SNAP,
   WireDragContext,
   type Point,
@@ -70,7 +71,7 @@ import {
   type FlowNode,
   type Wire,
 } from "./flowModel.ts";
-import { commentedOutIds, iconWireCounts, nodeGeometry, routeCanvasWires } from "./flowWires.ts";
+import { commentedOutIds, iconWireCounts, routeCanvasWires } from "./flowWires.ts";
 import { Boundary, GroupBox } from "./Groups.tsx";
 import { display, isFrame, isLevel, type GroupData, type GroupNode } from "./groups.ts";
 import { useLitWires } from "./litWires.ts";

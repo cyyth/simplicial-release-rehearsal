@@ -1,6 +1,6 @@
 """@name@'s domain code: what only this station has. The engine (Simplicial) does the rest: it loads
 descriptor.toml, runs the graph and serves the page; this file runs in a Python runtime that
-paperboatd starts (a container), and answers the engine's calls. Reference: docs/stations.rst.
+paperboatd starts (a container), and answers the engine's calls. Reference: docs/stations.md.
 """
 
 import paperboat_runtime as pb

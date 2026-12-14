@@ -1,8 +1,8 @@
 # Architecture
 
 A map of the code for contributors: what each folder holds, how data moves, and where to make common changes.
-How a part works in depth is in the [Technical Manual](docs/technical_manual.rst); how Simplicial is used is in the
-user docs at <https://paperboatlab.org/apps/simplicial/> (sources in [`docs/`](docs/)).
+How a part works in depth is in the [Technical Manual](docs/technical_manual.md); how Simplicial is used is in the
+user docs at <https://paperboatlab.org/apps/simplicial/> (sources in [`docs/`](docs/), a Malachite hub).
 
 ## Simplicial and Paperboat
 
@@ -43,7 +43,7 @@ as `simplicial <command>` through `bin/simplicial`; its help and messages say so
 | `bin/simplicial` | The app's entry point: `paperboat app open` runs it, and it hands every command to the engine |
 | `commands.toml`, `addons.toml` | The commands and package kinds Simplicial adds to the `paperboat` command |
 | `scripts/` | Everything CI runs, runnable locally ([scripts/README.md](scripts/README.md)) |
-| `docs/` | The user docs and the Technical Manual (reStructuredText, built by the paperboatlab.org site) |
+| `docs/` | The user docs and the Technical Manual: a Malachite hub (Markdown notes), exported by `malachite hub site` for the paperboatlab.org site and read in Malachite reader; `docs/export/` is generated from the code |
 
 ## Data flow
 
@@ -71,7 +71,7 @@ as `simplicial <command>` through `bin/simplicial`; its help and messages say so
    examples, packages and toolkits. For most of these it asks the `paperboat` command.
 
 The protocol messages are listed in [protocol/README.md](protocol/README.md); the page server's routes are in the
-[Technical Manual](docs/technical_manual.rst), "The page server's routes".
+[Technical Manual](docs/technical_manual.md), "The page server's routes".
 
 ## The engine
 
@@ -188,7 +188,7 @@ on conditions: the page's `until` and `settled` (nothing moving), and `waitFor` 
 | How a graph is sorted or run | `engine/core/src/graph.cpp`, `run.cpp`, `executors.cpp`; check `scripts/bench.sh` before and after |
 | A solver | `engine/toolkit/src/solve.cpp`, `implicit.cpp` |
 | The toolkit plugin ABI | `engine/toolkit/include/paperboat/plugin.h`, `src/plugin_wire.cpp`, `src/plugin_module.cpp`; `paperboat_add_toolkit_plugin` in `engine/cmake/StationModule.cmake`; the host's loader in `src/wasm_plugin.cpp`; tests in `engine/tests/plugin_module_test.cpp` and `wasm_plugin_test.cpp` |
-| The descriptor format | `engine/toolkit/src/descriptor.cpp`, and [Stations](docs/stations.rst) |
+| The descriptor format | `engine/toolkit/src/descriptor.cpp`, and [Stations](docs/stations.md) |
 | A page server route | its line in the route table (`hub_routes()` in `engine/core/src/web/hub_routes.cpp`, or `serve_files` in `page_server.cpp`: path, exact or prefix, guard, handler), the handler in the subject's `*_routes.cpp`, `hubs.cpp`, `workspace.cpp`; the page's client in `web/src/hubs.ts` |
 | Julia and Python stations | `engine/core/src/remote.cpp`; tests in `engine/tests/remote_test.cpp` and `engine/tests/remote-stations/` |
 | A `simplicial` command | `commands.toml` (what users see), `bin/simplicial`, `engine/tools/simplicial_engine.cpp` |
@@ -196,8 +196,8 @@ on conditions: the page's `until` and `settled` (nothing moving), and `waitFor` 
 | A message the user sees | `web/src/messages.ts`, then `npm run docs:export`, which also writes the engine's `said.hpp` |
 | A block's docs page | its catalog (description, ports, params) and its folder's `doc.rst`; `web/scripts/toolkitDocs.ts` makes the toolkits' docs hub from them (`npm run docs:toolkits`) |
 | The Flow canvas, Board or Station page | `web/src/flow/`, `web/src/board/`, `web/src/station/` |
-| The flow file format | `web/src/project.ts` and `engine/core/src/flow_file.cpp` together, and [Flow files](docs/flow_files.rst) |
+| The flow file format | `web/src/project.ts` and `engine/core/src/flow_file.cpp` together, and [Flow files](docs/flow_files.md) |
 | A CI step | the script in `scripts/` and `.github/workflows/ci.yml` |
 | The version | `package.json` and `engine/CMakeLists.txt` together (`scripts/check_version.py` checks them) |
 | A release | push a tag `v<version>`: [release.yml](.github/workflows/release.yml) packs it with `scripts/pack.sh` |
-| The docs | `docs/*.rst`; a fix to the released version's docs goes on the `release` branch, as the [site's routine](https://github.com/paperboatlab/paperboatlab.github.io#release-branches-docs-fixes-after-a-release) says |
+| The docs | `docs/`, a Malachite hub (Markdown notes; `toctree` blocks for the contents, `help:` front matter for the help ids, `reference` blocks drawn from `docs/export/`), exported by `malachite hub site` (CI's `docs` job, then `scripts/docs-offline.ts`); a fix to the released version's docs goes on the `release` branch, as the [site's routine](https://github.com/paperboatlab/paperboatlab.github.io#release-branches-docs-fixes-after-a-release) says |

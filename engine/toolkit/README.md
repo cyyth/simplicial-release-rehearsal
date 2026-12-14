@@ -6,8 +6,8 @@ with the engine; optional toolkits (`control`, `optimization`, `opencv`, `meshop
 `engine/toolkit/<name>/` in a checkout, or `$PAPERBOAT_HOME/toolkits/<name>/` as plugins in an installed app.
 
 **Docs:** <https://paperboatlab.org/#toolkits> (sources in `src/<package>/docs/`; a block's page is made from its catalog
-and its folder's `doc.rst` by `npm run docs:toolkits`, [Technical manual](../../docs/technical_manual.rst)) and
-[Stations](https://paperboatlab.org/apps/simplicial/stations.html) (sources in [`docs/stations.rst`](../../docs/stations.rst))
+and its folder's `doc.rst` by `npm run docs:toolkits`, [Technical manual](../../docs/technical_manual.md)) and
+[Stations](https://paperboatlab.org/apps/simplicial/stations.html) (sources in [`docs/stations.md`](../../docs/stations.md))
 
 ## Layout
 

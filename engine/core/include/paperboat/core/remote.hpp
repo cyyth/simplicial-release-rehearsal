@@ -24,7 +24,7 @@
 namespace paperboat::core {
 
 // The runtime's types as the engine's definitions: a registered type's `definition`
-// ({base, label, kind, inputs, outputs, params, ...}, docs/stations.rst) with `name` as its type.
+// ({base, label, kind, inputs, outputs, params, ...}, docs/stations.md) with `name` as its type.
 // Throws std::invalid_argument naming the type and the field at fault.
 toolkit::BlockDef remote_block_def(const std::string& name, const nlohmann::ordered_json& definition);
 toolkit::ObjectDef remote_object_def(const std::string& name, const nlohmann::ordered_json& definition);

@@ -9,7 +9,7 @@ Simplicial is visual flow, station and block-diagram simulation: a C++20 engine 
 Python or Julia, and a web page that wires them, runs them and shows the results. It is an app of
 [Paperboat](https://github.com/paperboatlab/paperboat), a separate platform that installs and opens it.
 
-**Docs:** <https://paperboatlab.org/apps/simplicial/> (sources in [`docs/`](docs/)).
+**Docs:** <https://paperboatlab.org/apps/simplicial/> (sources in [`docs/`](docs/), a Malachite hub read in Malachite reader).
 
 ## Install
 

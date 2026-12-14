@@ -280,3 +280,24 @@ jobs:
       # the kept bench run, read by the kit's results reader as the engine wrote it (simplicial#465)
       - run: node --import ./web/scripts/kit.ts web/scripts/results-read.ts engine/bench/results/pid-position.pbr
       - run: npm run build
+
+  # the docs (docs/, a Malachite hub read in Malachite reader): exported with Malachite's hub-site action at its
+  # release, failing on what `--check` finds (a broken link, a help id with no anchor), then the export a release
+  # ships for F1 read with no connection (scripts/docs-offline.ts)
+  docs:
+    name: Docs (hub export, offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - id: hub
+        uses: paperboatlab/malachite/.github/actions/hub-site@f45c5072907fb23f31f168261611eff5e05c8ead  # v0.7.0
+        with:
+          malachite: v0.7.0  # with the action's tag above: a bump changes both
+          hub: docs
+          check: true
+          artifact: docs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: node scripts/docs-offline.ts "${{ steps.hub.outputs.folder }}"

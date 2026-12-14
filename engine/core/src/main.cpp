@@ -266,7 +266,7 @@ bool asks_run(int argc, char** argv) {
 
 // Before every other static constructor in the station's program, as the C runtime hands them argv: ELF runs a
 // constructor with a priority (101, the first one programs may take) ahead of every one without; Mach-O and the
-// Windows CRT run them in link order. What a shared library prints as it loads still comes first (docs/stations.rst).
+// Windows CRT run them in link order. What a shared library prints as it loads still comes first (docs/stations.md).
 #if defined(_WIN32)
 const bool g_taken_early = [] {
   if (asks_run(__argc, __argv)) protocol_out();

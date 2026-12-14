@@ -46,7 +46,7 @@ The digests are over 3 s of each fixture. The timings default to 60 s.
   `station.path` points at the `.pst` they came with; the bench ignores it and runs the flow on the descriptor
   under `stations/`.
 - `numbers/motor_msd_lumped.cpp` and `numbers/motor_msdpid.cpp` are QA's two `domain/` files moved to
-  `NumericModel` by hand, exactly as docs/stations.rst ("What Articula's generator changes") says the generator
+  `NumericModel` by hand, exactly as docs/stations.md ("What Articula's generator changes") says the generator
   will: the same equations on arrays. The `-numbers` fixtures run them on the same descriptors and flows.
 - `stations/Blocks/`, `flows/block-chain.psf`, `flows/discrete.psf` and `flows/special-functions.psf` were written
   for the bench. They use built-in blocks only; `main.cpp` makes Blocks a station whose module can be built.

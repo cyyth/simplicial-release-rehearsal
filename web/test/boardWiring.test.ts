@@ -1,6 +1,8 @@
-// The Board's side of the Flow: one instrument per monitor block, what feeds it, and what + tap offers.
+// The Board's side of the Flow: one instrument per monitor block (a card on the kit's Board), what feeds it, and what
+// + tap offers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { arrange } from "@paperboatlab/ui/board";
 import { monitorsOf, readoutsOf, tapsOf } from "../src/board/boardWiring.ts";
 import { registerInstrument } from "../src/board/host.ts";
 import { makeNode, makeWire } from "../src/flow/flowModel.ts";
@@ -52,6 +54,44 @@ test("every monitor block is an instrument, with its kind, its toolkit's size an
     tapsOf(nodes).map((t) => t.label),
     ["cart.theta"],
     "a tap offers outputs that carry numbers, not step ports",
+  );
+});
+
+test("the monitors are the kit Board's cards: their toolkit's size, order and corner, then the Flow's left to right", () => {
+  registerInstrument("display", () => null, { size: "compact", order: 0 });
+  registerInstrument("scope", () => null, { size: "large", order: 2, resizable: true });
+  const scope: BlockDef = { ...display, type: "scope", instrument: "scope" };
+  const nodes = [
+    makeNode(plant, "cart", 0, 0),
+    makeNode(scope, "scope", 100, 0),
+    makeNode(display, "speed", 500, 0),
+    makeNode(display, "angle", 300, 200),
+    makeNode(graph, "plot", 200, 0),
+  ];
+  const monitors = monitorsOf(nodes, []);
+  assert.deepEqual(monitors.scope.resizable, true, "a toolkit's resizable instrument takes any span");
+  assert.equal(monitors.speed.resizable, undefined);
+  const a = arrange(monitors, undefined, 6);
+  // the readouts first (order 0), left to right on the Flow; then the Scope (L) and the Graph (M), left to right
+  assert.deepEqual(
+    a.instruments.map((p) => [p.block, p.size, p.col, p.row]),
+    [
+      ["angle", "compact", 0, 0],
+      ["speed", "compact", 1, 0],
+      ["scope", "large", 2, 0],
+      ["plot", "normal", 4, 0],
+    ],
+  );
+  // moving a block on the Flow moves its instrument in the automatic order
+  const moved = monitorsOf(
+    nodes.map((n) => (n.id === "speed" ? { ...n, position: { x: 0, y: 0 } } : n)),
+    [],
+  );
+  assert.deepEqual(
+    arrange(moved, undefined, 6)
+      .instruments.slice(0, 2)
+      .map((p) => p.block),
+    ["speed", "angle"],
   );
 });
 

@@ -1,6 +1,7 @@
 // The Board page's panel: its head (the layout's tabs; in Commander with its drawer hidden, the latest readouts), its
 // Arrange key, and the Board itself (Board.tsx) on the tab picked.
-import { formatNumber, Key, Panel, Tabs } from "@paperboatlab/ui";
+import { formatNumber, Panel } from "@paperboatlab/ui";
+import { ArrangeKey, BoardTabs, boardTabs } from "@paperboatlab/ui/board";
 import { useState, type ComponentProps } from "react";
 import { HELP } from "../docs.ts";
 import { Board, type BoardProps } from "./Board.tsx";
@@ -29,7 +30,7 @@ export function BoardPanel({
 }) {
   const [tab, setTab] = useState("");
   // the Board's tabs (the layout's; a strip only with two or more) and its latest readouts (the hidden drawer's head)
-  const tabs = [...new Set(board.layout?.tabs ?? [])];
+  const tabs = boardTabs(board.layout);
   const readouts = readoutsOf(board.monitors, board.state.latest);
   const arranging = board.arrange;
   return (
@@ -42,14 +43,7 @@ export function BoardPanel({
         {...drawer}
         head={
           <>
-            {tabs.length > 1 && !folded && (
-              <Tabs
-                label="Board tabs"
-                value={tab || tabs[0]}
-                onChange={setTab}
-                tabs={tabs.map((t) => ({ value: t, label: t }))}
-              />
-            )}
+            {tabs.length > 0 && !folded && <BoardTabs tabs={tabs} value={tab || tabs[0]} onChange={setTab} />}
             {folded && readouts.length > 0 && (
               <span className="bread">
                 {readouts.map(([k, v, u]) => (
@@ -63,15 +57,11 @@ export function BoardPanel({
           </>
         }
         tools={
-          <Key
-            size="sm"
-            kind="quiet"
-            aria-pressed={arranging}
-            title={arranging ? "Done arranging" : "Move and size the instruments, add decorations and tabs"}
+          <ArrangeKey
+            on={arranging}
+            title="Move and size the instruments, add decorations and tabs"
             onClick={onArrange}
-          >
-            {arranging ? "Done" : "Arrange"}
-          </Key>
+          />
         }
       >
         <Board {...board} tab={tab} onTab={setTab} />

@@ -194,65 +194,17 @@ input.port-pill-name:focus { outline: 2px solid var(--focus); }
 /* the selection dialog steps aside while a plate's card floats over it */
 .flow-canvas:has(.compact-block.open) .selection-dialog { visibility: hidden; }
 
-/* ---- the Board: the run's instruments on a grid of equal cells (board/Board.tsx; the frame is the kit's Instrument) ---- */
-.board { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+/* ---- the Board: the kit's (@paperboatlab/ui/board, its board.css), the run's instruments on a grid of equal cells ---- */
 /* its foot keeps clear of the run notch's open band (the kit's --notch-rise, less the gutter it rises through): the last
    row scrolls clear of it */
-.board-grid { flex: 1; min-height: 0; overflow: auto; padding: 16px 16px calc(20px + var(--notch-rise, 40px) - var(--gutter)); display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-auto-rows: var(--row); gap: var(--gap); align-content: start; }
-.board-empty { margin: auto; max-width: 420px; padding: 24px; text-align: center; font-size: var(--size-sm); color: var(--text-muted); }
-.cell { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.cell > .instrument { flex: 1; height: auto; }
-.arranging .cell { cursor: grab; }
-.arranging .cell > .instrument { pointer-events: none; }
-.arranging .cell:focus-visible, .arranging .deco:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-md); }
-.cell.dragging, .deco.dragging { opacity: 0.4; }
-.slot { border: 1px dashed var(--line); border-radius: var(--radius-md); pointer-events: none; }
-.drop { z-index: 2; border-radius: var(--radius-md); box-shadow: 0 0 0 2px var(--accent-select); background: color-mix(in srgb, var(--accent) 8%, transparent); pointer-events: none; }
-.cell-tools { position: absolute; top: 6px; right: 6px; z-index: 3; }
-.cell-tools .seg { box-shadow: var(--shadow-1); }
-
-/* decorations: a section frames cells, a rule sits in the gap, a label and the Console take cells */
-.deco { position: relative; min-width: 0; min-height: 0; }
-.deco-section { margin: -7px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
-.deco-title { position: absolute; top: -9px; left: 10px; max-width: calc(100% - 20px); padding: 0 6px; background: var(--surface-panel); font: 600 var(--size-2xs)/18px var(--font-sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.deco-hline { align-self: start; height: 1px; margin-top: calc(var(--gap) / -2 - 1px); background: var(--line-strong); }
-.deco-vline { justify-self: start; width: 1px; margin-left: calc(var(--gap) / -2 - 1px); background: var(--line-strong); }
-.arranging .deco-hline { height: 9px; margin-top: calc(var(--gap) / -2 - 5px); background: linear-gradient(var(--line-strong), var(--line-strong)) center / 100% 1px no-repeat; cursor: grab; }
-.arranging .deco-vline { width: 9px; margin-left: calc(var(--gap) / -2 - 5px); background: linear-gradient(var(--line-strong), var(--line-strong)) center / 1px 100% no-repeat; cursor: grab; }
-.deco-label { align-self: end; padding: 0 2px 6px; }
-.deco-label > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.deco-label.heading { font: 600 var(--size-md)/1.3 var(--font-display); border-bottom: 1px solid var(--line); }
-.deco-label.note { align-self: start; font-size: var(--size-2xs); color: var(--text-muted); }
-.deco-val { font-family: var(--font-mono); color: var(--text); font-variant-numeric: tabular-nums; }
-.deco-val.idle { color: var(--text-muted); }
-.deco-frame { position: absolute; inset: 0; display: flex; flex-direction: column; border-radius: var(--radius-md); overflow: hidden; }
-.deco-frame > .logs { flex: 1; margin: 0; }
-.deco-later { display: grid; place-items: center; padding: 12px; text-align: center; border: 1px dashed var(--line-strong); font-size: var(--size-2xs); color: var(--text-muted); }
-.arranging .deco-label, .arranging .deco-section, .arranging .deco-console { cursor: grab; }
-.deco.picked { outline: var(--select-outline); outline-offset: var(--select-offset); border-radius: var(--radius-sm); }
-.deco-tools { position: absolute; top: -14px; right: -8px; z-index: 4; display: flex; align-items: center; gap: 6px; }
-.deco-tools .seg { box-shadow: var(--shadow-1); }
-.deco-grip, .cell-grip { position: absolute; right: -6px; bottom: -6px; z-index: 4; width: 10px; height: 10px; border-radius: 3px; background: var(--surface-raised); box-shadow: 0 0 0 1.5px var(--accent-select); cursor: nwse-resize; touch-action: none; }
-.deco-grip.grip-hline { top: calc(50% - 5px); bottom: auto; cursor: ew-resize; }
-.deco-grip.grip-vline { left: calc(50% - 5px); right: auto; cursor: ns-resize; }
-.deco-edit { all: unset; box-sizing: border-box; width: 100%; font: inherit; color: var(--text); border-bottom: 1px solid var(--accent-select); }
-
-/* Arrange's bar over the grid, and the values a label can show while one is edited */
-.arrange-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: var(--size-2xs); color: var(--text-muted); }
-.arrange-bar .hint { flex: 1 1 260px; }
-.arrange-bar .group { display: inline-flex; align-items: center; gap: 4px; }
-.arrange-bar .tab-name { width: 112px; height: 26px; padding: 0 8px; font: var(--size-xs) var(--font-sans); color: var(--text); border: 0; }
-.arrange-bar .tab-drop { padding: 3px 8px; border: 1px dashed var(--accent-select); border-radius: var(--radius-md); color: var(--text); }
-.deco-vars { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--line); font-size: var(--size-2xs); }
-.deco-vars .lbl { color: var(--text-muted); margin-right: 4px; }
-.deco-vars .chip { all: unset; cursor: pointer; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--surface-sunken); font: var(--size-2xs) var(--font-mono); color: var(--text); }
-.deco-vars .chip.var { font-style: italic; }
-.deco-vars .chip:focus-visible { outline: 2px solid var(--focus); }
+.pg-board .board { --board-foot: calc(20px + var(--notch-rise, 40px) - var(--gutter)); }
+/* a frame the Board has no view for yet (the Station's, the variable controls) */
+.board-deco-frame > .deco-later { flex: 1; display: grid; place-items: center; padding: 12px; text-align: center; border: 1px dashed var(--line-strong); border-radius: inherit; font-size: var(--size-2xs); color: var(--text-muted); }
 /* an instrument no toolkit drew: its raw value */
 .instrument.fallback output { position: absolute; inset: 0; padding: 12px; font: var(--size-xs) var(--font-mono); overflow: hidden; overflow-wrap: anywhere; }
 /* over it, its optional toolkit's face not here, with Install when the toolkit isn't (paperboat#452) */
-.cell > .missing-part { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 1; margin: 0; display: flex; align-items: center; gap: var(--space-2); padding: 4px 8px; border-radius: var(--radius-sm); background: var(--surface-raised); border: 1px solid var(--line); font-size: var(--size-2xs); color: var(--text-muted); }
-.cell > .missing-part span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-cell > .missing-part { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 1; margin: 0; display: flex; align-items: center; gap: var(--space-2); padding: 4px 8px; border-radius: var(--radius-sm); background: var(--surface-raised); border: 1px solid var(--line); font-size: var(--size-2xs); color: var(--text-muted); }
+.board-cell > .missing-part span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Choose a station: the stations found, one row each (its name, its address in mono), then an address field */
 .stations-window { width: min(520px, 92vw); }
 .stations-list { display: flex; flex-direction: column; gap: 2px; min-height: 64px; max-height: 320px; overflow: auto; padding: 4px; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md); }

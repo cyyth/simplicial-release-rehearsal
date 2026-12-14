@@ -16,16 +16,16 @@ import { missing, type Page, sleep, startApp, tempDir, testEnv } from "./harness
 const SEL = {
   board: ".pg-board .board",
   grid: ".pg-board .board-grid",
-  card: ".pg-board .board-grid > .cell",
-  slot: ".pg-board .board-grid > .slot",
-  deco: ".pg-board .board-grid > .deco",
+  card: ".pg-board .board-grid > .board-cell",
+  slot: ".pg-board .board-grid > .board-slot",
+  deco: ".pg-board .board-grid > .board-deco",
   empty: ".pg-board .board-empty",
-  sizes: ".cell-tools .seg",
-  corner: ".cell-grip",
-  remove: ".deco-tools .remove",
-  arrangeBar: ".pg-board .arrange-bar",
+  sizes: ".board-cell-tools .seg",
+  corner: ".board-cell-grip",
+  remove: ".board-deco-tools .remove",
+  arrangeBar: ".pg-board .board-arrange",
   tabs: '.pg-board [role="tablist"][aria-label="Board tabs"]',
-  tabDrop: ".pg-board .arrange-bar .tab-drop",
+  tabDrop: ".pg-board .board-arrange .board-tab-drop",
   name: "figcaption b",
 };
 const CTRL = 2;
@@ -307,11 +307,11 @@ test(
       const before = await decos();
       const add = (what: string) =>
         mouse(
-          `[...document.querySelectorAll(".pg-board .arrange-bar .key")].find((k) => k.textContent.trim() === ${JSON.stringify(what)})`,
+          `[...document.querySelectorAll(".pg-board .board-arrange .key")].find((k) => k.textContent.trim() === ${JSON.stringify(what)})`,
         );
       await add("Label");
       await until("a new label", `document.querySelectorAll(${JSON.stringify(SEL.deco)}).length === ${before + 1}`);
-      const last = `[...document.querySelectorAll(${JSON.stringify(`${SEL.deco}.deco-label`)})].at(-1)`;
+      const last = `[...document.querySelectorAll(${JSON.stringify(`${SEL.deco}.board-deco-label`)})].at(-1)`;
       await mouse(last);
       await until("its tools", `${last}.querySelector(${JSON.stringify(SEL.remove)})`);
       await mouse(`${last}.querySelector(${JSON.stringify(SEL.remove)})`);
@@ -416,7 +416,7 @@ test("the instruments follow a run live", { skip: missing, timeout: 180_000 }, (
       labels = new Set<string>();
     for (let i = 0; i < 20 && (seen.size < 3 || labels.size < 2); i++) {
       seen.add(await value("time"));
-      labels.add(await run<string>(`document.querySelector(".pg-board .deco-label")?.textContent ?? ""`));
+      labels.add(await run<string>(`document.querySelector(".pg-board .board-deco-label")?.textContent ?? ""`));
       await sleep(250);
     }
     assert.ok(seen.size >= 3, `the ramp's readout changed (${[...seen]})`);

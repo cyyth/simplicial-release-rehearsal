@@ -5,8 +5,8 @@
 // once the first try finds none, Choose a station over it (StationPicker.tsx).
 // The Flow canvas (flow/FlowEditor.tsx) edits the nodes and wires held here: a run sends them, undo steps them; its Add block
 // opens the block library (flow/BlockLibrary.tsx), `/` quick add at the cursor. The
-// Board (board/Board.tsx) shows an instrument for each monitor block among them, laid out by the user's layout (kept
-// per station in the browser) or the station's.
+// Board (board/Board.tsx, the kit's) shows an instrument for each monitor block among them, laid out by the flow's
+// layout (kept in its .psf) or the station's.
 // Background news (the station lost and back, a run's fault) comes as toasts (news.ts), kept by the bar's
 // Notifications key.
 // The one file workflow (plans/2026-11-26_11-05_one_file_workflow.md): Simplicial works in a folder or a hub (the page's
@@ -64,7 +64,7 @@ import {
 import { useEdgesState, useNodesState, useReactFlow, type FitViewOptions } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BoardPanel } from "./board/BoardPanel.tsx";
-import { useBoardLayout } from "./board/boardLayout.ts";
+import { openingLayout, useBoardLayout } from "./board/boardLayout.ts";
 import { useBoardWiring } from "./board/boardWiring.ts";
 import { useEngine } from "./engine.ts";
 import { runSpan, thinNote } from "./replay.ts";
@@ -259,9 +259,10 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const fitFlow = useCallback(() => void fitView(FIT), [fitView]);
   useCanvasSync(state, nodes, edges, setNodes, setEdges, fitFlow);
   const history = useUndo(nodes, edges, setNodes, setEdges, state.loaded, !lock);
-  // The Board: its instruments are the monitor blocks; its layout the user's for this station, else the station's.
+  // The Board: its instruments are the monitor blocks; its layout the flow's (in the project: arranging is a change,
+  // Save writes it in the .psf), else the station's.
   const { monitors, taps, tap } = useBoardWiring(nodes, edges, setNodes, setEdges, log);
-  const { layout, custom: saved, save: saveBoard } = useBoardLayout(state.engine, state.board);
+  const { layout, custom: saved, set: setBoard } = useBoardLayout(state.board);
   const [arranging, setArranging] = useState(false);
 
   // The workspace's file open in it, and the store every app shares.
@@ -319,8 +320,15 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       run: runSettings,
     });
   /** Put a flow file in place on this station: its overrides applied to the starter (what doesn't fit kept apart), the
-   *  canvas, the Board and the run settings. Without a station (?nostation), only what the file itself holds. */
-  const load = (doc: StationFlow | StationFlow0, at: OpenedFile | null, label = state.engine): Misfit[] => {
+   *  canvas, the Board and the run settings. Without a station (?nostation), only what the file itself holds. A flow
+   *  with no Board layout takes the one the browser kept for this station before layouts moved into the flow file, once
+   *  (`browserBoard`: the browser's, so the flow has a change to save); `browser` false: not this one (Close file). */
+  const load = (
+    doc: StationFlow | StationFlow0,
+    at: OpenedFile | null,
+    label = state.engine,
+    browser = true,
+  ): { misfits: Misfit[]; browserBoard: boolean } => {
     let misfits: Misfit[] = [];
     if (WITHOUT) {
       openFlow({
@@ -335,9 +343,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     }
     setKept(misfits);
     setRunSettings(doc.run ?? {});
-    saveBoard(doc.board);
+    const board =
+      browser && !WITHOUT ? openingLayout(doc.board, state.engine) : { layout: doc.board, fromBrowser: false };
+    setBoard(board.layout);
     setFile(at);
-    return misfits;
+    return { misfits, browserBoard: board.fromBrowser };
   };
   // Whether the project is saved, and unsaved work kept for a reload.
   // (its station by name only: where the station is found is not an edit; a move is marked changed on open, E2)
@@ -384,8 +394,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   useServedFlow(state.served, (served) => {
     const name = served.name ?? "the flow";
     guard(() => {
-      const misfits = load(served.psf, null);
-      project.opened(false);
+      const { misfits, browserBoard } = load(served.psf, null);
+      project.opened(browserBoard);
       const v = versionNote(name, stationOf(served.psf), { name: state.engine }, misfits);
       notes.show(
         v
@@ -442,7 +452,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     }
     const place = f && "found" in f ? f.found : null;
     guard(() => {
-      const misfits = load(doc, at, place ? named(place) : state.engine);
+      const { misfits, browserBoard } = load(doc, at, place ? named(place) : state.engine);
       const inThis = place && root && (place.where === "path" || place.where === "workspace");
       if (place) {
         setHome({ ...place, ...(inThis ? { at: root } : {}) });
@@ -450,7 +460,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       }
       setUntitled(false);
       const moved = place ? movedNote(stem(at.path), made, place) : null;
-      project.opened(openedChanged({ use, made, place, engine: state.engine }));
+      project.opened(browserBoard || openedChanged({ use, made, place, engine: state.engine }));
       const v = place && versionNote(stem(at.path), made, place, misfits);
       if (moved || !v)
         notes.show(
@@ -505,21 +515,26 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     project.tell(notThisNotice(stem(it.at.path), st, made, go));
   };
 
-  /** The station's starter again, no file. */
-  const fresh = () => {
-    load(buildProject({ station: ref, flow: state.starter.graph ?? { nodes: [], edges: [] } }), null);
+  /** The station's starter again, no file; `browser`: it may take the browser's old Board layout (New flow, not Close). */
+  const fresh = (browser: boolean) => {
+    const { browserBoard } = load(
+      buildProject({ station: ref, flow: state.starter.graph ?? { nodes: [], edges: [] } }),
+      null,
+      state.engine,
+      browser,
+    );
     setRef((r) => refOf({ ...r, name: r.name || state.engine }));
-    project.opened();
+    project.opened(browserBoard);
   };
   /** File › New flow: the station's starter, unsaved until Save asks where. Close file: back to Start. */
   const newProject = () =>
     guard(() => {
-      fresh();
+      fresh(true);
       setUntitled(true);
     });
   const closeFile = () =>
     guard(() => {
-      fresh();
+      fresh(false);
       setUntitled(false);
     });
   /** Work somewhere else (a folder, a hub, nothing): the open flow closes first (unsaved work asks), then Start.
@@ -535,7 +550,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         setWorkspace(to).then((r) => {
           setWs(r.workspace);
           loadRecent();
-          fresh();
+          fresh(false);
           setUntitled(false);
           if (said) notes.show(toast("simplicial.msg.workspace-changed", { name: said(r.workspace) }));
           then?.();
@@ -1272,7 +1287,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                     monitors={monitors}
                     layout={layout}
                     custom={!!saved}
-                    onSave={saveBoard}
+                    onSave={setBoard}
                     arrange={arranging}
                     onBlock={showBlock}
                     taps={taps}

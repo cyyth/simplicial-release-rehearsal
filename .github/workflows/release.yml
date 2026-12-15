@@ -1,13 +1,15 @@
 name: release
 
-# A tag v<version> publishes simplicial-<version>.tar.gz (one top folder: bin/, web/dist/, icon.png, ...), the asset
-# `paperboat app install simplicial` unpacks. A tag with a pre-release part (v0.1.0-beta.1) is a prerelease:
+# A tag v<version> publishes simplicial-<version>.tar.gz (Linux x86_64) and simplicial-<version>-darwin-arm64.tar.gz
+# (macOS arm64), each one top folder (bin/, web/dist/, icon.png, ...): the assets `paperboat app install simplicial`
+# unpacks, each machine its own (<app>-<version>-<os>-<cpu>.tar.gz; the plain name is Linux x86_64's, paperboat#605). A tag with a pre-release part (v0.1.0-beta.1) is a prerelease:
 # only the beta channel sees it. bin/simplicial runs bin/simplicial-engine (the engine's CLI, named
 # so it is never taken for the platform CLI); commands.toml and engine/toolkit/ mark the folder as
 # the engine's root (PAPERBOAT_ROOT).
-# The engine is shared (lib/, an $ORIGIN rpath), so a toolkit installed later is a plugin the scratchpad loads and a
-# C++ station links through the SDK (#124). It needs the system's libstdc++: Ubuntu 24.04, Fedora 40 or newer.
-# shortcut: Linux x86_64 only (no macOS or Windows asset); per-OS assets when the CLI picks one by platform.
+# The engine is shared (lib/, an $ORIGIN or @loader_path rpath), so a toolkit installed later is a plugin the scratchpad
+# loads and a C++ station links through the SDK (#124). On Linux it needs the system's libstdc++: Ubuntu 24.04, Fedora 40
+# or newer; on macOS, macOS 14 or newer.
+# shortcut: no Linux arm64, macOS x86_64 or Windows asset yet.
 
 on:
   push:
@@ -52,16 +54,51 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with: { name: release, path: "${{ env.TARBALL }}", if-no-files-found: error }
 
+  # the same folder for macOS arm64 (#375), named for its machine: simplicial-<version>-darwin-arm64.tar.gz
+  macos-arm:
+    runs-on: macos-15  # Xcode 16.3+: libc++ with std::jthread
+    timeout-minutes: 60  # the engine from nothing, Wasmtime and the page
+    env:
+      CMAKE_OSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: python3 scripts/check_version.py --tag "$GITHUB_REF_NAME"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with: { node-version: 22 }  # no npm cache: a release builds from the lockfile alone
+      - run: npm ci && npm run build
+      - run: brew install ninja
+      - run: |
+          # every dependency from its pinned source, never a Homebrew library the folder would need where it is unpacked
+          cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAPERBOAT_BUILD_TESTS=OFF \
+            -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER -DPAPERBOAT_WASMTIME="$(scripts/wasmtime.sh)"
+          cmake --build engine/build
+      - name: Pack
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          top=simplicial-$v
+          scripts/pack.sh $top
+          cp -r web/dist $top/web/
+          cp node_modules/@paperboatlab/ui/src/marks/simplicial/icon.png $top/
+          # what the folder links is the system's or its own (lib/, through @rpath and @loader_path), nothing else
+          other=$(for f in $top/bin/simplicial-engine $top/bin/paperboat-scratchpad $top/lib/*.dylib; do otool -L "$f" | tail -n +2; done |
+            grep -vE '^\s+(/usr/lib/|/System/Library/|@rpath/|@loader_path/)' || true)
+          [ -z "$other" ] || { echo "it links outside itself and the system:"; echo "$other"; exit 1; }
+          $top/bin/simplicial-engine --help > /dev/null
+          tar -czf $top-darwin-arm64.tar.gz $top
+          echo "TARBALL=$top-darwin-arm64.tar.gz" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with: { name: release-darwin-arm64, path: "${{ env.TARBALL }}", if-no-files-found: error }
+
   # who built it, from which commit: gh attestation verify simplicial-<version>.tar.gz -R paperboatlab/simplicial.
   # A job of its own: the OIDC token never reaches the one that runs npm ci and the build.
   provenance:
-    needs: tarball
+    needs: [tarball, macos-arm]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: read, id-token: write, attestations: write }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with: { name: release }
+        with: { pattern: release*, merge-multiple: true }
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with: { subject-path: "simplicial-*.tar.gz" }
 
@@ -86,10 +123,10 @@ jobs:
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with: { name: release }
+        with: { pattern: release*, merge-multiple: true }
       - run: |
           gh release create "$GITHUB_REF_NAME" simplicial-*.tar.gz --repo "$GITHUB_REPOSITORY" --generate-notes \
-            --notes "Linux x86_64: Ubuntu 24.04, Fedora 40 or newer (glibc 2.39 and the system's libstdc++, GLIBCXX 3.4.33)." \
+            --notes "Linux x86_64: Ubuntu 24.04, Fedora 40 or newer (glibc 2.39 and the system's libstdc++, GLIBCXX 3.4.33). macOS arm64: macOS 14 or newer." \
             $(case $GITHUB_REF_NAME in *-*) echo --prerelease ;; esac)
         env:
           GH_TOKEN: ${{ github.token }}

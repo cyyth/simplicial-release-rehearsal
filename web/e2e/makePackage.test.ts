@@ -96,8 +96,10 @@ else process.exit(1);
     await until("the hub tree", `${row("lib")}`);
     await mouse(row("lib"));
     await until("lib's files", `${row("tank.pss")}`);
-    await press(row("level-controller.pss"), { modifiers: 2 }); // Ctrl
-    await press(row("tank.pss"), { modifiers: 2 });
+    // the key that adds a row to the choice: Cmd on macOS, where Chrome takes a Ctrl-click for a right click (#374)
+    const add = process.platform === "darwin" ? 4 : 2; // Meta : Ctrl
+    await press(row("level-controller.pss"), { modifiers: add });
+    await press(row("tank.pss"), { modifiers: add });
     await until(
       "both chosen",
       `${row("level-controller.pss")}.classList.contains("on") && ${row("tank.pss")}.classList.contains("on")`,

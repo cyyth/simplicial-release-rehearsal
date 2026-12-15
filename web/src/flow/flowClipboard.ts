@@ -1,6 +1,7 @@
 // Copy, cut and paste on the Flow canvas: Ctrl+C / X / V (⌘ on a Mac) on the Flow page, except while
 // typing, and the same actions for the Edit menu; duplicate is a copy pasted at once.
 
+import { commandKey } from "@paperboatlab/ui";
 import type { ReactFlowState } from "@xyflow/react";
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { copySelection, pasteClip, type Clip } from "@paperboatlab/ui/canvas";
@@ -45,7 +46,7 @@ export function useFlowClipboard(
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      if (!commandKey(e) || e.altKey || e.shiftKey || e.defaultPrevented) return;
       const key = e.key.toLowerCase();
       if (key !== "c" && key !== "x" && key !== "v") return;
       const t = e.target as HTMLElement | null;

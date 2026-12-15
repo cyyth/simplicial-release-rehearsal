@@ -2,6 +2,7 @@
 // stay off while it is open (App's useShortcuts is given none; Ctrl R started a run under Save results), the browser's
 // own reload with them, and Tab goes round inside it instead of out to the page. The Dialog only focuses its first
 // button when it opens.
+import { commandKey } from "@paperboatlab/ui";
 import { useEffect } from "react";
 
 const TABBABLE =
@@ -28,7 +29,7 @@ export function tabTarget<T>(list: readonly T[], at: unknown, back: boolean): T 
 
 /** Ctrl R, Cmd R and F5: the browser's reload, which would end the run's results under the dialog. */
 export const isReload = (e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey">) =>
-  e.key === "F5" || ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "r");
+  e.key === "F5" || (commandKey(e) && !e.altKey && e.key.toLowerCase() === "r");
 
 /** While the calling dialog is mounted: Tab kept inside the topmost dialog, and the browser's reload off. */
 export function useModal(): void {

@@ -34,6 +34,30 @@ TEST_CASE("a hub's tree: folders first, no dot entries or node_modules") {
   fs::remove_all(root);
 }
 
+TEST_CASE(
+    "node_modules in another case: hidden where the disk doesn't tell case apart (macOS's), listed where it does") {
+  const fs::path root = fs::temp_directory_path() / "pb_hubs_case";
+  fs::remove_all(root);
+  write(root / "Node_Modules" / "k.psf");
+  write(root / "b.psf");
+  const bool blind = fs::exists(root / "NODE_MODULES");  // the same folder there
+  const auto got = hubs::files(root);
+  if (blind) {
+    // it is node_modules there (Node finds it as one): out of the tree, and no path into it
+    CHECK(got == nlohmann::json::parse(R"([{"path": "b.psf", "kind": "file"}])"));
+    CHECK_FALSE(hubs::inside(root, "Node_Modules/k.psf"));
+    CHECK_FALSE(hubs::inside(root, "NODE_MODULES/k.psf"));
+    CHECK_FALSE(hubs::inside(root, "NODE_MODULES/new.psf"));
+  } else {
+    // a folder of its own there, which no tool takes for node_modules: listed as before
+    CHECK(got == nlohmann::json::parse(R"([{"path": "Node_Modules", "kind": "folder"},
+      {"path": "Node_Modules/k.psf", "kind": "file"}, {"path": "b.psf", "kind": "file"}])"));
+    CHECK(hubs::inside(root, "Node_Modules/k.psf"));
+  }
+  CHECK_FALSE(hubs::inside(root, "node_modules/k.psf"));
+  fs::remove_all(root);
+}
+
 TEST_CASE("a hub's tree lists a linked file that stays in it, not one that points out of it") {
   const fs::path base = fs::temp_directory_path() / "pb_hubs_links", root = base / "hub";
   fs::remove_all(base);

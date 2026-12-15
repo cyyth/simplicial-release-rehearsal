@@ -38,16 +38,38 @@ std::optional<json> header(const fs::path& psf) {
 
 namespace {
 
-bool hidden(const std::string& name) { return name.empty() || name[0] == '.' || name == "node_modules"; }
+/** Whether the disk at `dir` (a folder that exists) tells names apart by case alone. macOS's and Windows' don't: there
+ *  `Node_Modules` is node_modules, and Node finds it as one. Asked of the folder's own name in another case. */
+bool case_blind(const fs::path& dir) {
+  std::error_code ec;
+  for (fs::path p = fs::weakly_canonical(dir, ec); !ec && p.has_relative_path(); p = p.parent_path()) {
+    std::string name = p.filename().string(), other = name;
+    for (char& ch : other)
+      ch = std::isupper(static_cast<unsigned char>(ch)) ? static_cast<char>(std::tolower(ch))
+                                                        : static_cast<char>(std::toupper(ch));
+    if (other == name) continue;  // no letters in it: ask the folder above
+    return fs::equivalent(p, p.parent_path() / other, ec) && !ec;
+  }
+  return false;
+}
+
+/** Left out of a hub: a dot entry (`.malachite`, `..`) and node_modules, in any case on a disk that is `blind` to it. */
+bool hidden(const std::string& name, bool blind) {
+  if (name.empty() || name[0] == '.') return true;
+  if (!blind) return name == "node_modules";
+  std::string lower = name;
+  for (char& ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return lower == "node_modules";
+}
 
 // A linked file is listed only when it lands inside the hub (`inside`): one pointing out of it would be listed, then
 // refused when opened (paperboat-ui#129's hub tree).
-void walk(const fs::path& root, const fs::path& dir, const std::string& rel, json& out) {
+void walk(const fs::path& root, const fs::path& dir, const std::string& rel, json& out, bool blind) {
   std::error_code ec;
   std::vector<std::pair<bool, std::string>> kids;  // (is a file, name): folders sort first
   for (const auto& d : fs::directory_iterator(dir, ec)) {
     const std::string name = d.path().filename().string();
-    if (hidden(name)) continue;
+    if (hidden(name, blind)) continue;
     std::error_code te;
     if (d.is_directory(te) && !d.is_symlink(te)) kids.emplace_back(false, name);  // a linked folder could loop
     else if (d.is_regular_file(te) && (!d.is_symlink(te) || inside(root, rel.empty() ? name : rel + "/" + name)))
@@ -57,7 +79,7 @@ void walk(const fs::path& root, const fs::path& dir, const std::string& rel, jso
   for (const auto& [file, name] : kids) {
     const std::string path = rel.empty() ? name : rel + "/" + name;
     out.push_back({{"path", path}, {"kind", file ? "file" : "folder"}});
-    if (!file) walk(root, dir / name, path, out);
+    if (!file) walk(root, dir / name, path, out, blind);
   }
 }
 
@@ -363,18 +385,19 @@ json list(const std::string& cli) {
 
 json files(const fs::path& root) {
   json out = json::array();
-  walk(root, root, "", out);
+  walk(root, root, "", out, case_blind(root));
   return out;
 }
 
 std::optional<fs::path> inside(const fs::path& root, const std::string& rel) {
   if (rel.empty() || rel.front() == '/' || rel.find('\\') != std::string::npos) return std::nullopt;
-  for (const auto& part : fs::path(rel)) {
-    if (hidden(part.string())) return std::nullopt;  // `..`, `.malachite` and the like
-  }
   std::error_code ec;
   const fs::path base = fs::weakly_canonical(root, ec);
   if (ec) return std::nullopt;
+  const bool blind = case_blind(base);
+  for (const auto& part : fs::path(rel)) {
+    if (hidden(part.string(), blind)) return std::nullopt;  // `..`, `.malachite`, node_modules and the like
+  }
   const fs::path file = fs::weakly_canonical(base / rel, ec);  // a link out of the hub resolves outside it
   const auto in = file.lexically_relative(base);
   if (ec || in.empty() || *in.begin() == ".." || in == ".") return std::nullopt;

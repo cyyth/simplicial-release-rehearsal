@@ -30,6 +30,10 @@ export type Starter = { station: Station | null; variables: Variables };
 export type Now = { station: Station | null; variables: Variables };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** `o[k] = v`, also for the key `__proto__`, which an assignment takes as the object's prototype (a key in a file is any text). */
+function put<T>(o: Record<string, T>, k: string, v: T) {
+  Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+}
 const keysOf = (...os: (object | undefined)[]) => [...new Set(os.flatMap((o) => Object.keys(o ?? {})))];
 
 /** What `now` changed of the starter: its overrides (equal or empty parts left out) and the flow's own variables. */
@@ -40,10 +44,13 @@ export function diff(starter: Starter, now: Now): { overrides: Overrides; own: V
     const cur = now.variables.find((v) => v.name === sv.name);
     if (!cur || same(sv, cur)) continue; // a station variable can't be removed: it comes back
     const changed = keysOf(sv, cur).filter((k) => !same(sv[k as keyof Variable], cur[k as keyof Variable]));
-    variables[sv.name] =
+    put(
+      variables,
+      sv.name,
       changed.length === 1 && changed[0] === "value" && cur.value !== undefined
         ? cur.value
-        : Object.fromEntries(changed.map((k) => [k, cur[k as keyof Variable] ?? null]));
+        : Object.fromEntries(changed.map((k) => [k, cur[k as keyof Variable] ?? null])),
+    );
   }
   const overrides: Overrides = {};
   if (Object.keys(variables).length) overrides.variables = variables;
@@ -70,7 +77,7 @@ export function diff(starter: Starter, now: Now): { overrides: Overrides; own: V
         ...(Object.keys(links).length ? { links } : {}),
         ...(cur.pos && !same(o.pos, cur.pos) ? { pos: cur.pos } : {}),
       };
-      if (Object.keys(one).length) objects[o.id] = one;
+      if (Object.keys(one).length) put(objects, o.id, one);
     }
     if (Object.keys(objects).length) overrides.objects = objects;
     const added = objs.filter((o) => !ids.has(o.id));
@@ -94,11 +101,11 @@ export function mergeOverrides(a: Overrides, b: Overrides): Overrides {
     const was = objects[id] ?? {};
     const props = { ...was.props, ...o.props },
       links = { ...was.links, ...o.links };
-    objects[id] = {
+    put(objects, id, {
       ...(Object.keys(props).length ? { props } : {}),
       ...(Object.keys(links).length ? { links } : {}),
       ...((o.pos ?? was.pos) ? { pos: o.pos ?? was.pos } : {}),
-    };
+    });
   }
   if (Object.keys(objects).length) out.objects = objects;
   const added = [...(a.added ?? []).filter((x) => !b.added?.some((y) => y.id === x.id)), ...(b.added ?? [])];
@@ -135,7 +142,7 @@ export function applyOverrides(
     const v: Record<string, unknown> = { ...variables[i] };
     for (const [k, val] of Object.entries(x))
       if (val === null) delete v[k];
-      else v[k] = val;
+      else put(v, k, val);
     variables[i] = v as Variable;
   }
   if (!starter.station) {
@@ -163,7 +170,7 @@ export function applyOverrides(
           why: `${id} has no property ${k}`,
           part: { objects: { [id]: { props: { [k]: val } } } },
         });
-      else props[k] = val;
+      else put(props, k, val);
     }
     for (const [k, to] of Object.entries(o.links ?? {})) {
       if (def && !def.links.includes(k))
@@ -173,7 +180,7 @@ export function applyOverrides(
           part: { objects: { [id]: { links: { [k]: to } } } },
         });
       else if (to === null) delete links[k];
-      else links[k] = to;
+      else put(links, k, to);
     }
     objects[i] = {
       ...objects[i],

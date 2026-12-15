@@ -286,7 +286,11 @@ export function spawnBrowser(tmp: string, debug: number) {
       ...flatpak,
       ...pre.slice(1),
       "--headless=new",
-      "--disable-gpu",
+      // Linux's headless Chrome keeps SwiftShader's WebGL with --disable-gpu; macOS's then has none, so there the
+      // software GL is asked for by name (#373)
+      ...(process.platform === "darwin"
+        ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+        : ["--disable-gpu"]),
       ...(process.env.CI ? ["--no-sandbox"] : []),
       `--remote-debugging-port=${debug}`,
       `--user-data-dir=${path.join(tmp, "profile")}`,

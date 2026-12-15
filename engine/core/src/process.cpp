@@ -269,7 +269,11 @@ ProcessResult ProcessRunner::run_sync(const std::vector<std::string>& args, cons
     return result;
   }
   // its stdin fed beside the pump (a pipe holds 64 KiB: a bigger input waits for it to read); a child that stops
-  // reading ends it (EPIPE, its SIGPIPE held off this thread)
+  // reading ends it (EPIPE, its SIGPIPE held off this thread). macOS may send that SIGPIPE to the whole process, so
+  // there the pipe raises none (#371).
+#ifdef F_SETNOSIGPIPE
+  if (input) fcntl(in, F_SETNOSIGPIPE, 1);
+#endif
   std::thread feed;
   if (input)
     feed = std::thread([in, &text = *input] {

@@ -12,14 +12,30 @@ export type ResultsChoice = {
   parameters: boolean;
 };
 
-/** The route's body: the run's results by their name in the engine's cache, and what of them. */
-export function saveBody(spool: string, c: ResultsChoice) {
+/** The route's body: the run's results by their name in the engine's cache, and what of them. `replace` says a file
+ *  already there may be written over; without it the engine answers that the file exists and writes nothing. */
+export function saveBody(spool: string, c: ResultsChoice, replace = false) {
   return {
     run: spool,
     ...(c.monitors ? { monitors: [...c.monitors] } : {}),
-    ...(c.range ? { range: [c.range[0], c.range[1]] } : {}),
+    ...(c.range ? { range: [...roundRange(c.range)] } : {}),
     parameters: c.parameters,
+    ...(replace ? { replace: true } : {}),
   };
+}
+
+/** The digits a range is said and saved to: two past its length's first (0.8 s long: three). */
+const rangeDigits = ([a, b]: readonly [number, number]) =>
+  Math.max(0, Math.min(6, Math.ceil(-Math.log10(Math.max(b - a, 1e-9))) + 2));
+
+/** A time range as the dialog says it and the file keeps it, never narrower than what is shown: the start rounded down,
+ *  the stop up, to `rangeDigits`, a tiny excess ignored. The plot's own ends carry the scale's noise (0.4 as
+ *  0.3999999999999999), which a file's start and stop must not. */
+export function roundRange(range: readonly [number, number]): readonly [number, number] {
+  const k = 10 ** rangeDigits(range);
+  if ((range[1] - range[0]) * k < 10) return range; // too short for its digits (capped at six): it stays as it is
+  const noise = 1e-6; // of a unit in the last digit
+  return [Math.floor(range[0] * k + noise) / k, Math.ceil(range[1] * k - noise) / k];
 }
 
 /** Why Save results… can't run now, in the page's words; "" when it can. */
@@ -46,9 +62,10 @@ export function nameProblem(path: string): string {
   const p = path.trim();
   if (!p) return "Give it a name";
   if (!/\.pbr$/i.test(p)) return "A results file's name ends in .pbr";
-  if (p.startsWith("/") || /^[a-z]:/i.test(p) || p.split(/[\\/]/).some((part) => part === ".." || part === ""))
+  if (p.includes("\\")) return "Folders are named with /";
+  if (p.startsWith("/") || /^[a-z]:/i.test(p) || p.split("/").some((part) => part === ".." || part === ""))
     return "A path in this folder or hub";
-  if (p.split(/[\\/]/).some((part) => part.startsWith("."))) return "Not a hidden name";
+  if (p.split("/").some((part) => part.startsWith("."))) return "Not a hidden name";
   return "";
 }
 
@@ -62,16 +79,16 @@ export function everyText(monitors: number, results: RunState["results"]): strin
 }
 
 /** "0.8 – 1.6 s": a time range as the dialog says it. */
-export function rangeText([a, b]: readonly [number, number]): string {
-  const digits = Math.max(0, Math.min(6, Math.ceil(-Math.log10(Math.max(b - a, 1e-9))) + 2));
-  const f = (x: number) => String(+x.toFixed(digits));
-  return `${f(a)} – ${f(b)} s`;
+export function rangeText(range: readonly [number, number]): string {
+  const [a, b] = roundRange(range);
+  return `${a} – ${b} s`;
 }
 
-/** What the file carries beside the samples, in a line: "flow and station hashes, RK45 · dt 0.01 s, Simplicial 0.6.0,
- *  the run's time". */
+/** What the file carries beside the samples, in a line: "the flow as it ran, RK45 · dt 0.01 s settings, Simplicial
+ *  0.6.0, the run's time". The flow goes in as the run was given it (a flow in the page has no file to hash), so no
+ *  hash is claimed. */
 export function carriesText(fidelity: string, version: string): string {
-  return ["flow and station hashes", fidelity && `${fidelity} settings`, `Simplicial ${version}`, "the run's time"]
+  return ["the flow as it ran", fidelity && `${fidelity} settings`, `Simplicial ${version}`, "the run's time"]
     .filter(Boolean)
     .join(", ");
 }

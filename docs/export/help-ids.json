@@ -554,6 +554,16 @@
       "title": "this run's results aren't kept any more"
     },
     {
+      "id": "simplicial.msg.results-exists",
+      "kind": "message",
+      "title": "{name} already exists"
+    },
+    {
+      "id": "simplicial.msg.results-read-only",
+      "kind": "message",
+      "title": "{name} is read-only: pick another name, or make it writable first"
+    },
+    {
       "id": "simplicial.msg.results-saved",
       "kind": "message",
       "title": "Saved {path}"

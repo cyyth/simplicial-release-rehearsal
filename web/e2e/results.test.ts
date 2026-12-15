@@ -63,10 +63,14 @@ const setName = (page: Page, value: string) =>
   page.run(`(() => { const i = document.querySelector('.save-results input[aria-label="Name"]');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${JSON.stringify(value)});
     i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+/** A switch of the dialog by its name: on or off, null when it isn't there. */
 const checked = (page: Page, label: string) =>
-  page.run<boolean>(
-    `[...document.querySelectorAll(".save-results label")].find((l) => l.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector("input")?.checked ?? null`,
+  page.run<boolean | null>(
+    `(() => { const s = document.querySelector('.save-results [role="switch"][aria-label=${JSON.stringify(label)}]'); return s ? s.getAttribute("aria-checked") === "true" : null; })()`,
   );
+const flip = (page: Page, label: string) =>
+  page.run(`document.querySelector('.save-results [role="switch"][aria-label=${JSON.stringify(label)}]').click()`);
+const THEMES = JSON.stringify({ version: 1, theme: "light", scale: 1 });
 
 test("Save results: the run's results saved and read back; the Scope's settings, zoom, cursors and trigger", {
   skip: missing,
@@ -78,7 +82,7 @@ test("Save results: the run's results saved and read back; the Scope's settings,
   fs.mkdirSync(folder);
   fs.mkdirSync(home);
   fs.writeFileSync(path.join(folder, "motor.psf"), JSON.stringify(FLOW));
-  fs.writeFileSync(path.join(home, "settings.json"), JSON.stringify({ version: 1, theme: "light", scale: 1 }));
+  fs.writeFileSync(path.join(home, "settings.json"), THEMES);
   const app = await startApp(tmp, { folder, env: testEnv(tmp, { HOME: home }) });
   const { page } = app;
   const { run, until, click } = page;
@@ -208,10 +212,13 @@ test("Save results: the run's results saved and read back; the Scope's settings,
       ["scope"],
     );
     await setName(page, "runs/motor-detail.pbr");
-    await click(".save-results label", "Only the visible range");
-    await click(".save-results label", "Variables and the station's props");
+    const shown = await run<string>(
+      `[...document.querySelectorAll(".save-results .set-row")].find((r) => r.textContent.startsWith("Only the visible range")).querySelector("small").textContent`,
+    );
+    await flip(page, "Only the visible range");
+    await flip(page, "Parameters");
     assert.equal(await checked(page, "Only the visible range"), true);
-    assert.equal(await checked(page, "Variables and the station's props"), false);
+    assert.equal(await checked(page, "Parameters"), false);
     await click(".save-results .key", "Save");
     const detail = path.join(folder, "runs", "motor-detail.pbr");
     await waitFor("the detail file", () => fs.existsSync(detail), 20000);
@@ -220,10 +227,170 @@ test("Save results: the run's results saved and read back; the Scope's settings,
     assert.deepEqual(some.signals, ["scope.a", "scope.b"]);
     assert.ok(some.rows < all.rows, `the time shown only (${some.rows} of ${all.rows} rows)`);
     assert.ok(typeof some.start === "number" && typeof some.stop === "number" && some.stop - some.start < 3);
+    // the file keeps the range the dialog said, not the plot's own noise in it (0.4 as 0.3999999999999999)
+    assert.equal(shown, `${some.start} – ${some.stop} s`, "the saved range is the one the dialog says");
     assert.equal(
       some.parameters.some((k) => k === "variable" || k === "prop"),
       false,
     );
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await app.stop();
+  }
+});
+
+const DIALOG = `document.querySelector(".save-results")`;
+/** Where focus is, as a word: the dialog's field or key by its name, or "outside" when it is not in a dialog. */
+const focused = (page: Page) =>
+  page.run<string>(
+    `(() => { const a = document.activeElement; return a && a.closest(".dialog") ? (a.getAttribute("aria-label") || (a.querySelector("kbd") ? a.firstChild.textContent : a.textContent).trim() || a.tagName) : "outside"; })()`,
+  );
+
+test("Save results: the kit's parts in light and dark, a modal, and a taken name asks before it is replaced (#554)", {
+  skip: missing,
+  timeout: 240_000,
+}, async () => {
+  const tmp = tempDir("results-554");
+  const folder = path.join(tmp, "flows"),
+    home = path.join(tmp, "home");
+  fs.mkdirSync(path.join(folder, "runs"), { recursive: true });
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(folder, "motor.psf"), JSON.stringify(FLOW));
+  fs.writeFileSync(path.join(home, "settings.json"), THEMES);
+  const taken = path.join(folder, "runs", "motor.pbr");
+  fs.writeFileSync(taken, "an earlier run");
+  const app = await startApp(tmp, { folder, env: testEnv(tmp, { HOME: home }) });
+  const { page } = app;
+  const { run, until, click } = page;
+  try {
+    await page.cmd("Page.navigate", { url: app.url("motor.psf") });
+    await until("the flow", `document.querySelector(".pg-flow .sum")?.textContent.startsWith("motor.psf")`, 40000);
+    await page.key("r", "KeyR", 82, CTRL);
+    await until("the run's end", `document.querySelector(".run-state")?.dataset.status === "done"`, 60000);
+
+    // the dialog is the kit's, light and dark: rows, switches and a well, none of the page's own unstyled classes
+    await page.key("s", "KeyS", 83, CTRL | ALT);
+    await until("Save results", DIALOG);
+
+    assert.equal(
+      await run<number>(`${DIALOG}.querySelectorAll('[class*="save-results-"]').length`),
+      0,
+      "no class of its own",
+    );
+    assert.equal(
+      await run<number>(`${DIALOG}.querySelectorAll('input[type="checkbox"]').length`),
+      0,
+      "no bare checkbox",
+    );
+    assert.equal(await run<number>(`${DIALOG}.querySelectorAll('[role="switch"]').length`), 2);
+    assert.equal(await run<number>(`${DIALOG}.querySelectorAll(".set-row").length`), 4);
+    assert.equal(await run<number>(`${DIALOG}.querySelectorAll("input.well").length`), 1);
+    // the rows are stacked and a row's name and its control sit side by side, never over each other
+    const overlaps = () =>
+      run<string[]>(`(() => {
+        const out = [], rows = [...${DIALOG}.querySelectorAll(".set-row, .choice-row")];
+        const box = (e) => e.getBoundingClientRect();
+        const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+        rows.forEach((r, i) => {
+          const sl = r.querySelector(".sl"), ctl = r.querySelector(".sctl");
+          if (sl && ctl && meet(box(sl), box(ctl))) out.push("name over control: " + r.textContent.trim().slice(0, 30));
+          for (const o of rows.slice(i + 1)) if (meet(box(r), box(o))) out.push("rows meet: " + r.textContent.trim().slice(0, 20) + " / " + o.textContent.trim().slice(0, 20));
+        });
+        return out;
+      })()`);
+    for (const theme of ["light", "dark"]) {
+      await run(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
+      assert.deepEqual(await overlaps(), [], `${theme}: nothing overlaps`);
+      await flip(page, "Every monitor"); // the monitors listed under it
+      await until("the monitors", `${DIALOG}.querySelector('[aria-label="Monitors"]')`);
+      assert.deepEqual(await overlaps(), [], `${theme}: nothing overlaps with the monitors listed`);
+      await flip(page, "Every monitor");
+      await until("the monitors gone", `!${DIALOG}.querySelector('[aria-label="Monitors"]')`);
+    }
+
+    // focus starts in the name, and Tab goes round inside the dialog, forward and back
+    assert.equal(await focused(page), "Name");
+    const seen = new Set<string>();
+    for (let i = 0; i < 12; i++) {
+      await page.key("Tab", "Tab", 9);
+      const at = await focused(page);
+      assert.notEqual(at, "outside", `Tab stays in the dialog (${[...seen]})`);
+      seen.add(at);
+    }
+    assert.ok(seen.has("Name") && seen.has("Save") && seen.has("Cancel"), `Tab reaches them all (${[...seen]})`);
+    await run(`${DIALOG}.querySelector('input[aria-label="Name"]').focus()`);
+    await page.key("Tab", "Tab", 9, 8); // Shift Tab from the first goes to the last
+    assert.notEqual(await focused(page), "outside");
+
+    // Ctrl R doesn't run the flow behind it: the run stays done
+    await page.key("r", "KeyR", 82, CTRL);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(await run<string>(`document.querySelector(".run-state")?.dataset.status`), "done", "no run behind it");
+    assert.ok(await run<boolean>(`!!${DIALOG}`), "the dialog is still there");
+
+    // a backslash path: said, and Save off
+    await setName(page, "runs\\motor.pbr");
+    assert.match(await run<string>(`${DIALOG}.querySelector(".field-error").textContent`), /with \//);
+    assert.equal(
+      await run<boolean>(
+        `[...${DIALOG}.querySelectorAll(".key")].find((k) => k.textContent.trim() === "Save").disabled`,
+      ),
+      true,
+    );
+
+    // a name that is taken: asks first, Cancel the default; nothing is written until Replace
+    await setName(page, "runs/motor.pbr");
+    await click(".save-results .key", "Save");
+    await until(
+      "the question",
+      `[...document.querySelectorAll(".dialog")].some((d) => d.getAttribute("aria-label") === "Replace the file?")`,
+    );
+    assert.equal(await focused(page), "Cancel", "Cancel is the default");
+    assert.equal(fs.readFileSync(taken, "utf8"), "an earlier run");
+    await page.key("Tab", "Tab", 9);
+    await page.key("Tab", "Tab", 9);
+    assert.notEqual(await focused(page), "outside", "Tab stays in the question");
+    await run(
+      `[...[...document.querySelectorAll(".dialog")].at(-1).querySelectorAll("button.key")].find((k) => k.textContent.startsWith("Cancel")).focus()`,
+    );
+    // Enter on the default is Cancel (a typed Enter carries its text, or a key does not press)
+    for (const type of ["keyDown", "keyUp"])
+      await page.cmd("Input.dispatchKeyEvent", {
+        type,
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+        text: "\r",
+      });
+    await until("the question closed", `!document.querySelector('.dialog[aria-label="Replace the file?"]')`);
+    assert.ok(await run<boolean>(`!!${DIALOG}`), "the dialog is still open after Cancel");
+    assert.equal(fs.readFileSync(taken, "utf8"), "an earlier run", "not replaced");
+    await click(".save-results .key", "Save");
+    await until("the question", `document.querySelector('.dialog[aria-label="Replace the file?"]')`);
+    await page.key("Escape", "Escape", 27); // Esc is Cancel too
+    await until("the question closed", `!document.querySelector('.dialog[aria-label="Replace the file?"]')`);
+    assert.equal(fs.readFileSync(taken, "utf8"), "an earlier run", "not replaced");
+    await click(".save-results .key", "Save");
+    await until("the question", `document.querySelector('.dialog[aria-label="Replace the file?"]')`);
+    await click(".dialog .key", "Replace");
+    await waitFor("the file replaced", () => fs.readFileSync(taken).subarray(0, 2).toString() === "PK", 20000);
+    await until("the dialog closed", `!${DIALOG}`);
+    assert.ok(readBack(taken).signals.length > 0, "a results file the kit reads");
+
+    // a read-only file: refused with a clear message, no question, the file as it was
+    fs.writeFileSync(taken, "an earlier run");
+    fs.chmodSync(taken, 0o444);
+    await page.key("s", "KeyS", 83, CTRL | ALT);
+    await until("Save results", DIALOG);
+    await click(".save-results .key", "Save");
+    await until("the refusal", `${DIALOG}.querySelector(".dialog-foot .field-error")`);
+    assert.match(
+      await run<string>(`${DIALOG}.querySelector(".dialog-foot .field-error").textContent`),
+      /runs\/motor\.pbr is read-only/,
+    );
+    assert.equal(await run<boolean>(`!!document.querySelector('.dialog[aria-label="Replace the file?"]')`), false);
+    assert.equal(fs.readFileSync(taken, "utf8"), "an earlier run");
+    assert.deepEqual(fs.readdirSync(path.join(folder, "runs")), ["motor.pbr"], "no temporary file left");
     assert.deepEqual(page.errors, []);
   } finally {
     await app.stop();

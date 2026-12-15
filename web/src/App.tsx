@@ -912,10 +912,10 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const askResults = (ask: SaveResultsAsk = {}) => {
     if (!resultsWhy) setResultsAsk(ask);
   };
-  const writeResults = async (choice: ResultsChoice) => {
+  const writeResults = async (choice: ResultsChoice, replace: boolean) => {
     const spool = state.run?.results?.spool;
     if (!shotRoot || !spool) throw new Error(resultsWhy || "This run's results weren't kept");
-    await saveResults(shotRoot, choice.path, saveBody(spool, choice));
+    await saveResults(shotRoot, choice.path, saveBody(spool, choice, replace));
     setResultsAsk(null);
     notes.show(toast("simplicial.msg.results-saved", { path: choice.path, what: savedText(choice) }));
   };
@@ -1021,7 +1021,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     },
     ...shot.commands,
   ];
-  useShortcuts(booted ? commands : []);
+  // none while Save results is open: its dialog is modal (Ctrl R started a run behind it, simplicial#554)
+  useShortcuts(booted && !resultsAsk ? commands : []);
 
   /** Quick add at a point: the cursor over the Flow, else a third down its middle; only where the Flow is in view. */
   const quickAdd = (at?: { x: number; y: number }) => {

@@ -718,4 +718,91 @@ TEST_CASE("the page server writes a file only in the folder or hub the window ha
   core::ProcessRunner::kill_pid(pid);
   fs::remove_all(root);
 }
+// Save results… (simplicial#554): the page server never writes a results file over another one unasked, nor over a
+// read-only one; a refused or failed save leaves the file as it was and no temporary file, and says nothing of one.
+TEST_CASE("Save results asks before it replaces a file, refuses a read-only one and names no temporary file (#554)") {
+  ix::initNetSystem();
+  const fs::path root = fs::temp_directory_path() / ("pb_save_results_" + std::to_string(::getpid()));
+  fs::remove_all(root);
+  fs::create_directories(root / "web" / "dist");
+  fs::create_directories(root / "engine" / "toolkit");
+  fs::create_directories(root / "ws" / "locked");
+  const fs::path spool = root / "home" / "cache" / "simplicial" / "runs" / "run-1.pbr";  // a run's results, as a folder
+  fs::create_directories(spool);
+  std::ofstream(spool / "manifest.toml") << "kind = \"results\"\n";
+  std::ofstream(root / "commands.toml") << "";
+  std::ofstream(root / "web" / "dist" / "index.html") << "<!doctype html>";
+  const int port = test_port();
+  const int pid = core::ProcessRunner::run_detached(
+      {PAPERBOAT_TEST_CLI, "web", "start", "--port", std::to_string(port), "--folder", (root / "ws").string()}, root,
+      {{"PAPERBOAT_ROOT", root.string()},
+       {"PAPERBOAT_NO_SCRATCHPAD", "1"},
+       {"PAPERBOAT_HOME", (root / "home").string()},
+       {"PAPERBOAT_BIN", "/nonexistent/paperboat"}},
+      root / "web.log");
+  REQUIRE(pid > 0);
+  for (int i = 0; i < 100 && status_of(port, "/", "127.0.0.1:" + std::to_string(port)).empty(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto save = [&](const std::string& path, const std::string& extra = "") {
+    return answer_of(port, "POST", "/__paperboat/results/save?folder=" + (root / "ws").string() + "&path=" + path,
+                     R"({"run":"run-1.pbr")" + extra + "}");
+  };
+  const auto said = [](const std::string& answer, int status, const std::string& id) {
+    return answer.starts_with("HTTP/1.1 " + std::to_string(status)) &&
+           answer.find("X-Paperboat-Msg: " + id) != std::string::npos;
+  };
+  const auto text = [](const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  const fs::path file = root / "ws" / "runs" / "a.pbr";
+
+  // a new name: written, as a zip
+  CHECK(save("runs%2Fa.pbr").starts_with("HTTP/1.1 200"));
+  CHECK(text(file).starts_with("PK"));
+  // the same name again: it says the file is there and writes nothing, whether `replace` is absent or false
+  {
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << "an earlier run";
+  }
+  CHECK(said(save("runs%2Fa.pbr"), 409, "simplicial.msg.results-exists"));
+  CHECK(said(save("runs%2Fa.pbr", R"(,"replace":false)"), 409, "simplicial.msg.results-exists"));
+  CHECK(text(file) == "an earlier run");
+  // told to replace: written over
+  CHECK(save("runs%2Fa.pbr", R"(,"replace":true)").starts_with("HTTP/1.1 200"));
+  CHECK(text(file).starts_with("PK"));
+  // a read-only file: refused whether or not it is told to replace, and left as it was
+  {
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << "an earlier run";
+  }
+  fs::permissions(file, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read);
+  CHECK(said(save("runs%2Fa.pbr"), 403, "simplicial.msg.results-read-only"));
+  CHECK(said(save("runs%2Fa.pbr", R"(,"replace":true)"), 403, "simplicial.msg.results-read-only"));
+  CHECK(text(file) == "an earlier run");
+  // the same through the subset path (some monitors): it asks first too
+  CHECK(said(save("runs%2Fa.pbr", R"(,"monitors":["scope"])"), 403, "simplicial.msg.results-read-only"));
+  fs::permissions(file, fs::perms::owner_write, fs::perm_options::add);
+
+  // a backslash is no folder mark: nothing is written under a name that has one
+  CHECK(save("runs%5Cb.pbr").starts_with("HTTP/1.1 400"));
+  CHECK_FALSE(fs::exists(root / "ws" / "runs\\b.pbr"));
+
+  // a failed write says it can't write the file, in the user's words: no temporary file, and none left behind
+  if (::geteuid() != 0) {  // root writes anywhere
+    fs::permissions(root / "ws" / "locked", fs::perms::owner_read | fs::perms::owner_exec);
+    const std::string failed = save("locked%2Fc.pbr");
+    CHECK(failed.starts_with("HTTP/1.1 500"));
+    CHECK(failed.find("c.pbr") != std::string::npos);
+    CHECK(failed.find("zipping") == std::string::npos);
+    CHECK(failed.find(root.string()) == std::string::npos);
+    fs::permissions(root / "ws" / "locked", fs::perms::owner_all);
+    CHECK(fs::is_empty(root / "ws" / "locked"));
+  }
+  // nothing but the files asked for is left in runs/
+  std::vector<std::string> left;
+  for (const auto& e : fs::directory_iterator(root / "ws" / "runs")) left.push_back(e.path().filename().string());
+  CHECK(left == std::vector<std::string>{"a.pbr"});
+
+  core::ProcessRunner::kill_pid(pid);
+  fs::remove_all(root);
+}
 #endif

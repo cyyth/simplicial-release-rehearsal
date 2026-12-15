@@ -8,6 +8,7 @@ import {
   nameProblem,
   rangeText,
   resultsName,
+  roundRange,
   saveBody,
   savedText,
   whyNoResults,
@@ -43,6 +44,36 @@ test("the name it offers, and the names it takes", () => {
   assert.match(nameProblem("runs/.motor.pbr"), /hidden/);
 });
 
+test("a backslash is no folder mark: the engine would name a file with it (#554 S6)", () => {
+  assert.match(nameProblem("runs\\motor.pbr"), /with \//);
+  assert.match(nameProblem("..\\motor.pbr"), /with \//);
+  assert.match(nameProblem("runs/sub\\motor.pbr"), /with \//);
+  assert.equal(nameProblem("runs/sub/motor.pbr"), "");
+});
+
+test("the file keeps the range the dialog says: the plot's noise is rounded off (#554)", () => {
+  const noisy = [0.3999999999999999, 1.6000000000000003] as const;
+  assert.deepEqual(roundRange(noisy), [0.4, 1.6]);
+  assert.equal(rangeText(noisy), "0.4 – 1.6 s");
+  assert.deepEqual(
+    saveBody("s.pbr", { path: "r.pbr", monitors: null, range: noisy, parameters: true }).range,
+    [0.4, 1.6],
+  );
+  assert.deepEqual(roundRange([0.8, 1.6]), [0.8, 1.6]);
+  // never narrower than what is shown: the start down, the stop up
+  assert.deepEqual(roundRange([0.4004, 1.6004]), [0.4, 1.61]);
+  assert.deepEqual(roundRange([0.123456, 0.1239]), [0.123456, 0.1239]);
+  // a range too short for six digits stays as it is, never a start that meets its stop
+  assert.deepEqual(roundRange([1e-9, 2e-9]), [1e-9, 2e-9]);
+});
+
+test("a save writes over a file only when told to (#554 S2)", () => {
+  const choice = { path: "r.pbr", monitors: null, range: null, parameters: true };
+  assert.equal("replace" in saveBody("s.pbr", choice), false);
+  assert.equal("replace" in saveBody("s.pbr", choice, false), false);
+  assert.equal(saveBody("s.pbr", choice, true).replace, true);
+});
+
 test("the route's body: every monitor and the whole run leave theirs out", () => {
   assert.deepEqual(saveBody("s.pbr", { path: "r.pbr", monitors: null, range: null, parameters: true }), {
     run: "s.pbr",
@@ -64,7 +95,7 @@ test("the dialog's words, as the mockup's", () => {
   assert.equal(rangeText([0.123456, 0.1239]), "0.123456 – 0.1239 s");
   assert.equal(
     carriesText("RK45 · dt 0.001 s", "0.6.0"),
-    "flow and station hashes, RK45 · dt 0.001 s settings, Simplicial 0.6.0, the run's time",
+    "the flow as it ran, RK45 · dt 0.001 s settings, Simplicial 0.6.0, the run's time",
   );
   assert.equal(
     savedText({ path: "r.pbr", monitors: null, range: null, parameters: true }),

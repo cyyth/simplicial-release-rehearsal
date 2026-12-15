@@ -1,14 +1,20 @@
 // Save results… (simplicial#466; the results format's mockup, section 2): the run notch's ⋯, Run › Save results…
 // (Ctrl Alt S) and a Scope's ⋯ › Export open it. The name, every monitor or some, the flow's variables and the station's
 // props as parameters, only the visible range (from a Scope); the engine writes the file from the run's results as it
-// kept them, every sample (saveResults.ts).
+// kept them, every sample (saveResults.ts). Built from the kit's parts (simplicial#554): Dialog, Settings' rows and
+// Switch, the well and its error, ChoiceList, Pill; no stylesheet of its own. A name that is taken asks before it
+// replaces the file, Cancel the default; the engine answers that it is taken and replaces only when told to.
 import { useState } from "react";
-import { Dialog, Key, SettingRow } from "@paperboatlab/ui";
+import { ChoiceList, Dialog, Key, Pill, SettingRow, SettingsSection, Switch } from "@paperboatlab/ui";
 import type { RunState } from "./engine.ts";
 import { carriesText, everyText, nameProblem, rangeText, resultsName, type ResultsChoice } from "./saveResults.ts";
+import { useModal } from "./modal.ts";
 import { HELP } from "./docs.ts";
 
 declare const __VERSION__: string;
+
+/** The engine's answer to a name that is taken (hub_routes.cpp's results_save): the page then asks. */
+export const RESULTS_EXISTS = "simplicial.msg.results-exists";
 
 export type SaveResultsAsk = {
   /** A Scope's Export: that monitor first, and the time it shows (null in xy and fft). */
@@ -32,10 +38,12 @@ export function SaveResultsDialog({
   /** The run's solver and step, as the notch says them ("RK45 · dt 0.01 s"). */
   fidelity: string;
   ask: SaveResultsAsk;
-  /** Writes it; a refusal's words are thrown. */
-  onSave: (choice: ResultsChoice) => Promise<void>;
+  /** Writes it, over a file already there only with `replace`; a refusal's words are thrown (its message's id as `msg`:
+   *  RESULTS_EXISTS for a name that is taken). */
+  onSave: (choice: ResultsChoice, replace: boolean) => Promise<void>;
   onClose: () => void;
 }) {
+  useModal();
   const [path, setPath] = useState(() => resultsName(flowPath));
   const [every, setEvery] = useState(!ask.monitor);
   const [picked, setPicked] = useState<string[]>(() => (ask.monitor ? [ask.monitor] : [...monitors]));
@@ -43,90 +51,116 @@ export function SaveResultsDialog({
   const [only, setOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState("");
-  const problem = nameProblem(path) || (!every && !picked.length ? "Pick a monitor" : "");
-  const save = async () => {
+  const [taken, setTaken] = useState(false);
+  const nameWhy = nameProblem(path);
+  const problem = nameWhy || (!every && !picked.length ? "Pick a monitor" : "");
+  const save = async (replace = false) => {
     if (problem || busy) return;
     setBusy(true);
     setWhy("");
+    setTaken(false);
     try {
-      await onSave({
-        path: path.trim(),
-        monitors: every ? null : monitors.filter((m) => picked.includes(m)),
-        range: only && ask.range ? ask.range : null,
-        parameters,
-      });
+      await onSave(
+        {
+          path: path.trim(),
+          monitors: every ? null : monitors.filter((m) => picked.includes(m)),
+          range: only && ask.range ? ask.range : null,
+          parameters,
+        },
+        replace,
+      );
     } catch (e) {
-      setWhy((e as Error).message);
+      const err = e as Error & { msg?: string };
+      if (err.msg === RESULTS_EXISTS) setTaken(true);
+      else setWhy(err.message);
       setBusy(false);
     }
   };
   const version = typeof __VERSION__ === "string" ? __VERSION__ : "";
   return (
-    <Dialog
-      help={HELP["run-controls"]}
-      title="Save results"
-      className="save-results"
-      onClose={onClose}
-      foot={why ? <span className="save-results-why">{why}</span> : undefined}
-      actions={
-        <>
-          <span title={problem || undefined}>
-            <Key kind="primary" disabled={!!problem || busy} onClick={() => void save()}>
-              Save
-            </Key>
-          </span>
-          <Key onClick={onClose}>Cancel</Key>
-        </>
-      }
-    >
-      <SettingRow label="Name" hint={nameProblem(path) || "in this folder or hub"}>
-        <input
-          className="well"
-          aria-label="Name"
-          value={path}
-          spellCheck={false}
-          onChange={(e) => setPath(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && void save()}
-        />
-      </SettingRow>
-      <SettingRow label="Signals">
-        <div className="save-results-checks">
-          <label>
-            <input type="checkbox" checked={every} onChange={(e) => setEvery(e.target.checked)} /> Every monitor (
-            {everyText(monitors.length, run.results)})
-          </label>
+    <>
+      <Dialog
+        help={HELP["run-controls"]}
+        title="Save results"
+        className="save-results"
+        wide
+        onClose={onClose}
+        foot={why ? <span className="field-error">{why}</span> : undefined}
+        actions={
+          <>
+            <span title={problem || undefined}>
+              <Key kind="primary" disabled={!!problem || busy} onClick={() => void save()}>
+                Save
+              </Key>
+            </span>
+            <Key onClick={onClose}>Cancel</Key>
+          </>
+        }
+      >
+        <SettingsSection title="File">
+          <SettingRow
+            label="Name"
+            hint={nameWhy ? <span className="field-error">{nameWhy}</span> : "in this folder or hub"}
+          >
+            <input
+              className={`well${nameWhy ? " error" : ""}`}
+              aria-label="Name"
+              size={30}
+              value={path}
+              spellCheck={false}
+              autoFocus
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setPath(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && void save()}
+            />
+          </SettingRow>
+        </SettingsSection>
+        <SettingsSection title="What it holds">
+          <SettingRow label="Every monitor" hint={everyText(monitors.length, run.results)}>
+            <Switch label="Every monitor" checked={every} onChange={setEvery} />
+          </SettingRow>
           {!every && (
-            <div className="save-results-monitors" role="group" aria-label="Monitors">
-              {monitors.map((m) => (
-                <label key={m}>
-                  <input
-                    type="checkbox"
-                    checked={picked.includes(m)}
-                    onChange={(e) => setPicked(e.target.checked ? [...picked, m] : picked.filter((x) => x !== m))}
-                  />{" "}
-                  {m}
-                </label>
-              ))}
-            </div>
+            <ChoiceList
+              label="Monitors"
+              multiple
+              look="line"
+              rows={monitors.map((m) => ({ key: m, head: m }))}
+              chosen={picked}
+              onChoose={(m) => setPicked(picked.includes(m) ? picked.filter((x) => x !== m) : [...picked, m])}
+            />
           )}
-          <label>
-            <input type="checkbox" checked={parameters} onChange={(e) => setParameters(e.target.checked)} /> Variables
-            and the station's props as parameters
-          </label>
+          <SettingRow label="Parameters" hint="the flow's variables and the station's props">
+            <Switch label="Parameters" checked={parameters} onChange={setParameters} />
+          </SettingRow>
           {ask.range && (
-            <label>
-              <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> Only the visible
-              range ({rangeText(ask.range)})
-            </label>
+            <SettingRow label="Only the visible range" hint={rangeText(ask.range)}>
+              <Switch label="Only the visible range" checked={only} onChange={setOnly} />
+            </SettingRow>
           )}
-        </div>
-      </SettingRow>
-      <SettingRow label="Carries">
-        <span className="save-results-carries">
-          {carriesText(fidelity, version)}
-          {run.results?.guaranteed && <span className="pill ok">guaranteed</span>}
-        </span>
-      </SettingRow>
-    </Dialog>
+          <SettingRow label="Carries" hint={carriesText(fidelity, version)}>
+            {run.results?.guaranteed && <Pill label="guaranteed" />}
+          </SettingRow>
+        </SettingsSection>
+      </Dialog>
+      {taken && (
+        <Dialog
+          title="Replace the file?"
+          wait
+          onClose={() => setTaken(false)}
+          actions={
+            <>
+              <Key kind="danger" onClick={() => void save(true)}>
+                Replace
+              </Key>
+              <Key shortcut="Esc" autoFocus onClick={() => setTaken(false)}>
+                Cancel
+              </Key>
+            </>
+          }
+        >
+          <p>{path.trim()} is already in this folder or hub. Replacing it can't be undone.</p>
+        </Dialog>
+      )}
+    </>
   );
 }

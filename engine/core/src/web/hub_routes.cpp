@@ -208,8 +208,9 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
 // results as the engine kept them (results_spool_dir(), the last few runs), every sample, nothing thinned. The body:
 // {run (the spool's name: run.finished's results.spool), monitors (the monitors kept, by node; absent: every one),
 // range ([from, to] in s; absent: the whole run), parameters (false: the flow's variables and the station's props left
-// out of parameters.csv)}. Only into the folder or hub this window has open, never an example's; written beside the
-// file, then renamed onto it, so a sync client never sees half of it.
+// out of parameters.csv), replace (true: a file already there is written over; absent or false: 409, the file as it
+// was)}. Only into the folder or hub this window has open, never an example's, never a read-only file (403, even told
+// to replace); written beside the file, then renamed onto it, so a sync client never sees half of it.
 ix::HttpResponsePtr results_save(const Ask& a) {
   if (!posted(a.request)) return not_from_page();
   const std::string rel = query(a.request->uri, "path");
@@ -229,7 +230,22 @@ ix::HttpResponsePtr results_save(const Ask& a) {
   std::error_code ec;
   const fs::path spool = results_spool_dir() / spool_name;
   if (!fs::is_directory(spool, ec)) return refuse(404, say("simplicial.msg.results-gone"));
+  // a file already there: never a read-only one, and one that is writable only when the page says to replace it. Asked
+  // again just before the rename, as the file can appear while the results are written.
+  const bool replace = body.value("replace", json(false)) == json(true);
+  const auto taken = [&]() -> ix::HttpResponsePtr {
+    std::error_code why;
+    if (!fs::exists(fs::symlink_status(*file, why))) return nullptr;
+    const fs::file_status status = fs::status(*file, why);
+    constexpr auto kWrite = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+    if (fs::is_regular_file(status) && (status.permissions() & kWrite) == fs::perms::none)
+      return refuse(403, say("simplicial.msg.results-read-only", {{"name", rel}}));
+    if (!replace) return refuse(409, say("simplicial.msg.results-exists", {{"name", rel}}));
+    return nullptr;
+  };
+  if (const auto refusal = taken()) return refusal;
   paperboat::pbr::ResultsSubset subset;
+  const fs::path writing = file->parent_path() / ("." + file->filename().string() + ".zipping");
   try {
     if (const json monitors = body.value("monitors", json()); monitors.is_array()) {
       std::vector<std::string> kept;
@@ -248,15 +264,19 @@ ix::HttpResponsePtr results_save(const Ask& a) {
       subset.range = std::pair{range[0].get<double>(), range[1].get<double>()};
     if (body.value("parameters", json(true)) == json(false)) subset.drop_parameters = {"variable", "prop"};
     fs::create_directories(file->parent_path(), ec);
-    if (!subset.signals && !subset.range && subset.drop_parameters.empty()) {  // all of it: the spool zipped as it is
-      const fs::path zipping = file->parent_path() / ("." + file->filename().string() + ".zipping");
-      paperboat::pbr::zip_folder(spool, zipping);
-      fs::rename(zipping, *file);
-    } else {
-      paperboat::pbr::subset_results(spool, *file, subset);
+    fs::remove(writing, ec);  // a link or a half file left at the temporary name goes
+    if (!subset.signals && !subset.range && subset.drop_parameters.empty())  // all of it: the spool zipped as it is
+      paperboat::pbr::zip_folder(spool, writing);
+    else paperboat::pbr::subset_results(spool, writing, subset);
+    if (const auto refusal = taken()) {
+      fs::remove(writing, ec);
+      return refusal;
     }
-  } catch (const std::exception& err) {
-    return refuse(500, say("simplicial.msg.cant-write", {{"name", file->filename().string() + ": " + err.what()}}));
+    fs::rename(writing, *file);
+  } catch (const std::exception&) {
+    // never the library's words: they name the temporary file, which is no place of the user's
+    fs::remove(writing, ec);
+    return refuse(500, say("simplicial.msg.cant-write", {{"name", rel}}));
   }
   return respond(200, "application/json", json{{"path", rel}}.dump());
 }

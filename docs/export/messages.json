@@ -855,6 +855,28 @@
       "fix": "Run the flow again, then Save results…."
     },
     {
+      "id": "simplicial.msg.results-exists",
+      "level": "error",
+      "from": "server",
+      "title": "{name} already exists",
+      "params": {
+        "name": "the file's name"
+      },
+      "meaning": "Save results never writes over a file unasked: the engine answers that the name is taken and writes nothing, and the page asks whether to replace it.",
+      "fix": "Replace the file when asked, or give another name."
+    },
+    {
+      "id": "simplicial.msg.results-read-only",
+      "level": "error",
+      "from": "server",
+      "title": "{name} is read-only: pick another name, or make it writable first",
+      "params": {
+        "name": "the file's name"
+      },
+      "meaning": "A read-only file is never written over, even when Replace is chosen.",
+      "fix": "Give another name, or make the file writable (its permissions) and save again."
+    },
+    {
       "id": "simplicial.msg.results-saved",
       "level": "done",
       "from": "page",

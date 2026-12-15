@@ -1,11 +1,13 @@
 // The e2e tests' harness: the real engine (the scratchpad station and the page server, from engine/build) and the
 // built page (web/dist) in a headless Chromium, driven over CDP. `missing` says why a test is skipped: build the
-// engine and the page, and have chromium on PATH, the Flatpak org.chromium.Chromium, or CHROME=<binary>.
+// engine and the page, and have chromium on PATH, Chrome or Chromium in macOS's Applications, the Flatpak
+// org.chromium.Chromium, or CHROME=<binary>.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { findBrowser } from "./browser.ts";
 
 // The page server's own scratchpad (51301) would outlive the test (#71): the tests start their own stations.
 process.env.PAPERBOAT_NO_SCRATCHPAD = "1";
@@ -19,16 +21,8 @@ export const BUILD = process.env.SIMPLICIAL_BUILD ?? path.join(ROOT, "engine/bui
 export const ENGINE = path.join(BUILD, "tools/simplicial-engine");
 export const STATION = path.join(BUILD, "scratchpad/paperboat-scratchpad");
 export const PAGE = path.join(ROOT, "web/dist/index.html");
-const onPath = (b: string) =>
-  (process.env.PATH ?? "").split(path.delimiter).some((d) => fs.existsSync(path.join(d, b)));
-/** The browser's command, and whether it is the Flatpak (its sandbox sees only the folders it is given). */
-export const browser = (): [string, string[]] | null => {
-  if (process.env.CHROME) return [process.env.CHROME, []];
-  for (const b of ["chromium", "chromium-browser", "google-chrome"]) if (onPath(b)) return [b, []];
-  if (onPath("flatpak") && spawnSync("flatpak", ["info", "org.chromium.Chromium"], { stdio: "ignore" }).status === 0)
-    return ["flatpak", ["run", "org.chromium.Chromium"]];
-  return null;
-};
+/** The browser's command, and whether it is the Flatpak: browser.ts. */
+export const browser = () => findBrowser();
 export const missing =
   !fs.existsSync(ENGINE) || !fs.existsSync(STATION)
     ? "no engine build (cmake --build engine/build)"
@@ -297,6 +291,9 @@ export function spawnBrowser(tmp: string, debug: number) {
       `--remote-debugging-port=${debug}`,
       `--user-data-dir=${path.join(tmp, "profile")}`,
       "--no-first-run",
+      // macOS: Chrome's cookies are sealed with a key from the login keychain, which the sandbox's HOME hasn't got, so
+      // every http page waited for it; a mock keychain instead
+      ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
       "about:blank",
     ],
     // stderr is kept (not ignored): Chromium says why it can't start there, e.g. "Socket path too long"

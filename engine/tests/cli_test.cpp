@@ -646,8 +646,9 @@ TEST_CASE("StationManager pack_station and unpack_station roundtrip excludes bui
   CHECK(fs::is_regular_file(unpack_dir / "build" / "station.o"));
   std::ifstream changed(unpack_dir / "server.py");
   CHECK(std::string(std::istreambuf_iterator<char>(changed), {}) == "# changed\n");
-  CHECK(fs::last_write_time(unpack_dir / "server.py") > fs::last_write_time(unpack_dir / "build" / "station.o"));
-  CHECK(fs::last_write_time(unpack_dir / "descriptor.toml") == long_ago);
+  // a bool for Catch2: libc++'s file_time_type counts in __int128, which it can't print (#368)
+  CHECK((fs::last_write_time(unpack_dir / "server.py") > fs::last_write_time(unpack_dir / "build" / "station.o")));
+  CHECK((fs::last_write_time(unpack_dir / "descriptor.toml") == long_ago));
 
   // Clean up
   fs::remove_all(src_dir, ec);

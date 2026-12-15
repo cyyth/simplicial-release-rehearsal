@@ -615,7 +615,8 @@ TEST_CASE("a WebAssembly plugin compiles once: later loads read the precompile c
   fs::last_write_time(cwasm, fs::file_time_type::clock::now() - std::chrono::hours(48));
   const auto before = fs::last_write_time(cwasm);
   CHECK(loads_abitest());
-  CHECK(fs::last_write_time(cwasm) > before);
+  // a bool for Catch2: libc++'s file_time_type counts in __int128, which it can't print (#368)
+  CHECK((fs::last_write_time(cwasm) > before));
   CHECK(slurp(cwasm) == kept);
 
   // one torn: refused, compiled again and replaced, and the plugin still loads

@@ -8,7 +8,8 @@ on:
     tags: ["v*"]  # a release's commit runs everything, whatever main's newer pushes cancelled
   pull_request:
   schedule:
-    - cron: "23 2 * * *"  # nightly: everything, the bare-host check too
+    - cron: "0 0 * * *"  # nightly: everything, the bare-host check too
+      timezone: "Europe/Rome"
   workflow_dispatch:
 
 # A newer push cancels the run before it on the same branch, main's included: only main's newest commit needs a full

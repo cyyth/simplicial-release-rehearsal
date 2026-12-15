@@ -5,9 +5,15 @@
 # containers, images, daemon or Paperboat data. --check (what the podman and paperboatd scripts call first) fails unless all of them are in one.
 # -- (what `npm test` and the test scripts use): the sandbox you are in, else this checkout's own in ~/.cache/pbs/<id>.
 set -euo pipefail
+# macOS (#418): a sandbox has no podman. podman there is a client of a Linux VM (podman machine), whose store is in the
+# VM, never in <dir>, and the sandbox's own XDG_CONFIG_HOME has no connection to a machine. So --check asks podman for
+# no store there, and the container tests skip their podman cases ("skipped on macOS"); the rest is isolated as on Linux.
+# A podman machine of each sandbox's own is the follow-up.
 vars=(PAPERBOAT_RUNTIME_DIR PAPERBOAT_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME TMPDIR HOME XDG_DOCUMENTS_DIR)
 # your home from the user database: in a sandbox HOME is the sandbox's
 me=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6) || true
+# macOS has no getent: its directory service (#417)
+[ -n "$me" ] || me=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p') || true
 me=${me:-$HOME}
 # your own places, whatever the environment says: a sandbox must be none of them and inside none of them
 owned=("$me" "$me/.local" "$me/.config" "$me/Documents" "/run/user/$(id -u)" /tmp /var/tmp /
@@ -60,7 +66,7 @@ if [ "${1:-}" = --check ]; then
     kept "$v" && continue
     case ${!v} in /*) inside "${!v}" "$sb" || fail "$v (${!v}) is not in the sandbox" ;; */* | . | ..) fail "$v (${!v}) is a relative path" ;; esac
   done
-  if command -v podman >/dev/null; then
+  if [ "$(uname)" != Darwin ] && command -v podman >/dev/null; then  # macOS: no podman in a sandbox (#418)
     graph=$(podman info --format '{{.Store.GraphRoot}}')
     inside "$graph" "$sb" || fail "podman's store ($graph) is not in the sandbox"
   fi

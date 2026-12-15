@@ -173,7 +173,7 @@ else process.exit(1);
     // made, installed for you: one toast; the CLI asked as it should be
     await until(
       "the toast",
-      `[...document.querySelectorAll(".toast")].some((t) => t.textContent.includes("mytools 0.2.0 made") && t.textContent.includes("installed for you · 2 add-ons"))`,
+      `[...document.querySelectorAll(".toast")].some((t) => t.textContent.includes("mytools 0.2.0 made") && t.textContent.includes("installed for you · 2 app packages"))`,
       20000,
     );
     assert.ok(await run<boolean>(`!document.querySelector(".make-package")`), "the dialog closed");

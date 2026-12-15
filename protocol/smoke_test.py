@@ -7,6 +7,8 @@ Schema (schema/paperboat-0.schema.json). Knows no domain, so every station (simu
 not, any language, the C++ engine) must pass it. Exits non-zero on failure.
 """
 
+from __future__ import annotations  # macOS's own python3 is 3.9: `X | None` in a hint stays a string
+
 import argparse
 import asyncio
 import json

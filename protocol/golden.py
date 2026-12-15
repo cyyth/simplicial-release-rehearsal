@@ -19,6 +19,8 @@ C++ examples must be built first (npm run station:<name> builds them; or cmake).
 ones run through the engine ($PAPERBOAT_ENGINE, else engine/build/tools/simplicial-engine) and paperboatd.
 """
 
+from __future__ import annotations  # macOS's own python3 is 3.9: `X | None` in a hint stays a string
+
 import json
 import os
 import subprocess
@@ -50,7 +52,10 @@ def run(example: Path, expected: dict, command: list[str] | None = None) -> list
             try:
                 import tomllib
             except ImportError:
-                import tomli as tomllib
+                try:
+                    import tomli as tomllib
+                except ImportError:  # macOS's own python3 (3.9): its pip carries tomli
+                    from pip._vendor import tomli as tomllib
             data = tomllib.loads((example / "station.toml").read_text(encoding="utf-8"))
             target = data.get("station", {}).get("run")
         except Exception:

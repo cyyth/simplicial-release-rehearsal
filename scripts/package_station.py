@@ -21,6 +21,19 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+
+def toml_loads(text: str) -> dict:
+    """A TOML document as a dict: Python 3.11's tomllib, else tomli. macOS's own python3 is 3.9 with neither installed,
+    but its pip carries tomli, so a station.toml is read there too (else a hub found no .pst and pack refused)."""
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            from pip._vendor import tomli as tomllib
+    return tomllib.loads(text)
+
 DEFAULT_IGNORES = [
     "build",
     "build/*",
@@ -429,11 +442,7 @@ def cmd_pack(station_dir: Path, out_path: Path, bundle: bool = False, native: st
         return {"ok": False, "error": f"station.toml missing in {station_dir}"}
 
     try:
-        try:
-            import tomllib
-        except ImportError:
-            import tomli as tomllib
-        manifest = tomllib.loads(manifest_file.read_text(encoding="utf-8"))
+        manifest = toml_loads(manifest_file.read_text(encoding="utf-8"))
     except Exception as e:
         return {"ok": False, "error": f"failed to parse station.toml: {e}"}
 
@@ -682,11 +691,7 @@ def cmd_info(paths: list[Path]) -> dict:
                 except ValueError:
                     pkg_meta = {}
                 if "station.toml" in names:
-                    try:
-                        import tomllib
-                    except ImportError:
-                        import tomli as tomllib
-                    info = tomllib.loads(zf.read("station.toml").decode("utf-8")).get("station", {})
+                    info = toml_loads(zf.read("station.toml").decode("utf-8")).get("station", {})
                 else:
                     info = pkg_meta
             if not isinstance(info.get("name"), str):
@@ -706,11 +711,7 @@ def read_manifest_info(station_dir: Path) -> tuple[str, str]:
     version = "0.1.0"
     if manifest_file.is_file():
         try:
-            try:
-                import tomllib
-            except ImportError:
-                import tomli as tomllib
-            manifest = tomllib.loads(manifest_file.read_text(encoding="utf-8"))
+            manifest = toml_loads(manifest_file.read_text(encoding="utf-8"))
             station_info = manifest.get("station", {})
             name = station_info.get("name", name)
             version = station_info.get("version", version)

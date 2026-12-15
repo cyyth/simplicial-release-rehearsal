@@ -411,7 +411,9 @@ test("a python example whose runtime paperboatd can't start says so", {
     await cmd("Page.navigate", { url: `${base}/?example=simplicial/remote-python&name=Remote` });
     await until(
       "it says it didn't start, and why",
-      `document.body.innerText.includes("didn't start") && document.body.innerText.includes("no backend can run python")`,
+      // paperboat's words: before 0.9.0 "no backend can run python@3.12: podman: …"; from it one sentence,
+      // "python 3.12 can't run here, as podman is installed but not running: start podman" (paperboat#620)
+      `document.body.innerText.includes("didn't start") && (document.body.innerText.includes("no backend can run python") || /python \\S+ can't run here, as /.test(document.body.innerText))`,
       60000,
     );
   } finally {

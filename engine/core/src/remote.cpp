@@ -513,7 +513,8 @@ struct RemoteRuntime::State {
   bool read_frame(json& out, const std::function<bool()>& give_up) {
     unsigned char len[4];
     if (!read_all(sock, reinterpret_cast<char*>(len), 4, give_up)) return false;
-    const std::uint32_t n = len[0] | len[1] << 8 | len[2] << 16 | static_cast<std::uint32_t>(len[3]) << 24;
+    const std::uint32_t n =
+        std::uint32_t{len[0]} | std::uint32_t{len[1]} << 8 | std::uint32_t{len[2]} << 16 | std::uint32_t{len[3]} << 24;
     body.assign(n, '\0');
     if (!read_all(sock, body.data(), n, give_up)) return false;
     out = json::parse(body, nullptr, false);

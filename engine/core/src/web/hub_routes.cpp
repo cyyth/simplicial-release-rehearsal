@@ -145,7 +145,8 @@ ix::HttpResponsePtr hub_open(const Ask& a) {
   std::string url;
   if (auto refused = page_of(a, app, url)) return refused;
   std::string open;  // the path, percent-encoded but for what a path keeps
-  for (const unsigned char c : at->lexically_relative(fs::weakly_canonical(a.root, ec)).generic_string()) {
+  for (const char ch : at->lexically_relative(fs::weakly_canonical(a.root, ec)).generic_string()) {
+    const auto c = static_cast<unsigned char>(ch);
     if (std::isalnum(c) || std::strchr("-._~/", c)) open += static_cast<char>(c);
     else open += "%" + std::string(1, "0123456789ABCDEF"[c >> 4]) + "0123456789ABCDEF"[c & 15];
   }

@@ -347,18 +347,18 @@ void Session::State::Messages::graph_run(const json& msg) {
     s.emit({{"type", "run.finished"}, {"run", "run-" + std::to_string(s.runs + 1)}, {"status", "failed"}});
     return;
   }
-  json station, variables;
+  json run_station, run_variables;
   {
     std::lock_guard lock(s.mutex);
     if (msg.contains("station")) s.station = msg.at("station");
     if (msg.contains("variables")) s.variables = msg.at("variables");
-    station = s.station;
-    variables = s.variables;
+    run_station = s.station;
+    run_variables = s.variables;
     s.pressed.clear();  // presses from before this run don't count
     s.tuned.reset();  // nor changes to the variables from before it
     s.speed.reset();  // nor a speed asked of an earlier run
   }
-  variables = s.with_live(variables);  // the run takes Julix's values as they are now
+  run_variables = s.with_live(run_variables);  // the run takes Julix's values as they are now
   const int number = ++s.runs;
   const std::string id = "run-" + std::to_string(number);
   auto tune_now = [&s]() -> std::optional<json> {
@@ -398,9 +398,9 @@ void Session::State::Messages::graph_run(const json& msg) {
       // the record is still worth keeping without the toolkit list
     }
     json request = {{"graph", msg.value("graph", json::object())},
-                    {"variables", variables},
+                    {"variables", run_variables},
                     {"settings", msg.value("settings", json::object())}};
-    if (!station.is_null()) request["station"] = station;
+    if (!run_station.is_null()) request["station"] = run_station;
     try {  // what the run goes with: the station's defaults, and graph.run's overrides
       request["settings"] = settings_json(with_overrides(s.info.run, msg.value("settings", json())));
     } catch (...) {
@@ -409,14 +409,14 @@ void Session::State::Messages::graph_run(const json& msg) {
     record.emplace(std::move(*meta), s.info.engine, std::move(request), std::move(tools));
   }
   // Its results (simplicial#465): every run spools them in the engine's cache, the last few kept.
-  std::shared_ptr<RunResults> results;
+  std::shared_ptr<RunResults> run_results;
   try {
     ResultsStart start{.run = id,
                        .engine = s.info.engine,
                        .station_dir = s.info.dir,
                        .graph = msg.value("graph", json::object()),
-                       .station = station,
-                       .variables = variables,
+                       .station = run_station,
+                       .variables = run_variables,
                        .toolkit_root = s.repo_root(),
                        .module = station_module_path(),
                        // computed by a station's module (a page that never rebuilds: Paperboat's station host), with
@@ -432,17 +432,18 @@ void Session::State::Messages::graph_run(const json& msg) {
     } catch (...) {
       // its results are still worth keeping without the toolkits
     }
-    results = std::make_shared<RunResults>(std::move(start));
+    run_results = std::make_shared<RunResults>(std::move(start));
   } catch (const std::exception& err) {
     s.log("warn", std::string("this run's results are not kept: ") + err.what());
   }
   {
     std::lock_guard lock(s.mutex);
-    s.results = results;
+    s.results = run_results;
   }
-  s.run = std::jthread([&s, id, number, graph = msg.value("graph", json::object()), station, variables, keys_now,
-                        tune_now, speed_now, settings = msg.value("settings", json()), record = std::move(record),
-                        results, opened = s.opened()](std::stop_token stop) mutable {
+  s.run = std::jthread([&s, id, number, graph = msg.value("graph", json::object()), station = run_station,
+                        variables = run_variables, keys_now, tune_now, speed_now,
+                        settings = msg.value("settings", json()), record = std::move(record), results = run_results,
+                        opened = s.opened()](std::stop_token stop) mutable {
     std::optional<toolkit::OpenedFolder> reads;  // its blocks' WebAssembly plugins read the page's folder, if any
     if (opened) reads.emplace(*opened);
     bool results_said = false;
@@ -500,15 +501,15 @@ void Session::State::Messages::station_set(const json& msg) {
   auto& s = state;
   // An edit on the Station page: check it, keep it, and show it.
   try {
-    const json station = msg.at("station");
-    json variables;
+    const json edited = msg.at("station");
+    json kept;
     {
       std::lock_guard lock(s.mutex);
-      variables = s.variables;
+      kept = s.variables;
     }
-    s.show(station, variables);
+    s.show(edited, kept);
     std::lock_guard lock(s.mutex);
-    s.station = station;
+    s.station = edited;
   } catch (const std::exception& err) {
     s.log(say("simplicial.msg.invalid-station", {{"why", err.what()}}));
   }
@@ -525,25 +526,25 @@ void Session::State::Messages::variables_set(const json& msg) {
   }
   // The variables changed (#36): check them, keep them, and show the station they shape.
   try {
-    const json variables = msg.at("variables");
+    const json edited = msg.at("variables");
     if (s.live_run != 0) {
       // During a run (#75): the run owns the scene, so it isn't shown again. Keep the list for
       // the next run and hand it to this one, which takes the tunable variables' values.
-      s.emit({{"type", "variables.values"}, {"values", s.page->values(s.with_live(variables))}});
+      s.emit({{"type", "variables.values"}, {"values", s.page->values(s.with_live(edited))}});
       std::lock_guard lock(s.mutex);
-      s.variables = variables;
-      s.tuned = variables;
+      s.variables = edited;
+      s.tuned = edited;
       if (s.results) s.results->live_input();  // tuned during the run: its results aren't guaranteed
       return;
     }
-    json station;
+    json kept;
     {
       std::lock_guard lock(s.mutex);
-      station = s.station;
+      kept = s.station;
     }
-    s.show(station, variables, true);
+    s.show(kept, edited, true);
     std::lock_guard lock(s.mutex);
-    s.variables = variables;
+    s.variables = edited;
   } catch (const PageError& err) {
     if (err.kind == PageError::Kind::variables)
       s.emit({{"type", "variables.values"}, {"values", json::object()}, {"error", err.what()}, {"at", err.where}});
@@ -557,15 +558,15 @@ void Session::State::Messages::analysis_request(const json& msg) {
   auto& s = state;
   // Linear algebra on a handful of blocks: answered here, between socket messages.
   // ponytail: on the socket thread; a worker per request if an analysis gets slow.
-  json station, variables;
+  json kept_station, kept_variables;
   {
     std::lock_guard lock(s.mutex);
-    station = s.station;
-    variables = s.variables;
+    kept_station = s.station;
+    kept_variables = s.variables;
   }
   std::optional<toolkit::OpenedFolder> reads;  // as a run's blocks do
   if (const auto opened = s.opened()) reads.emplace(*opened);
-  s.emit(s.page->analyse(msg, station, s.with_live(variables)));
+  s.emit(s.page->analyse(msg, kept_station, s.with_live(kept_variables)));
 }
 
 void Session::State::Messages::workspace(const json& msg) {
@@ -576,10 +577,10 @@ void Session::State::Messages::workspace(const json& msg) {
     const json named = msg.value("folder", json());
     const std::string given = named.is_string() ? named.get<std::string>() : std::string();
     std::error_code ec;
-    const std::filesystem::path folder = given;
+    const std::filesystem::path path = given;
     std::lock_guard lock(s.mutex);
-    s.folder = folder.is_absolute() && std::filesystem::is_directory(folder, ec) ? folder.lexically_normal()
-                                                                                 : std::filesystem::path();
+    s.folder = path.is_absolute() && std::filesystem::is_directory(path, ec) ? path.lexically_normal()
+                                                                             : std::filesystem::path();
   }
 }
 
@@ -593,16 +594,16 @@ void Session::State::Messages::run_speed(const json& msg) {
   // The speed changed during a run (#219): the run takes it at its next frame and answers with
   // a run.speed of its own. Between runs there is nothing to change (the next graph.run brings
   // its speed): ignored, as a change that crossed the run's end on the wire.
-  double speed = 0;
+  double asked = 0;
   try {
-    speed = checked_speed(msg.contains("speed") ? msg.at("speed") : json());
+    asked = checked_speed(msg.contains("speed") ? msg.at("speed") : json());
   } catch (const std::invalid_argument& err) {
     s.log(say("simplicial.msg.request", {{"why", std::string("run.speed: ") + err.what()}}));
     return;
   }
   if (s.live_run == 0) return;
   std::lock_guard lock(s.mutex);
-  s.speed = speed;
+  s.speed = asked;
 }
 
 // read by Key and Switch blocks

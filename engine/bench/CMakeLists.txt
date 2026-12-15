@@ -18,6 +18,12 @@ target_compile_definitions(paperboat_bench PRIVATE PAPERBOAT_ALLOW_VALUES_BLOCKS
 if(NOT MSVC)
   set_source_files_properties(stations/MotorMSD/domain/motor_msd.cpp PROPERTIES COMPILE_OPTIONS -Wno-shadow)
 endif()
+# Clang's -Wconversion also checks signedness and a double taken as a bool, which GCC's doesn't: the generated fixtures
+# index with int and test a Real parameter as a condition (#369)
+set_property(SOURCE stations/MotorMSD/domain/motor_msd.cpp APPEND PROPERTY COMPILE_OPTIONS
+  $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-sign-conversion>)
+set_property(SOURCE stations/MotorMSDPID/domain/motor_msdpid.cpp APPEND PROPERTY COMPILE_OPTIONS
+  $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-float-conversion>)
 
 # The fixtures' results, bit for bit: a change that should leave the numbers alone (the fast path, E1) keeps
 # identity.txt's digests; one that changes them on purpose rewrites them (paperboat_bench <dir> --write <file>) and

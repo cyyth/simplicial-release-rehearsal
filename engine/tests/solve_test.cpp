@@ -518,9 +518,9 @@ TEST_CASE("a fixed-step solver steps exactly by the step it is given") {
   State x = {1};
   rk4->step(x, 1.0, 0.2, f);
   REQUIRE(at.size() == 16);
-  for (int i = 0; i < 4; ++i) {
-    CHECK_THAT(at[4 * i], WithinAbs(1.0 + 0.05 * i, 1e-15));
-    CHECK_THAT(at[4 * i + 3], WithinAbs(1.0 + 0.05 * (i + 1), 1e-15));
+  for (std::size_t i = 0; i < 4; ++i) {
+    CHECK_THAT(at[4 * i], WithinAbs(1.0 + 0.05 * static_cast<double>(i), 1e-15));
+    CHECK_THAT(at[4 * i + 3], WithinAbs(1.0 + 0.05 * static_cast<double>(i + 1), 1e-15));
   }
   CHECK(rk4->next_step() == 0);  // it has no step of its own: the run's clock decides
   CHECK(solve::make("euler")->next_step() == 0);

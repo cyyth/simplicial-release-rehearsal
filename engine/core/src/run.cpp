@@ -1688,7 +1688,7 @@ void Run::solve_loop(const Loop& loop) {
       const auto [it, made] = out.try_emplace(port);
       if (made) ++outputs_shape_;
       if (sizes[i] == 0) it->second = x[at++];
-      else it->second = toolkit::Vector(x.begin() + at, x.begin() + at + sizes[i]);
+      else it->second = toolkit::Vector(x.data() + at, x.data() + at + sizes[i]);
       at += sizes[i];
     }
   };

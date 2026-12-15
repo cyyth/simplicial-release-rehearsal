@@ -404,8 +404,10 @@ TEST_CASE("PID, Integrator and a transfer function in continuous form follow the
 
 TEST_CASE("Relay switches with hysteresis, and refuses on_at below off_at; Zero-order hold samples every sample_time") {
   auto relay = make("discrete/relay", {{"on_at", 1.0}, {"off_at", -1.0}, {"on_value", 5.0}, {"off_value", -5.0}});
-  check_series(run(*relay, 5, 0.1, [](double, int k) { return u_is(std::vector<double>{0, 1, 0, -1, 0}[k]); }),
-               {-5, 5, 5, -5, -5});
+  check_series(
+      run(*relay, 5, 0.1,
+          [](double, int k) { return u_is(std::vector<double>{0, 1, 0, -1, 0}[static_cast<std::size_t>(k)]); }),
+      {-5, 5, 5, -5, -5});
   CHECK_THROWS(make("discrete/relay", {{"on_at", -1.0}, {"off_at", 1.0}}));
   auto zoh = make("discrete/zoh", {{"sample_time", 0.3}});
   check_series(run(*zoh, 7, 0.1, [](double t, int) { return u_is(t); }), {0, 0, 0, 0.3, 0.3, 0.3, 0.6}, 1e-9);

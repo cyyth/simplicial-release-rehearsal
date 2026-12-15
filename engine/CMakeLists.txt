@@ -202,7 +202,7 @@ else()
     SOURCE_SUBDIR "cmake/do-not-build")
   FetchContent_MakeAvailable(eigen)
   add_library(paperboat_eigen INTERFACE)
-  target_include_directories(paperboat_eigen INTERFACE "${eigen_SOURCE_DIR}")
+  target_include_directories(paperboat_eigen SYSTEM INTERFACE "${eigen_SOURCE_DIR}")  # its own warnings aren't ours
 endif()
 
 # pocketfft (BSD-3): the signal package's FFT. A single header; nothing to build or install.

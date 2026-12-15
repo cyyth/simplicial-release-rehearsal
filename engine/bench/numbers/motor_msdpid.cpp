@@ -263,8 +263,8 @@ class MotorMSDPID final : public paperboat::NumericModel {
     v.emf_phi = (v.emf_flange_phi - p_.emf_fixed_phi0);
     v.pid_controlError = (v.xref - v.x);
     v.pid_addD_y = ((p_.pid_addD_k1 * v.xref) + (p_.pid_addD_k2 * v.x));
-    v.der_pid_D_x = (p_.pid_D_zeroGain ? 0.0 : ((v.pid_addD_y - x[0]) / p_.pid_D_T));
-    v.pid_D_y = (p_.pid_D_zeroGain ? 0.0 : ((p_.pid_D_k / p_.pid_D_T) * (v.pid_addD_y - x[0])));
+    v.der_pid_D_x = (p_.pid_D_zeroGain != 0.0 ? 0.0 : ((v.pid_addD_y - x[0]) / p_.pid_D_T));
+    v.pid_D_y = (p_.pid_D_zeroGain != 0.0 ? 0.0 : ((p_.pid_D_k / p_.pid_D_T) * (v.pid_addD_y - x[0])));
     v.pid_addP_y = ((p_.pid_addP_k1 * v.xref) + (p_.pid_addP_k2 * v.x));
     v.pid_P_y = (p_.pid_P_k * v.pid_addP_y);
     v.pid_addPID_y = (((p_.pid_addPID_k1 * v.pid_P_y) + (p_.pid_addPID_k2 * v.pid_D_y)) + (p_.pid_addPID_k3 * x[1]));

@@ -663,7 +663,7 @@ int32_t pb_system_set_discrete(int32_t system, const double* d) {
 }
 
 // Its event functions at (t, x, u): as many as it said when made, else PB_E_FAILED.
-tk::solve::State events_of(const System& s, double t, const tk::solve::State& x, const tk::Values& in) {
+extern "C++" tk::solve::State events_of(const System& s, double t, const tk::solve::State& x, const tk::Values& in) {
   auto g = s.model->events(t, x, in);
   if (g.size() != s.events)
     throw Refused{PB_E_FAILED, s.type + " gave " + tk::integer_text(g.size()) + " event functions, not its " +

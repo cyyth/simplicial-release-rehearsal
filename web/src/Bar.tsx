@@ -2,6 +2,7 @@
 // view mode, the Console key, Notifications and the Panels key; the window keys at its end.
 import {
   AppMark,
+  describe,
   Icon,
   MenuBar,
   Notifications,
@@ -89,8 +90,8 @@ export function Bar({
               ref={conKey}
               type="button"
               className="key round bar-key"
-              aria-label="Console (Ctrl `)"
-              title="Console (Ctrl `)"
+              aria-label={`Console (${describe("Ctrl `")})`}
+              title={`Console (${describe("Ctrl `")})`}
               aria-pressed={consoleOpen}
               onClick={onConsole}
             >

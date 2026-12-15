@@ -14,6 +14,7 @@
 // Start page fills the bay. In a hub, Open and Save as are our picker over it; outside one, the system's dialogs in a
 // Paperboat window (`shell()`), else a typed path and a download. Recent and the theme are the store every app shares.
 import {
+  describe,
   ConsoleWindow,
   DocsScope,
   HelpScope,
@@ -1014,7 +1015,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       menu: "files",
       group: "files",
       enabled: !!ws && chosenFiles.length > 0,
-      why: ws ? MAKE_WHY : "no folder open",
+      why: ws ? describe(MAKE_WHY) : "no folder open",
       meta: chosenFiles.length ? `${chosenFiles.length} file${chosenFiles.length === 1 ? "" : "s"}` : undefined,
       run: () => makeFrom(chosenFiles),
     },

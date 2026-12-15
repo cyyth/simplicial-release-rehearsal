@@ -6,6 +6,7 @@
 // minimap steps aside when there is no room.
 import { useEffect, useRef, useState, type Ref } from "react";
 import {
+  describe,
   Key,
   Notch,
   NotchChip,
@@ -234,7 +235,7 @@ export function RunNotch(p: RunNotchProps) {
               icon="play"
               aria-label="Run"
               disabled={!!p.whyNot}
-              title={p.whyNot || "Run (Ctrl R)"}
+              title={p.whyNot || `Run (${describe("Ctrl R")})`}
               onClick={p.onRun}
             >
               <span className="run-word">Run</span>
@@ -324,7 +325,11 @@ export function RunNotch(p: RunNotchProps) {
                   </Key>
                 )}
                 {p.saveResults && (
-                  <span title={p.saveResults.why || "The run's results, every sample, as a .pbr (Ctrl Alt S)"}>
+                  <span
+                    title={
+                      p.saveResults.why || `The run's results, every sample, as a .pbr (${describe("Ctrl Alt S")})`
+                    }
+                  >
                     <Key
                       size="sm"
                       kind="quiet"

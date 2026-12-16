@@ -890,6 +890,18 @@
       "fix": "Give another name, or make the file writable (its permissions) and save again."
     },
     {
+      "id": "simplicial.msg.results-no-samples",
+      "level": "error",
+      "from": "server",
+      "title": "No samples between {from} and {to} s",
+      "params": {
+        "from": "the range's start",
+        "to": "its end"
+      },
+      "meaning": "Only the visible range was to be saved, and the monitors chosen have no sample in it: nothing is written.",
+      "fix": "Turn Only the visible range off, or zoom the Scope out and save again."
+    },
+    {
       "id": "simplicial.msg.results-saved",
       "level": "done",
       "from": "page",
@@ -906,12 +918,35 @@
       "id": "simplicial.msg.cant-write",
       "level": "error",
       "from": "server",
-      "title": "can't write {name}",
+      "title": "Couldn't save {name}: {why}",
+      "params": {
+        "name": "the file",
+        "why": "what the system said"
+      },
+      "meaning": "The file couldn't be written, and the system's own words say why. A file already there is as it was.",
+      "fix": "Read the reason; save under another name or into another folder if it stays."
+    },
+    {
+      "id": "simplicial.msg.folder-read-only",
+      "level": "error",
+      "from": "server",
+      "title": "Couldn't save {name}: this folder is read-only",
       "params": {
         "name": "the file"
       },
-      "meaning": "The file couldn't be written: no room, no permission, or a read-only folder.",
-      "fix": "Check the folder's permissions and free space."
+      "meaning": "Simplicial may not write into the file's folder.",
+      "fix": "Save into another folder, or make this one writable (its permissions)."
+    },
+    {
+      "id": "simplicial.msg.disk-full",
+      "level": "error",
+      "from": "server",
+      "title": "Couldn't save {name}: the disk is full",
+      "params": {
+        "name": "the file"
+      },
+      "meaning": "The disk the folder is on has no room left for the file. A file already there is as it was.",
+      "fix": "Free some space, or save to another disk."
     },
     {
       "id": "simplicial.msg.bad-request",

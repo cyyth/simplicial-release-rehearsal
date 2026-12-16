@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { missing, ROOT, type Page, startApp, tempDir, testEnv, waitFor } from "./harness.ts";
+import { missing, ROOT, type Page, shot, startApp, tempDir, testEnv, waitFor } from "./harness.ts";
 
 const ALT = 1,
   CTRL = 2;
@@ -393,6 +393,97 @@ test("Save results: the kit's parts in light and dark, a modal, and a taken name
     assert.deepEqual(fs.readdirSync(path.join(folder, "runs")), ["motor.pbr"], "no temporary file left");
     assert.deepEqual(page.errors, []);
   } finally {
+    await app.stop();
+  }
+});
+
+// #574: a save that can't be done says why and stays open: no sample in the range asked for, beside the range; a folder
+// that can't be written to, with the file's name.
+test("Save results: a range with no sample and a read-only folder are said, and nothing is saved", {
+  skip: missing || (process.getuid?.() === 0 && "root writes into a read-only folder"),
+  timeout: 240_000,
+}, async () => {
+  const tmp = tempDir("results-574");
+  const folder = path.join(tmp, "flows"),
+    home = path.join(tmp, "home"),
+    runs = path.join(folder, "runs");
+  fs.mkdirSync(runs, { recursive: true });
+  fs.mkdirSync(home);
+  // a sample each second
+  const flow = { ...FLOW, board: undefined, run: { duration: 8, output_step: 1 } };
+  fs.writeFileSync(path.join(folder, "motor.psf"), JSON.stringify(flow));
+  fs.writeFileSync(path.join(home, "settings.json"), THEMES);
+  const app = await startApp(tmp, { folder, env: testEnv(tmp, { HOME: home }) });
+  const { page } = app;
+  const { run, until, click } = page;
+  // SIMPLICIAL_E2E_SHOTS=<folder>: the words, light and dark
+  const shots = async (name: string) => {
+    for (const theme of process.env.SIMPLICIAL_E2E_SHOTS ? ["dark", "light"] : []) {
+      await run(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
+      await page.settled();
+      await shot(page, `${name}-${theme}`);
+    }
+  };
+  try {
+    await page.cmd("Page.navigate", { url: app.url("motor.psf") });
+    await until("the flow", `document.querySelector(".pg-flow .sum")?.textContent.startsWith("motor.psf")`, 40000);
+    await page.key("3", "Digit3", 51, ALT); // the Board
+    await until("the Board in view", `!document.querySelector(".pg-board").inert`);
+    await until("the Scope", SCOPE);
+    await page.key("r", "KeyR", 82, CTRL);
+    await until("the run's end", `document.querySelector(".run-state")?.dataset.status === "done"`, 60000);
+
+    // the Scope zoomed in between two samples
+    const rangeRow = `[...${DIALOG}.querySelectorAll(".set-row")].find((r) => r.textContent.startsWith("Only the visible range")).querySelector("small")`;
+    let between = false;
+    for (let i = 0; i < 12 && !between; i++) {
+      const box = await run<{ x: number; y: number; w: number; h: number }>(
+        `(() => { const r = ${SCOPE}.querySelector(".u-over").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`,
+      );
+      await page.cmd("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: box.x + box.w * 0.44, // about 3.5 of 8 s
+        y: box.y + box.h / 2,
+        deltaX: 0,
+        deltaY: -400,
+        modifiers: CTRL,
+      });
+      await page.settled();
+      await click(".pg-board .scope-keys button", "⋯");
+      await until("the Scope's ⋯", `${SCOPE}.querySelector(".scope-pop")`);
+      await click(".pg-board .scope-pop .opt", "Save results…");
+      await until("Save results", DIALOG);
+      const [from, to] = (await run<string>(`${rangeRow}.textContent`)).split(/ – | s/).map(Number);
+      between = Math.ceil(from) > to;
+      if (between) break;
+      await click(".save-results .key", "Cancel");
+      await until("the dialog closed", `!${DIALOG}`);
+    }
+    assert.ok(between, "the Scope shows no sample");
+    await flip(page, "Only the visible range");
+    await click(".save-results .key", "Save");
+    await until("no samples, beside the range", `${rangeRow}.querySelector(".field-error")`);
+    assert.match(await run<string>(`${rangeRow}.textContent`), /^No samples between 3\.\d+ and 3\.\d+ s$/);
+    assert.equal(await run<boolean>(`!!${DIALOG}.querySelector(".dialog-foot .field-error")`), false, "said once");
+    assert.deepEqual(fs.readdirSync(runs), [], "nothing saved");
+    await shots("save-no-samples");
+    await flip(page, "Only the visible range"); // the whole run: the words go
+    assert.equal(await run<boolean>(`!!${rangeRow}.querySelector(".field-error")`), false);
+
+    fs.chmodSync(runs, 0o555);
+    await click(".save-results .key", "Save");
+    await until("why", `${DIALOG}.querySelector(".dialog-foot .field-error")`);
+    assert.equal(
+      await run<string>(`${DIALOG}.querySelector(".dialog-foot .field-error").textContent`),
+      "Couldn't save runs/motor.pbr: this folder is read-only",
+    );
+    await shots("save-read-only");
+    fs.chmodSync(runs, 0o755);
+    await click(".save-results .key", "Save");
+    await waitFor("the results file", () => fs.existsSync(path.join(runs, "motor.pbr")), 20000);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    if (fs.existsSync(runs)) fs.chmodSync(runs, 0o755);
     await app.stop();
   }
 });

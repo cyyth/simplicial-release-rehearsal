@@ -4,7 +4,7 @@
 // kept them, every sample (saveResults.ts). Built from the kit's parts (simplicial#554): Dialog, Settings' rows and
 // Switch, the well and its error, ChoiceList, Pill; no stylesheet of its own. A name that is taken asks before it
 // replaces the file, Cancel the default; the engine answers that it is taken and replaces only when told to.
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type Ask,
   AskDialog,
@@ -24,6 +24,8 @@ declare const __VERSION__: string;
 
 /** The engine's answer to a name that is taken (hub_routes.cpp's results_save): the page then asks. */
 export const RESULTS_EXISTS = "simplicial.msg.results-exists";
+/** Its answer to a range with no sample in it (#574): said beside the range. */
+const NO_SAMPLES = "simplicial.msg.results-no-samples";
 
 export type SaveResultsAsk = {
   /** A Scope's Export: that monitor first, and the time it shows (null in xy and fft). */
@@ -59,13 +61,16 @@ export function SaveResultsDialog({
   const [only, setOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState("");
+  const [rangeWhy, setRangeWhy] = useState("");
   const [taken, setTaken] = useState(false);
+  useEffect(() => setRangeWhy(""), [every, picked, only]); // another choice may have samples there
   const nameWhy = nameProblem(path);
   const problem = nameWhy || (!every && !picked.length ? "Pick a monitor" : "");
   const save = async (replace = false) => {
     if (problem || busy) return;
     setBusy(true);
     setWhy("");
+    setRangeWhy("");
     setTaken(false);
     try {
       await onSave(
@@ -80,6 +85,7 @@ export function SaveResultsDialog({
     } catch (e) {
       const err = e as Error & { msg?: string };
       if (err.msg === RESULTS_EXISTS) setTaken(true);
+      else if (err.msg === NO_SAMPLES) setRangeWhy(err.message);
       else setWhy(err.message);
       setBusy(false);
     }
@@ -155,7 +161,10 @@ export function SaveResultsDialog({
             <Switch label="Parameters" checked={parameters} onChange={setParameters} />
           </SettingRow>
           {ask.range && (
-            <SettingRow label="Only the visible range" hint={rangeText(ask.range)}>
+            <SettingRow
+              label="Only the visible range"
+              hint={only && rangeWhy ? <span className="field-error">{rangeWhy}</span> : rangeText(ask.range)}
+            >
               <Switch label="Only the visible range" checked={only} onChange={setOnly} />
             </SettingRow>
           )}

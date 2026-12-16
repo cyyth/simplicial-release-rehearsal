@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -23,9 +24,11 @@
 #include <ixwebsocket/IXNetSystem.h>
 #include <ixwebsocket/IXWebSocket.h>
 #include <nlohmann/json.hpp>
+#include <paperboat/pbr/results.hpp>
 
 #include "paperboat/core/process.hpp"
 #include "paperboat/core/server.hpp"
+#include "paperboat/core/write_failure.hpp"
 #include "rig.hpp"
 
 namespace core = paperboat::core;
@@ -799,17 +802,57 @@ TEST_CASE("Save results asks before it replaces a file, refuses a read-only one 
   CHECK(save("runs%5Cb.pbr").starts_with("HTTP/1.1 400"));
   CHECK_FALSE(fs::exists(root / "ws" / "runs\\b.pbr"));
 
-  // a failed write says it can't write the file, in the user's words: no temporary file, and none left behind
+  // a range with no sample in it isn't saved: it says so, and no file is written (#574)
+  {
+    namespace pbr = paperboat::pbr;
+    pbr::ResultsWriter w(spool.parent_path() / "run-2.pbr", pbr::parse_manifest(R"(
+kind = "results"
+[[results.table]]
+id = "main"
+[[results.signal]]
+id = "scope.a"
+table = "main"
+[[results.signal]]
+id = "time.in"
+table = "main"
+)"));
+    auto& rows = w.open_table("main", {"t", "scope.a", "time.in"});
+    for (const double t : {0.0, 1.0, 2.0, 5.0}) rows.append({t, 2 * t, t});
+    rows.append({6.0, {}, 6.0});  // the other monitor's alone
+    w.close(pbr::Form::folder);
+  }
+  const auto part = [&](const std::string& range) {
+    return answer_of(port, "POST", "/__paperboat/results/save?folder=" + (root / "ws").string() + "&path=part.pbr",
+                     R"({"run":"run-2.pbr","range":)" + range + "}");
+  };
+  const std::string none = part("[3, 4.5]");
+  CHECK(said(none, 400, "simplicial.msg.results-no-samples"));
+  CHECK(none.find("No samples between 3 and 4.5 s") != std::string::npos);
+  CHECK_FALSE(fs::exists(root / "ws" / "part.pbr"));
+  CHECK(said(part(R"([5.5, 6.5],"monitors":["scope"])"), 400, "simplicial.msg.results-no-samples"));
+  CHECK_FALSE(fs::exists(root / "ws" / "part.pbr"));
+  CHECK(part("[1, 2]").starts_with("HTTP/1.1 200"));
+  CHECK(paperboat::pbr::Results::open(root / "ws" / "part.pbr").series("scope.a").t == std::vector<double>{1.0, 2.0});
+
+  // a failed write says why, in the user's words: no temporary file, and none left behind
   if (::geteuid() != 0) {  // root writes anywhere
     fs::permissions(root / "ws" / "locked", fs::perms::owner_read | fs::perms::owner_exec);
     const std::string failed = save("locked%2Fc.pbr");
     CHECK(failed.starts_with("HTTP/1.1 500"));
-    CHECK(failed.find("c.pbr") != std::string::npos);
+    CHECK(failed.find("Couldn't save locked/c.pbr: this folder is read-only") != std::string::npos);
     CHECK(failed.find("zipping") == std::string::npos);
+    // through the subset path, into a folder it would make there, and a flow: the same words
+    CHECK(said(save("locked%2Fc.pbr", R"(,"parameters":false)"), 500, "simplicial.msg.folder-read-only"));
+    CHECK(said(save("locked%2Fnew%2Fc.pbr"), 500, "simplicial.msg.folder-read-only"));
+    CHECK(said(answer_of(port, "POST",
+                         "/__paperboat/hub/file?folder=" + (root / "ws").string() + "&path=locked%2Ff.psf", "{}"),
+               500, "simplicial.msg.folder-read-only"));
     CHECK(failed.find(root.string()) == std::string::npos);
     fs::permissions(root / "ws" / "locked", fs::perms::owner_all);
     CHECK(fs::is_empty(root / "ws" / "locked"));
   }
+  // a file where the folder should be: the system's own words
+  CHECK(save("part.pbr%2Fd.pbr").find("Couldn't save part.pbr/d.pbr: Not a directory") != std::string::npos);
   // nothing but the files asked for is left in runs/
   std::vector<std::string> left;
   for (const auto& e : fs::directory_iterator(root / "ws" / "runs")) left.push_back(e.path().filename().string());
@@ -817,5 +860,36 @@ TEST_CASE("Save results asks before it replaces a file, refuses a read-only one 
 
   core::ProcessRunner::kill_pid(pid);
   fs::remove_all(root);
+}
+
+// Why a write failed (write_failure.hpp, #574): what the system answers in that folder, and the words for it.
+TEST_CASE("a write that fails says the folder is read-only, the disk is full, or what the system says") {
+  const fs::path dir = fs::temp_directory_path() / ("pb_write_failure_" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  CHECK_FALSE(core::why_not_written(dir, 1));
+  CHECK(core::why_not_written(dir, std::numeric_limits<std::uintmax_t>::max()) == std::errc::no_space_on_device);
+  CHECK(core::why_not_written(dir / "gone", 1) == std::errc::no_such_file_or_directory);
+  if (::geteuid() != 0) {  // root writes anywhere
+    fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec);
+    CHECK(core::why_not_written(dir, 1) == std::errc::permission_denied);
+    fs::permissions(dir, fs::perms::owner_all);
+  }
+  CHECK(fs::is_empty(dir));
+  // a file where a folder should be: "not a directory" on every system, the last folder as one above it
+  std::ofstream(dir / "file") << "x";
+  CHECK(core::make_folders(dir / "file") == std::errc::not_a_directory);
+  CHECK(core::make_folders(dir / "file" / "below") == std::errc::not_a_directory);
+  CHECK_FALSE(core::make_folders(dir / "a" / "b"));
+  CHECK(fs::is_directory(dir / "a" / "b"));
+  fs::remove_all(dir);
+
+  const auto words = [](std::error_code why) { return std::string(core::cant_write("x.pbr", why).what()); };
+  CHECK(words(std::make_error_code(std::errc::permission_denied)) == "Couldn't save x.pbr: this folder is read-only");
+  CHECK(words(std::make_error_code(std::errc::read_only_file_system)) ==
+        "Couldn't save x.pbr: this folder is read-only");
+  CHECK(words(std::make_error_code(std::errc::no_space_on_device)) == "Couldn't save x.pbr: the disk is full");
+  CHECK(words(std::make_error_code(std::errc::io_error)) ==
+        "Couldn't save x.pbr: " + std::make_error_code(std::errc::io_error).message());
+  CHECK(words({}) == "Couldn't save x.pbr: the write failed");
 }
 #endif

@@ -569,6 +569,11 @@
       "title": "{name} is read-only: pick another name, or make it writable first"
     },
     {
+      "id": "simplicial.msg.results-no-samples",
+      "kind": "message",
+      "title": "No samples between {from} and {to} s"
+    },
+    {
       "id": "simplicial.msg.results-saved",
       "kind": "message",
       "title": "Saved {path}"
@@ -576,7 +581,17 @@
     {
       "id": "simplicial.msg.cant-write",
       "kind": "message",
-      "title": "can't write {name}"
+      "title": "Couldn't save {name}: {why}"
+    },
+    {
+      "id": "simplicial.msg.folder-read-only",
+      "kind": "message",
+      "title": "Couldn't save {name}: this folder is read-only"
+    },
+    {
+      "id": "simplicial.msg.disk-full",
+      "kind": "message",
+      "title": "Couldn't save {name}: the disk is full"
     },
     {
       "id": "simplicial.msg.bad-request",

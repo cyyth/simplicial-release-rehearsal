@@ -7,12 +7,14 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include <paperboat/pbr/results.hpp>
@@ -28,6 +30,7 @@
 #include "paperboat/core/station_manager.hpp"
 #include "paperboat/core/subsystems.hpp"
 #include "paperboat/core/workspace.hpp"
+#include "paperboat/core/write_failure.hpp"
 
 namespace paperboat::core::web {
 
@@ -188,21 +191,58 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
   if (examples::inside(*file))  // read-only (paperboat#75): the banner's Copy makes one to change
     return refuse(403, say("simplicial.msg.example-read-only", {{"name", file->filename().string()}}));
   // to a temp file, then renamed: a sync client never sees half a file
-  fs::create_directories(file->parent_path(), ec);
+  const std::string name = file->filename().string();
+  if (const std::error_code made = make_folders(file->parent_path())) return refuse(500, cant_write(name, made));
   const fs::path tmp = file->string() + ".saving";
   fs::remove(tmp, ec);  // a link left at the temporary name goes, never written through
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     out << request->body;
-    if (!out) return refuse(500, say("simplicial.msg.cant-write", {{"name", file->filename().string()}}));
+    out.close();  // what it still held goes to the disk: a full one is known only now, before the file is replaced
+    if (!out) {
+      const Said why = cant_write(name, why_not_written(file->parent_path(), request->body.size()));
+      fs::remove(tmp, ec);
+      return refuse(500, why);
+    }
   }
   fs::rename(tmp, *file, ec);
   if (ec) {
+    const Said why = cant_write(name, ec);
     fs::remove(tmp, ec);
-    return refuse(500, say("simplicial.msg.cant-write", {{"name", file->filename().string()}}));
+    return refuse(500, why);
   }
   if (!shot) workspace::remember("file", *file, hub);
   return respond(200, "application/json", "{}");
+}
+
+/** The bytes of the files in `folder`. */
+std::uintmax_t size_of(const fs::path& folder) {
+  std::error_code ec;
+  std::uintmax_t bytes = 0;
+  for (const auto& e : fs::recursive_directory_iterator(folder, ec))
+    if (e.is_regular_file(ec)) bytes += e.file_size(ec);
+  return bytes;
+}
+
+/** Whether a results file holds a sample: a value beside the time in a row of any table. A row alone is none: a table
+ *  that another monitor, left out, was on keeps that one's rows, this one's cells in them empty. */
+bool has_samples(const fs::path& results) {
+  const auto r = paperboat::pbr::Results::open(results);
+  return std::ranges::any_of(r.tables, [&](const auto* table) {
+    auto rows = r.rows(table->string_or("id"));
+    std::vector<paperboat::pbr::Datum> row;
+    while (rows.next(row))
+      for (std::size_t i = 0; i < row.size(); ++i)
+        if (rows.ids()[i] != "t" && !std::holds_alternative<std::monostate>(row[i])) return true;
+    return false;
+  });
+}
+
+/** A time as the dialog writes it: 3, 0.8. */
+std::string number(double x) {
+  std::ostringstream out;
+  out << std::setprecision(12) << x;
+  return out.str();
 }
 
 // POST /__paperboat/results/save?hub=|folder=&path=<a .pbr in it>: Save results… (the results format's stage 11): a run's
@@ -210,7 +250,7 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
 // {run (the spool's name: run.finished's results.spool), monitors (the monitors kept, by node; absent: every one),
 // range ([from, to] in s; absent: the whole run), parameters (false: the flow's variables and the station's props left
 // out of parameters.csv), replace (true: a file already there is written over; absent or false: 409, the file as it
-// was)}. Only into the folder or hub this window has open, never an example's, never a read-only file (403, even told
+// was)}. A range with no sample in it is refused (400). Only into the folder or hub this window has open, never an example's, never a read-only file (403, even told
 // to replace); written beside the file, then renamed onto it, so a sync client never sees half of it.
 ix::HttpResponsePtr results_save(const Ask& a) {
   if (!posted(a.request)) return not_from_page();
@@ -266,20 +306,26 @@ ix::HttpResponsePtr results_save(const Ask& a) {
         range.is_array() && range.size() == 2 && range[0].is_number() && range[1].is_number())
       subset.range = std::pair{range[0].get<double>(), range[1].get<double>()};
     if (body.value("parameters", json(true)) == json(false)) subset.drop_parameters = {"variable", "prop"};
-    fs::create_directories(file->parent_path(), ec);
+    if (const std::error_code made = make_folders(file->parent_path())) return refuse(500, cant_write(rel, made));
     fs::remove(writing, ec);  // a link or a half file left at the temporary name goes
     if (!subset.signals && !subset.range && subset.drop_parameters.empty())  // all of it: the spool zipped as it is
       paperboat::pbr::zip_folder(spool, writing);
     else paperboat::pbr::subset_results(spool, writing, subset);
-    if (const auto refusal = taken()) {
+    auto refusal = taken();
+    if (!refusal && subset.range && !has_samples(writing))
+      refusal = refuse(400, say("simplicial.msg.results-no-samples",
+                                {{"from", number(subset.range->first)}, {"to", number(subset.range->second)}}));
+    if (refusal) {
       fs::remove(writing, ec);
       return refusal;
     }
     fs::rename(writing, *file);
-  } catch (const std::exception&) {
+  } catch (const std::exception& e) {
     // never the library's words: they name the temporary file, which is no place of the user's
+    const auto* told = dynamic_cast<const fs::filesystem_error*>(&e);
+    const Said why = cant_write(rel, told ? told->code() : why_not_written(file->parent_path(), size_of(spool)));
     fs::remove(writing, ec);
-    return refuse(500, say("simplicial.msg.cant-write", {{"name", rel}}));
+    return refuse(500, why);
   }
   return respond(200, "application/json", json{{"path", rel}}.dump());
 }

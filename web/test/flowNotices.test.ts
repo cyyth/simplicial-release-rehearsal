@@ -5,6 +5,7 @@ import {
   cantFindNotice,
   notThisNotice,
   openStationNotice,
+  otherScratchpadNotice,
   otherStationNotice,
   startedOtherNotice,
 } from "../src/flowNotices.ts";
@@ -22,6 +23,13 @@ test("E1: Find the station… only in a hub; Open without a station; Cancel last
   const outside = cantFindNotice({ name: "cart" }, "f.psf", undefined, { without: none });
   assert.deepEqual(labels(outside), ["Open without a station", "Cancel"]);
   assert.match(outside.text[0], /^f\.psf is a flow on cart\. No station called cart/);
+});
+
+test("another Simplicial's scratchpad on the port: it says so and what to do", () => {
+  const n = otherScratchpadNotice("f.psf", 51301, none);
+  assert.equal(n.title, "Another scratchpad is using port 51301");
+  assert.match(n.text[0], /^f\.psf needs .* Stop the other one, then restart Simplicial\.$/);
+  assert.deepEqual(labels(n), ["Open without a station", "Cancel"]);
 });
 
 test("E5 and a .pst: Switch, New window, Cancel", () => {

@@ -2,6 +2,7 @@
 // the examples' station.toml give them). Each is asked for its hello; the ones that answer are listed with
 // the name they give.
 import { readStored, writeStored } from "@paperboatlab/ui";
+import { runningStations, type Running } from "./hubs.ts";
 
 export type Found = { url: string; name: string; version?: string };
 
@@ -56,6 +57,24 @@ export function probe(url: string, ms = 4000): Promise<Found | undefined> {
       }
     };
   });
+}
+
+/** The port Simplicial starts its scratchpad on (simplicial_engine.cpp's start_scratchpad): taken, it starts none. */
+export const SCRATCHPAD_PORT = 51301;
+
+/** Whether `f` is a scratchpad on this machine that this Simplicial didn't start: it isn't in `running`, its stations
+ *  (null: not known, so no). It is another Simplicial's, and is never taken for this one's (#574). */
+export function othersScratchpad(f: Found, running: readonly Running[] | null): boolean {
+  const port = Number(/^ws:\/\/(?:localhost|127\.0\.0\.1):(\d+)$/.exec(f.url)?.[1] ?? 0);
+  return (
+    f.name === "scratchpad" && !!port && !!running && !running.some((r) => r.port === port && r.engine === "scratchpad")
+  );
+}
+
+/** Whether another Simplicial's scratchpad is on the scratchpad's port. */
+export async function scratchpadTaken(): Promise<boolean> {
+  const f = await probe(`ws://localhost:${SCRATCHPAD_PORT}`);
+  return !!f && othersScratchpad(f, await runningStations());
 }
 
 /** Open the page on another station: its address in ?station=, the rest of the page as it is. */

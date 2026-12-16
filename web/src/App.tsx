@@ -80,7 +80,7 @@ import { StationPicker, useStations } from "./StationPicker.tsx";
 import { bindable, liveOf, renamedIn } from "./variableEdits.ts";
 import { Variables } from "./Variables.tsx";
 import { StationPanel, useStationView } from "./station/StationPanel.tsx";
-import { openStation, remember } from "./stations.ts";
+import { openStation, remember, SCRATCHPAD_PORT, scratchpadTaken } from "./stations.ts";
 import { useCanvasSync } from "./flow/canvasSync.ts";
 import { useRunMarks } from "./flow/runMarks.ts";
 import type { FlowControls } from "./flow/FlowEditor.tsx";
@@ -166,6 +166,7 @@ import {
   cantFindNotice,
   notThisNotice,
   openStationNotice,
+  otherScratchpadNotice,
   otherStationNotice,
   startedOtherNotice,
 } from "./flowNotices.ts";
@@ -479,7 +480,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       /* the page has no server of its own: by name, as before */
     }
     if (!mine) {
-      if (!f || !("found" in f)) return cantFind(doc, at, f);
+      if (!f || !("found" in f)) {
+        if (made.name === "scratchpad" && (await scratchpadTaken()))
+          return project.tell(otherScratchpadNotice(name, SCRATCHPAD_PORT, () => without(at)));
+        return cantFind(doc, at, f);
+      }
       const way = otherWay({ auto, started });
       if (way === "started") return startedOther(doc, at);
       return way === "switch" ? guard(() => void switchTo(f.found, at)) : otherStation(at, f.found);

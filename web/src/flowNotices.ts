@@ -4,6 +4,7 @@
 // (App.tsx), handed in. Pure, so it is tested.
 import type { Notice } from "./projectSession.ts";
 import type { StationRef } from "./protocol.ts";
+import { say } from "./messages.ts";
 import { named, startedNote } from "./stationLink.ts";
 
 /** E1: no station found anywhere it looked (`looked`). `find`: Find the station… (only in a hub). */
@@ -24,6 +25,16 @@ export const cantFindNotice = (
     { label: "Cancel" },
   ],
 });
+
+/** In E1's place for a flow on the scratchpad, when another Simplicial's is on its port (#574). */
+export const otherScratchpadNotice = (file: string, port: number, without: () => void): Notice => {
+  const { title, detail } = say("simplicial.msg.other-scratchpad", { port, file });
+  return {
+    title,
+    text: [detail ?? ""],
+    actions: [{ label: "Open without a station", run: without }, { label: "Cancel" }],
+  };
+};
 
 /** E5: the flow `file`'s station (`to`) isn't this window's (`engine`). */
 export const otherStationNotice = (

@@ -13,6 +13,7 @@ import {
   ENGINE,
   missing,
   ROOT,
+  shot,
   sleep,
   spawnBrowser,
   spawnServer,
@@ -264,6 +265,61 @@ test("with no file, Choose a station shows, and picking one opens it", {
     assert.equal(new URLSearchParams(await run<string>("location.search")).get("station"), `ws://localhost:${station}`);
   } finally {
     await stop();
+  }
+});
+
+// #574: a scratchpad on the scratchpad's port that this Simplicial has no record of is another Simplicial's. Choose a
+// station doesn't list it, and a flow on the scratchpad says who has the port, not that it can't be found.
+test("another Simplicial's scratchpad on port 51301 isn't taken for this one's", {
+  skip: missing,
+  timeout: 120_000,
+}, async () => {
+  const { page, base, station, folder, env, run: records, stop } = await start("other");
+  const theirs = fs.mkdtempSync("/tmp/pbrt-e2e-");
+  // on a free port, which the page reaches as 51301: a test that bound 51301 would keep the next station off it (TIME-WAIT)
+  const at = await freePort();
+  const other = spawnStation(at, folder, { ...env, PAPERBOAT_RUNTIME_DIR: theirs });
+  try {
+    await waitFor("the other scratchpad", () => hello(`ws://127.0.0.1:${at}`), 30_000);
+    const { cmd, run, until } = page;
+    await cmd("Page.addScriptToEvaluateOnNewDocument", {
+      source: `{ const Real = WebSocket; window.WebSocket = class extends Real {
+        constructor(url, protocols) { super(String(url).replace(/^ws:\\/\\/localhost:51301$/, "ws://localhost:${at}"), protocols); } }; }`,
+    });
+    // SIMPLICIAL_E2E_SHOTS=<folder>: what it says, light and dark
+    const shots = async (name: string) => {
+      for (const value of process.env.SIMPLICIAL_E2E_SHOTS ? ["dark", "light"] : []) {
+        await cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
+        await until(value, `document.documentElement.dataset.theme === "${value}"`);
+        await sleep(400); // the theme's cross-fade
+        await shot(page, `${name}-${value}`);
+      }
+    };
+    await cmd("Page.navigate", { url: `${base}/` });
+    await until("Choose a station", picker, 20000);
+    const list = `${picker}?.querySelector(".stations-list")?.textContent ?? ""`;
+    await until("that it is another's", `(${list}).includes("Another scratchpad is using port 51301")`, 20000);
+    await until("our station in the list", `(${list}).includes("localhost:${station}")`, 20000);
+    assert.doesNotMatch(await run<string>(list), /localhost:51301/);
+    await shots("picker-other-scratchpad");
+
+    // ours gone: the flow's scratchpad is nowhere but on 51301
+    process.kill(JSON.parse(fs.readFileSync(path.join(records, `station-${station}.json`), "utf8")).pid);
+    await waitFor("our station to stop", async () => !(await hello(`ws://127.0.0.1:${station}`)), 20_000);
+    await cmd("Page.navigate", { url: `${base}/?open=:one.psf` });
+    await until(
+      "who has the port",
+      `document.body.innerText.includes("Another scratchpad is using port 51301")`,
+      30000,
+    );
+    const said = await run<string>("document.body.innerText");
+    assert.match(said, /Stop the other one, then restart Simplicial\./);
+    assert.doesNotMatch(said, /Can't find/);
+    await shots("flow-other-scratchpad");
+  } finally {
+    other.kill();
+    await stop();
+    fs.rmSync(theirs, { recursive: true, force: true });
   }
 });
 

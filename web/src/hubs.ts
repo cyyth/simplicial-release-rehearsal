@@ -401,5 +401,16 @@ export type Status = {
   /** Failed for these optional toolkits, not installed: the wait screen offers to install them. */
   missing?: string[];
 };
+/** The stations this Simplicial has a record of, and what else listens on the station ports (its engine is then a guess,
+ *  never "scratchpad"). Null when they can't be asked for (the page has no server of its own). */
+export type Running = { engine: string; port: number };
+export async function runningStations(): Promise<Running[] | null> {
+  try {
+    const list = (await (await ask("/__paperboat/stations")).json()) as Running[];
+    return Array.isArray(list) ? list : null;
+  } catch {
+    return null;
+  }
+}
 export const stationStatus = async (): Promise<Status[]> =>
   ((await (await ask("/__paperboat/status")).json()) as { stations?: Status[] }).stations ?? [];

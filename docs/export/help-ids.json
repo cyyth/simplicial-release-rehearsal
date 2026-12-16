@@ -249,6 +249,11 @@
       "title": "Opened {name} without a station"
     },
     {
+      "id": "simplicial.msg.other-scratchpad",
+      "kind": "message",
+      "title": "Another scratchpad is using port {port}"
+    },
+    {
       "id": "simplicial.msg.flow-station-moved",
       "kind": "message",
       "title": "Opened {file} on {station}"

@@ -4,7 +4,9 @@
 import { useEffect, useState } from "react";
 import { Dialog, Key } from "@paperboatlab/ui";
 import { baseName } from "@paperboatlab/ui/workspace";
-import { candidates, openStation, probe, recent, toAddress, type Found } from "./stations.ts";
+import { runningStations } from "./hubs.ts";
+import { say } from "./messages.ts";
+import { candidates, openStation, othersScratchpad, probe, recent, toAddress, type Found } from "./stations.ts";
 import { HELP } from "./docs.ts";
 
 export function StationPicker({
@@ -27,7 +29,7 @@ export function StationPicker({
   onRecent?: (path: string) => void;
 }) {
   const [round, setRound] = useState(0);
-  const { found, looking } = useStations(true, round, current);
+  const { found, others, looking } = useStations(true, round, current);
   const [typed, setTyped] = useState("");
   const address = toAddress(typed);
 
@@ -93,8 +95,16 @@ export function StationPicker({
         {looking ? (
           <span className="stations-note">Looking on this machine</span>
         ) : (
-          !found.length && <span className="stations-note">No station answers on this machine (ports 51301–51312)</span>
+          !found.length &&
+          !others.length && (
+            <span className="stations-note">No station answers on this machine (ports 51301–51312)</span>
+          )
         )}
+        {others.map((port) => (
+          <span key={port} className="stations-note">
+            {say("simplicial.msg.other-scratchpad", { port, file: "" }).title}
+          </span>
+        ))}
       </div>
       <form
         className="stations-addr"
@@ -125,22 +135,33 @@ export function StationPicker({
   );
 }
 
-/** The stations that answer (the recent ones and this machine's station ports), in that order, while `active`; a new `round` looks again. */
-export function useStations(active: boolean, round = 0, current?: string): { found: Found[]; looking: boolean } {
+/** The stations that answer (the recent ones and this machine's station ports), in that order, while `active`; a new
+ *  `round` looks again. `others`: the ports another Simplicial's scratchpad is on, which is none of this one's stations
+ *  (#574; the one this page is on stays: its address was given). */
+export function useStations(
+  active: boolean,
+  round = 0,
+  current?: string,
+): { found: Found[]; others: string[]; looking: boolean } {
   const [found, setFound] = useState<Found[]>([]);
+  const [others, setOthers] = useState<string[]>([]);
   const [looking, setLooking] = useState(active);
   useEffect(() => {
     if (!active) return;
     let live = true;
     setFound([]);
+    setOthers([]);
     setLooking(true);
     const all = candidates(current ? [current, ...recent()] : recent());
+    const running = runningStations();
     void Promise.all(
-      all.map((u) =>
-        probe(u).then((f) => {
-          if (f && live) setFound((l) => [...l, f].sort((a, b) => all.indexOf(a.url) - all.indexOf(b.url)));
-        }),
-      ),
+      all.map(async (u) => {
+        const f = await probe(u);
+        const other = !!f && u !== current && othersScratchpad(f, await running);
+        if (!f || !live) return;
+        if (other) setOthers((l) => [...new Set([...l, u.slice(u.lastIndexOf(":") + 1)])]);
+        else setFound((l) => [...l, f].sort((a, b) => all.indexOf(a.url) - all.indexOf(b.url)));
+      }),
     ).then(() => {
       if (live) setLooking(false);
     });
@@ -148,5 +169,5 @@ export function useStations(active: boolean, round = 0, current?: string): { fou
       live = false;
     };
   }, [active, round, current]);
-  return { found, looking };
+  return { found, others, looking };
 }

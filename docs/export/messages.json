@@ -183,6 +183,19 @@
       "fix": "Open the flow on its station (Run › Choose a station…)."
     },
     {
+      "id": "simplicial.msg.other-scratchpad",
+      "level": "warning",
+      "from": "page",
+      "title": "Another scratchpad is using port {port}",
+      "detail": "{file} needs the scratchpad Simplicial starts on that port. Stop the other one, then restart Simplicial.",
+      "params": {
+        "port": "the scratchpad's port",
+        "file": "the flow"
+      },
+      "meaning": "A scratchpad this Simplicial didn't start is on the scratchpad's port: another Simplicial's, or one started by hand. Simplicial starts none of its own then, and opens nothing on the other one.",
+      "fix": "Stop the other scratchpad (quit its Simplicial), then restart this one."
+    },
+    {
       "id": "simplicial.msg.flow-station-moved",
       "level": "done",
       "from": "page",

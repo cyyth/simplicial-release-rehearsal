@@ -61,12 +61,14 @@ test(
         run<number>(`Number(document.querySelector('.notch-full [role=slider]').getAttribute("aria-valuenow"))`);
       assert.equal(await now(), 20, "it stands at the run's end");
 
+      const seek = async (fraction: number) => {
+        const p = await page.still(`document.querySelector('.notch-full [role=slider]')`, fraction);
+        assert.ok(p, "the replay line");
+        for (const type of ["mousePressed", "mouseReleased"])
+          await cmd("Input.dispatchMouseEvent", { type, x: p[0], y: p[1], button: "left", clickCount: 1 });
+      };
       // scrub: a quarter of the way along the line is 5 s, and the Scope draws the run up to there
-      const at = await run<[number, number]>(
-        `(() => { const b = document.querySelector('.notch-full [role=slider]').getBoundingClientRect(); return [b.x + b.width / 4, b.y + b.height / 2]; })()`,
-      );
-      for (const type of ["mousePressed", "mouseReleased"])
-        await cmd("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button: "left", clickCount: 1 });
+      await seek(0.25);
       await until(
         "the playhead at 5 s",
         `Math.abs(Number(document.querySelector('.notch-full [role=slider]').getAttribute("aria-valuenow")) - 5) < 0.3`,
@@ -74,6 +76,28 @@ test(
       const scrubbed = await scopePicture(page);
       assert.notEqual(scrubbed, end, "the Scope follows the playhead");
       await shot("replay-scrubbed");
+
+      // to the very start and back (#594): the Scope has one sample there, a dot on a second of axis, and draws as
+      // usual after it. It stayed blank once the replay had been at 0, which the 10× loop below reaches by itself.
+      await page.key("Home", "Home", 36); // the line has the focus from the click
+      await until(
+        "the playhead at 0",
+        `document.querySelector('.notch-full [role=slider]').getAttribute("aria-valuenow") === "0"`,
+      );
+      assert.notEqual(await scopePicture(page), scrubbed, "the Scope follows the playhead to the start");
+      assert.equal(
+        await run<string>(`document.querySelector(".pg-board .scope .pb-results").dataset.span`),
+        "0 1",
+        "a second of time axis at the start",
+      );
+      await shot("replay-at-0");
+      await openNotch(page);
+      await seek(0.25);
+      await until(
+        "the playhead back at 5 s from the start",
+        `Math.abs(Number(document.querySelector('.notch-full [role=slider]').getAttribute("aria-valuenow")) - 5) < 0.3`,
+      );
+      assert.equal(await scopePicture(page), scrubbed, "5 s draws as it did before the start");
 
       // the Station follows the playhead too, even after a run at max: x = cos 5 at 5 s, cos 15 at 15 s
       await page.key("1", "Digit1", 49, 1); // Alt 1: the Station
@@ -90,12 +114,6 @@ test(
       };
       const at5 = await station();
       await shot("replay-station-5s");
-      const seek = async (fraction: number) => {
-        const p = await page.still(`document.querySelector('.notch-full [role=slider]')`, fraction);
-        assert.ok(p, "the replay line");
-        for (const type of ["mousePressed", "mouseReleased"])
-          await cmd("Input.dispatchMouseEvent", { type, x: p[0], y: p[1], button: "left", clickCount: 1 });
-      };
       await seek(0.75);
       await until(
         "the playhead at 15 s",

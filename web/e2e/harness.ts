@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { findBrowser } from "./browser.ts";
@@ -97,14 +98,33 @@ export function cdpCalls(send: (message: string) => void, ms = CMD_MS) {
 }
 // 20000-29999: below Linux's ephemeral range (32768-60999), where a port may be an outgoing connection's and a server
 // then can't bind it, and clear of Paperboat's own (the page server's 30471, stations' 51301-51399, Squero's 592xx):
-// `web start` frees its port first, which would stop a running page server there
-export const port = () => 20000 + Math.floor(Math.random() * 10000);
+// `web start` frees its port first, which would stop a running page server there. A hundred for each test file's
+// process, so that two running side by side don't give out the same one before either listens on it.
+const PORTS = 20000 + (process.pid % 100) * 100;
+let given = 0;
+const free = (p: number) =>
+  new Promise<boolean>((ok) => {
+    const s = net
+      .createServer()
+      .once("error", () => ok(false))
+      .listen(p, "127.0.0.1", () => s.close(() => ok(true)));
+  });
+/** A port for a station or a page server: nothing listens on it, and no test was given it. On one that is taken the
+ *  engine exits, and the test would talk to whatever is there, another test's station say. */
+export async function port() {
+  for (let i = 0; i < 100; i++) {
+    const p = PORTS + (given++ % 100);
+    if (await free(p)) return p;
+  }
+  assert.fail(`no free port on ${PORTS}-${PORTS + 99}`);
+}
 
-// each browser spawnBrowser started, by its DevTools port: what it said on stderr, for connect to tell why it didn't start
-const browsers = new Map<number, { child: ChildProcess; said: () => string }>();
-/** Keeps a browser's process and what it said, for browserEnd and connect to tell what became of it. */
-export const knowBrowser = (debug: number, child: ChildProcess, said: () => string) =>
-  void browsers.set(debug, { child, said });
+// each browser spawnBrowser started: what it said on stderr, for connect to tell why it didn't start, and the port its
+// DevTools took (0: not yet)
+const browsers = new Map<ChildProcess, { said: () => string; port: () => number }>();
+/** Keeps what a browser said and where its DevTools are, for browserEnd and connect to tell what became of it. */
+export const knowBrowser = (child: ChildProcess, said: () => string, port = () => 0) =>
+  void browsers.set(child, { said, port });
 
 // what a browser's message carries of its stderr: the first words (where a FATAL line is) and the last (the end of a
 // stack dump), when it said more than both
@@ -118,31 +138,33 @@ export function howEnded(k: ChildProcess) {
   return k.exitCode !== null ? ` (it exited with ${k.exitCode})` : "";
 }
 
-/** How the browser on DevTools port `debug` ended, and the last it said on stderr, for the message of a call it left
+/** How the browser `child` ended, and the last it said on stderr, for the message of a call it left
  *  unanswered; it waits a moment for the process to end, as its connection closes first. Nothing for a browser it
  *  doesn't know. */
-export async function browserEnd(debug: number, wait = 1500) {
-  const b = browsers.get(debug);
+export async function browserEnd(child: ChildProcess, wait = 1500) {
+  const b = browsers.get(child);
   if (!b) return "";
-  await exited(b.child, wait);
+  await exited(child, wait);
   const said = b.said().trim();
-  return `${howEnded(b.child) || " (its process is still running)"}${said ? `. It said:\n${said}` : ""}`;
+  return `${howEnded(child) || " (its process is still running)"}${said ? `. It said:\n${said}` : ""}`;
 }
 
-/** A page over CDP: evaluate, wait for, type, press. */
-export async function connect(debug: number) {
+/** The page of a browser `spawnBrowser` started, over CDP: evaluate, wait for, type, press. */
+export async function connect(child: ChildProcess) {
+  const b = browsers.get(child);
+  assert.ok(b, "not a browser spawnBrowser started");
   let url = "";
   for (let i = 0; i < 240 && !url; i++) {
     // a minute: a loaded machine starts Chromium slowly
     await sleep(250);
-    const b = browsers.get(debug);
     // a browser that has already ended won't come up: say what it said (a FATAL line, say "Socket path too long" when
     // the sandbox's real path is long: the sandbox then needs a shorter one), not only that it didn't start
-    if (b && (b.child.exitCode !== null || b.child.signalCode !== null)) break;
+    if (ended(child)) break;
+    if (!b.port()) continue;
     try {
       url =
         (
-          (await (await fetch(`http://127.0.0.1:${debug}/json`)).json()) as {
+          (await (await fetch(`http://127.0.0.1:${b.port()}/json`)).json()) as {
             type: string;
             webSocketDebuggerUrl: string;
           }[]
@@ -152,9 +174,8 @@ export async function connect(debug: number) {
     }
   }
   if (!url) {
-    const b = browsers.get(debug);
-    const said = b?.said().trim();
-    assert.fail(`the browser didn't start${b ? howEnded(b.child) : ""}${said ? `. It said:\n${said}` : ""}`);
+    const said = b.said().trim();
+    assert.fail(`the browser didn't start${howEnded(child)}${said ? `. It said:\n${said}` : ""}`);
   }
   const ws = new WebSocket(url);
   await new Promise((r, j) => {
@@ -169,7 +190,7 @@ export async function connect(debug: number) {
       errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
   };
   // a browser that went away says how it did (a killed one, an OOM kill, no exit code: #241), once its process has ended
-  ws.onclose = () => void browserEnd(debug).then((how) => calls.closed(how));
+  ws.onclose = () => void browserEnd(child).then((how) => calls.closed(how));
   const cmd = calls.cmd;
   // what the page says when a wait fails: an open dialog's words first (they come late in the page's text), then the
   // page's own
@@ -289,8 +310,10 @@ export const spawnServer = (port: number, folder: string, env: NodeJS.ProcessEnv
     stdio: "ignore",
   });
 
-/** A headless browser with DevTools on `debug`, its profile in `tmp/profile`. The Flatpak's sandbox is given `tmp`. */
-export function spawnBrowser(tmp: string, debug: number) {
+/** A headless browser, its profile in `tmp/profile`. Its DevTools take a free port themselves and write it there (given
+ *  a taken one, Chromium listens on IPv6 alone, where `connect` doesn't look). The Flatpak's sandbox is given `tmp`. */
+export function spawnBrowser(tmp: string) {
+  const profile = path.join(tmp, "profile");
   const found = browser();
   assert.ok(found, "no Chromium");
   const [bin, pre] = found;
@@ -308,8 +331,8 @@ export function spawnBrowser(tmp: string, debug: number) {
         ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
         : ["--disable-gpu"]),
       ...(process.env.CI ? ["--no-sandbox"] : []),
-      `--remote-debugging-port=${debug}`,
-      `--user-data-dir=${path.join(tmp, "profile")}`,
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
       "--no-first-run",
       // macOS: Chrome's cookies are sealed with a key from the login keychain, which the sandbox's HOME hasn't got, so
       // every http page waited for it; a mock keychain instead
@@ -328,8 +351,11 @@ export function spawnBrowser(tmp: string, debug: number) {
     if (first.length < SAID_HEAD + SAID_TAIL) first = (first + d).slice(0, SAID_HEAD + SAID_TAIL);
     last = (last + d).slice(-SAID_TAIL);
   });
-  knowBrowser(debug, child, () =>
-    all <= SAID_HEAD + SAID_TAIL ? first : `${first.slice(0, SAID_HEAD)}\n[...]\n${last}`,
+  const active = path.join(profile, "DevToolsActivePort"); // the port, then the browser's path
+  knowBrowser(
+    child,
+    () => (all <= SAID_HEAD + SAID_TAIL ? first : `${first.slice(0, SAID_HEAD)}\n[...]\n${last}`),
+    () => (fs.existsSync(active) ? Number(/^(\d+)\n/.exec(fs.readFileSync(active, "utf8"))?.[1] ?? 0) : 0),
   );
   return child;
 }
@@ -389,11 +415,12 @@ export async function startApp(
   },
 ) {
   const env = o.env ?? testEnv(tmp);
-  const [station, web, debug] = [port(), port(), port()];
+  const [station, web] = [await port(), await port()];
   const kids: ChildProcess[] = [];
   if (o.station !== false) kids.push(spawnStation(station, o.folder, env, o.station?.bin, o.station?.args));
   kids.push(spawnServer(web, o.folder, o.serverEnv ?? env));
-  kids.push(spawnBrowser(tmp, debug));
+  const chromium = spawnBrowser(tmp);
+  kids.push(chromium);
   let page: Page | undefined;
   let ending: Promise<void> | undefined;
   /** Ends the browser, the station and the server (once), and leaves the folder as they left it. */
@@ -411,7 +438,7 @@ export async function startApp(
     removeTemp(tmp);
   };
   try {
-    page = await connect(debug);
+    page = await connect(chromium);
     await waitForServer(web);
   } catch (e) {
     await stop();
@@ -423,10 +450,9 @@ export async function startApp(
     page: ready,
     env,
     kids,
-    /** The ports: the station's, the page server's, the browser's DevTools. */
+    /** The ports: the station's, the page server's. */
     station,
     web,
-    debug,
     base,
     /** The page on the test's station, opening `open` (a file in the folder) when given. */
     url: (open?: string) => `${base}/?station=ws://localhost:${station}${open ? `&open=:${open}` : ""}`,

@@ -39,7 +39,7 @@ test("the bar fits 960 px at 75, 100 and 125 %; a wide window's keeps its well a
   const app = await startApp(tmp, { folder, env });
   const { page, station } = app;
   // a second page server, on a folder with a short name
-  const web2 = port();
+  const web2 = await port();
   app.kids.push(spawnServer(web2, short, env));
   try {
     await waitForServer(web2);

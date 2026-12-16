@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { connect, port, spawnBrowser, tempDir } from "./harness.ts";
+import { connect, spawnBrowser, tempDir } from "./harness.ts";
 
 const FATAL = "[1:1:FATAL:process_singleton_posix.cc:315] Socket path too long: $TMPDIR/SingletonSocket";
 
@@ -18,9 +18,7 @@ async function startFails(body: string) {
   process.env.CHROME = fake;
   const started = Date.now();
   try {
-    const debug = port();
-    spawnBrowser(tmp, debug);
-    const e = await connect(debug).then(
+    const e = await connect(spawnBrowser(tmp)).then(
       () => assert.fail("the stand-in browser cannot have started"),
       (e: Error) => e,
     );

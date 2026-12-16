@@ -15,6 +15,7 @@ import {
   ROOT,
   shot,
   sleep,
+  port,
   spawnBrowser,
   spawnServer,
   spawnStation,
@@ -43,19 +44,6 @@ async function pickerPorts() {
   }
   return out;
 }
-
-/** A port nothing listens on, as the system hands one out: harness.ts's `port()` is a random guess, which another test
- *  running alongside can take too. */
-const freePort = () =>
-  new Promise<number>((ok, no) => {
-    const s = net
-      .createServer()
-      .once("error", no)
-      .listen(0, "127.0.0.1", () => {
-        const p = (s.address() as net.AddressInfo).port;
-        s.close(() => ok(p));
-      });
-  });
 
 /** paperboatd: $PAPERBOATD, else on PATH; "" when it isn't installed. */
 const PAPERBOATD =
@@ -176,13 +164,14 @@ async function start(t: string, o: { daemon?: boolean | "broken"; example?: "cpp
       `[station]\nformat = 0\nname = "scratchpad"\nversion = "0.0.1-e2e"\nlanguage = "cpp"\nrun = ${JSON.stringify(STATION)}\n`,
     );
   }
-  const [web, debug] = [await freePort(), await freePort()];
+  const web = await port();
   kids.push(
     o.example
       ? spawnServer(web, example, { ...env, PAPERBOAT_EXAMPLE: `simplicial/${path.basename(example)}` })
       : spawnServer(web, folder, env),
   );
-  kids.push(spawnBrowser(tmp, debug));
+  const chromium = spawnBrowser(tmp);
+  kids.push(chromium);
   const stop = async (page?: Awaited<ReturnType<typeof connect>>) => {
     await stopAll(kids, page);
     spawnSync("pkill", ["-f", "--", `start ${folder}/`]); // a station the page started (Open .pst…), and its host
@@ -221,7 +210,7 @@ async function start(t: string, o: { daemon?: boolean | "broken"; example?: "cpp
     assert.fail("no station of ours on 51302–51312");
   }
   try {
-    page = await connect(debug);
+    page = await connect(chromium);
   } catch (e) {
     await stop();
     throw e;
@@ -277,7 +266,7 @@ test("another Simplicial's scratchpad on port 51301 isn't taken for this one's",
   const { page, base, station, folder, env, run: records, stop } = await start("other");
   const theirs = fs.mkdtempSync("/tmp/pbrt-e2e-");
   // on a free port, which the page reaches as 51301: a test that bound 51301 would keep the next station off it (TIME-WAIT)
-  const at = await freePort();
+  const at = await port();
   const other = spawnStation(at, folder, { ...env, PAPERBOAT_RUNTIME_DIR: theirs });
   try {
     await waitFor("the other scratchpad", () => hello(`ws://127.0.0.1:${at}`), 30_000);

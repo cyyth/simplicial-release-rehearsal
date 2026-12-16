@@ -43,7 +43,7 @@ test("a station that needs a toolkit not installed: its start says so before a b
     'cmake_minimum_required(VERSION 3.20)\nproject(needs)\nmessage(FATAL_ERROR "The meshop toolkit is not installed")\n',
   );
   const env = testEnv(tmp, { PAPERBOAT_RUNTIME_DIR: run });
-  const at = port();
+  const at = await port();
 
   // the start, as `paperboat example open` runs it: it fails at once, with the toolkit named, and never runs cmake
   const start = spawnSync(ENGINE, ["start", station, "--port", String(at)], { env, encoding: "utf8", timeout: 60_000 });
@@ -70,7 +70,7 @@ test("a station that needs a toolkit not installed: its start says so before a b
         method: "POST",
         headers: { "X-Paperboat-Page": "1" },
       });
-    const other = port();
+    const other = await port();
     assert.equal((await install(other)).status, 404, "no start on that port");
     const now = Date.now();
     fs.writeFileSync(
@@ -107,7 +107,7 @@ test("a station that needs a toolkit not installed: its start says so before a b
     assert.match((await failedOf(other))?.error ?? "", /nosuchtoolkit: unknown toolkit/);
     // answered, the failure is gone before the restart writes its own record (a status read in between saw "failed"):
     // one whose toolkit is there already (builtin) needs no install, so the route restarts it at once
-    const again = port(),
+    const again = await port(),
       answered = path.join(run, "starting-999998.json");
     fs.writeFileSync(
       answered,
@@ -130,8 +130,8 @@ test("a station that needs a toolkit not installed: its start says so before a b
     // an install that throws (a registry it can't read) fails its start, and the server stays up
     const broken = path.join(tmp, "broken"),
       brokenRun = path.join(tmp, "broken-run"),
-      web2 = port(),
-      third = port();
+      web2 = await port(),
+      third = await port();
     fs.mkdirSync(broken);
     fs.mkdirSync(brokenRun);
     fs.writeFileSync(path.join(broken, "toolkits.toml"), "[[toolkits]\nname = \n");

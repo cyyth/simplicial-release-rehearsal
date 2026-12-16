@@ -89,6 +89,23 @@ test("a narrow window: the flow keeps its width, and the page rail goes under th
       );
     };
 
+    // The empty canvas's hint is one line in the canvas's middle (#603: its key stood far above its words).
+    const hint = (width: number) =>
+      run<{ key: number; words: number; lines: number; dx: number; dy: number }>(`(() => {
+        const p = document.querySelector(".pg-flow .canvas-empty"), words = document.createRange(), all = document.createRange();
+        words.selectNode([...p.childNodes].find((n) => n.nodeType === 3 && n.data.includes("double-click")));
+        all.selectNodeContents(p);
+        const mid = (r) => [r.x + r.width / 2, r.y + r.height / 2];
+        const [w, a, c, k] = [words, all, document.querySelector(".pg-flow .flow-canvas"), p.querySelector(".kbd")].map((e) => e.getBoundingClientRect());
+        return { key: mid(k)[1], words: mid(w)[1], lines: words.getClientRects().length, dx: mid(a)[0] - mid(c)[0], dy: mid(a)[1] - mid(c)[1] };
+      })()`).then((h) => {
+        assert.ok(
+          Math.abs(h.key - h.words) <= 3 && h.lines === 1,
+          `at ${width} the hint is one line (${JSON.stringify(h)})`,
+        );
+        assert.ok(Math.abs(h.dx) <= 4 && Math.abs(h.dy) <= 2, `at ${width} it is in the middle (${JSON.stringify(h)})`);
+      });
+
     // Navigator, the Variables open
     for (const width of [1280, 879, 720, 560]) {
       await size(width);
@@ -104,6 +121,7 @@ test("a narrow window: the flow keeps its width, and the page rail goes under th
       assert.deepEqual(overlaps([bay, vars, await box(".page-rail")]), [], `at ${width} no panel covers another`);
       assert.ok(vars!.x + vars!.w <= width + 0.5, `at ${width} the Variables end inside the window`);
       await rail(width, "Navigator");
+      await hint(width);
     }
 
     // 560: the Variables opened again lie over the flow, which keeps its width; a click in the flow folds them

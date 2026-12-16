@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { missing, startApp, tempDir, testEnv } from "./harness.ts";
+import { missing, sleep, startApp, tempDir, testEnv } from "./harness.ts";
 
 test("Files: Space chooses the focused row, Enter opens it; Space in a field types a space", {
   skip: missing,
@@ -16,10 +16,14 @@ test("Files: Space chooses the focused row, Enter opens it; Space in a field typ
   const folder = path.join(tmp, "lab"),
     cli = path.join(tmp, "paperboat");
   fs.mkdirSync(folder, { recursive: true });
-  for (const name of ["loop", "other"])
+  // two flows that differ, so that one taken for the other shows
+  for (const [name, nodes] of [
+    ["loop", []],
+    ["other", [{ id: "sine", type: "sine", params: {}, pos: [0, 0] }]],
+  ] as const)
     fs.writeFileSync(
       path.join(folder, `${name}.psf`),
-      `${JSON.stringify({ paperboat: 1, station: { name: "scratchpad" }, flow: { nodes: [], edges: [] } }, null, 2)}\n`,
+      `${JSON.stringify({ paperboat: 1, station: { name: "scratchpad" }, flow: { nodes, edges: [] } }, null, 2)}\n`,
     );
   fs.writeFileSync(
     cli,
@@ -35,6 +39,13 @@ esac
   const app = await startApp(tmp, { folder, env: testEnv(tmp, { PAPERBOAT_BIN: cli }) });
   try {
     const { cmd, run, until, key, mouse } = app.page;
+    // every time the open flow is marked unsaved, however briefly: nothing here edits one
+    await cmd("Page.addScriptToEvaluateOnNewDocument", {
+      source: `window.marked = [];
+        new MutationObserver(() => {
+          if (document.querySelector(".pg-flow .dirty")) window.marked.push(document.querySelector(".pg-flow .sum").textContent);
+        }).observe(document, { childList: true, subtree: true });`,
+    });
     await cmd("Page.navigate", { url: app.url("loop.psf") });
     await until(
       "the flow to open",
@@ -64,6 +75,10 @@ esac
       "the file Enter opened",
       `(document.querySelector(".pg-flow .sum")?.textContent ?? "").startsWith("other.psf")`,
     );
+    // A file just opened has no changes (#605: for a moment it was compared with what was open before it, and an Enter in
+    // that moment asked to save it). The moment is the page's own: 60 ms, then 250 ms (projectSession.ts).
+    await sleep(600);
+    assert.deepEqual(await run<string[]>("window.marked"), [], "a file opened is never marked unsaved");
 
     // in a text field, Space is a space: the Ctrl K search
     await key("k", "KeyK", 75, 2);

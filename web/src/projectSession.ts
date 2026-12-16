@@ -38,6 +38,13 @@ export function useProject(
   const dirty = baseline !== null && key !== "" && key !== baseline;
   const take = useRef(snapshot);
   take.current = snapshot;
+  /** The project as it is now is the one opened or saved. `key` is taken with it: the debounced one is still what was
+   *  there before, and a file just opened would count as changed until it caught up (#605). */
+  const settle = () => {
+    const now = JSON.stringify(take.current());
+    setKey(now);
+    setBaseline(now);
+  };
 
   useEffect(() => {
     if (!engine) return;
@@ -61,7 +68,7 @@ export function useProject(
     if (baseline !== null || !opening) return;
     // the open settles in a few renders (the canvas from the file, linked blocks, loose wires): quiet for a moment
     const t = window.setTimeout(() => {
-      setBaseline(JSON.stringify(take.current()));
+      settle();
       setOpening(false);
     }, SETTLED_MS);
     return () => window.clearTimeout(t);
@@ -105,7 +112,7 @@ export function useProject(
     },
     /** It was saved: saved from here on. */
     saved: () => {
-      setBaseline(JSON.stringify(take.current()));
+      settle();
       clearAutosave(engine);
     },
   };

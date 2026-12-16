@@ -137,7 +137,7 @@ body { background: var(--surface-ground); color: var(--text); font: var(--size-s
 .sample-legend span { display: flex; align-items: center; gap: 6px; color: var(--text-muted); }
 .sample-legend i { width: 10px; height: 10px; border-radius: 2px; }
 .wire-hit { fill: none; stroke: transparent; stroke-width: 14px; pointer-events: stroke; }
-.canvas-empty { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; font-size: var(--size-sm); color: var(--text-muted); pointer-events: none; }
+.canvas-empty { position: absolute; inset: 0; margin: 0; display: flex; align-items: center; justify-content: center; font-size: var(--size-sm); color: var(--text-muted); pointer-events: none; }
 .canvas-empty .kbd { margin-right: 6px; }
 .scene-off { padding: 16px; text-align: center; }
 /* the minimap: Navigator only, bottom-right; a sunken well, blocks grey, running in the accent, failed red, the view the clear window */

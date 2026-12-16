@@ -311,3 +311,36 @@ test("a station's path is relative to the flow file", () => {
   for (const abs of ["/home/me/lib/b.pss", "C:/lib/b.pss", "C:\\lib\\b.pss", "\\\\server\\b.pss"])
     assert.equal(besidePath("flows/a.psf", abs), "", `an absolute path is refused, never joined: ${abs}`);
 });
+
+test("a key __proto__ in a file's overrides is a key, not the object's prototype (#193)", () => {
+  // JSON.parse makes it an own key, as a file written by hand or by another tool can carry
+  const ov: Overrides = JSON.parse(
+    '{"variables":{"__proto__":3},"objects":{"__proto__":{"props":{"__proto__":1}},"cart-1":{"props":{"__proto__":2}}}}',
+  );
+  const merged = mergeOverrides(ov, JSON.parse('{"objects":{"__proto__":{"props":{"mass":4}}}}'));
+  assert.deepEqual(Object.keys(merged.objects ?? {}), ["__proto__", "cart-1"]);
+  assert.deepEqual(Object.keys(merged.objects?.["__proto__" as string]?.props ?? {}), ["__proto__", "mass"]);
+  assert.equal(Object.getPrototypeOf(merged.objects), Object.prototype);
+  const r = applyOverrides(starter, ov, null, "rig");
+  const cart = r.station?.objects.find((o) => o.id === "cart-1");
+  assert.deepEqual(Object.keys(cart?.props ?? {}), ["mass", "__proto__"]);
+  assert.equal(Object.getPrototypeOf(cart?.props), Object.prototype);
+  assert.equal(Object.hasOwn(cart?.props ?? {}, "__proto__"), true);
+  assert.deepEqual(
+    r.misfits.map((m) => m.key),
+    ["variables.__proto__", "objects.__proto__"],
+  );
+  // and a station variable or object called __proto__ comes back out of diff
+  const s: Starter = {
+    station: { objects: [{ id: "__proto__", type: "cart", props: { a: 1 } }] },
+    variables: [{ name: "__proto__", type: "number", value: 1 }],
+  };
+  const now: Now = {
+    station: { objects: [{ id: "__proto__", type: "cart", props: { a: 2 } }] },
+    variables: [{ name: "__proto__", type: "number", value: 5 }],
+  };
+  const d = diff(s, now).overrides;
+  assert.deepEqual(Object.keys(d.variables ?? {}), ["__proto__"]);
+  assert.deepEqual(Object.keys(d.objects ?? {}), ["__proto__"]);
+  assert.equal(JSON.stringify(d), '{"variables":{"__proto__":5},"objects":{"__proto__":{"props":{"a":2}}}}');
+});

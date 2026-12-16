@@ -246,6 +246,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - run: python3 protocol/gen_ts.py --check
+      # what `check` runs against a station: a run that ends before its cancel doesn't fail it (#598)
+      - run: python3 protocol/smoke_test.py --self-test
       # the NaN rule (#255): the run core never reads a NaN's sign or payload
       - name: NaN lint (run core)
         run: python3 scripts/nan_lint.py --self-test && python3 scripts/nan_lint.py

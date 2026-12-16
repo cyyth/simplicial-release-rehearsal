@@ -22,6 +22,7 @@ absent || { echo "check_bare_host.sh: not a bare host (see above)" >&2; exit 1; 
 echo "neither websockets nor jsonschema is installed"
 
 python3 protocol/conformance.py
+python3 protocol/smoke_test.py --self-test
 TARGET=simplicial-engine scripts/build.sh
 export CMAKE_BUILD_PARALLEL_LEVEL=${JOBS:-2}  # `check` builds with --parallel
 if command -v ccache >/dev/null; then export CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_C_COMPILER_LAUNCHER=ccache; fi

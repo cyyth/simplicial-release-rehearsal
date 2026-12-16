@@ -5,6 +5,9 @@ graph (from graph.load), a graph with an algebraic loop, one with a block the st
 and a cancelled run. Every message either way is checked against the protocol's JSON
 Schema (schema/paperboat-0.schema.json). Knows no domain, so every station (simulation or
 not, any language, the C++ engine) must pass it. Exits non-zero on failure.
+
+    python3 protocol/smoke_test.py --port <port>
+    python3 protocol/smoke_test.py --self-test   # its own test, on stations made up here
 """
 
 from __future__ import annotations  # macOS's own python3 is 3.9: `X | None` in a hint stays a string
@@ -76,23 +79,31 @@ def cycle_graph(blocks: list[dict]) -> dict:
 async def run_until_finished(ws: ClientConnection, graph: dict, cancel_after: float | None = None,
                              settings: dict | None = None, check_schema: bool = True) -> list[dict]:
     await send(ws, {"type": "graph.run", "graph": graph, **({"settings": settings} if settings else {})}, check_schema)
+    cancelling = None
     if cancel_after is not None:
         async def cancel() -> None:
             await asyncio.sleep(cancel_after)
             await send(ws, {"type": "run.cancel"})
-        asyncio.create_task(cancel())
+        cancelling = asyncio.create_task(cancel())
     msgs = []
     while True:
         msg = await recv(ws)
         msgs.append(msg)
         if msg["type"] == "run.finished":
-            return msgs
+            break
+    if cancelling:  # a run over before its cancel: the cancel isn't sent, or it would end the next run (#598)
+        cancelling.cancel()
+        await asyncio.gather(cancelling, return_exceptions=True)
+    return msgs
 
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Paperboat protocol smoke test")
     parser.add_argument("--port", type=int, default=51301)
+    parser.add_argument("--self-test", action="store_true", help="test the smoke test itself")
     args = parser.parse_args()
+    if args.self_test:
+        return await self_test()
 
     async with connect("localhost", args.port) as ws:
         # The handshake, up to graph.load: hello and catalog first, then the scene; a station
@@ -192,6 +203,59 @@ async def starter_and_cancel(ws: ClientConnection, starter: dict, monitors: set[
     msgs = await run_until_finished(ws, starter, settings={"dt": 0}, check_schema=False)
     check(msgs[-1]["status"] == "failed", "a run with dt = 0 did not fail")
     print("ok  run settings")
+
+
+class FakeStation:
+    """A healthy station, as a WebSocket to it: a run whose settings ask for 0.1 s takes 0.8 s, so a cancel meant for the
+    run before it would end it; the run before that one takes `cancelled_run` s; the rest end at once."""
+
+    def __init__(self, cancelled_run: float):
+        self.cancelled_run, self.runs, self.cancels = cancelled_run, 0, 0
+        self.sent: asyncio.Queue[str] = asyncio.Queue()
+        self.stop: asyncio.Event | None = None  # the run under way's
+        self.running: asyncio.Task | None = None
+
+    async def recv(self) -> str:
+        return await self.sent.get()
+
+    async def send(self, text: str) -> None:
+        msg = json.loads(text)
+        if msg["type"] == "graph.run":
+            self.runs += 1
+            settings = msg.get("settings", {})
+            seconds = self.cancelled_run if self.runs == 2 else 0.8 if settings.get("duration") == 0.1 else 0
+            self.running = asyncio.create_task(self.run(f"run-{self.runs}", seconds, "failed" if settings.get("dt") == 0 else "done"))
+        elif msg["type"] == "run.cancel":
+            self.cancels += 1
+            if self.stop:
+                self.stop.set()
+
+    async def run(self, run: str, seconds: float, status: str) -> None:
+        self.stop = asyncio.Event()
+        for msg in ({"type": "run.started", "run": run}, {"type": "signal", "node": "scope", "t": 0, "v": 1},
+                    {"type": "scene.patch", "entities": []}, {"type": "run.progress", "run": run, "fraction": 1}):
+            self.sent.put_nowait(json.dumps(msg))
+        if seconds:
+            try:
+                await asyncio.wait_for(self.stop.wait(), seconds)
+                status = "cancelled"
+            except asyncio.TimeoutError:
+                pass
+        self.stop = None
+        self.sent.put_nowait(json.dumps({"type": "run.finished", "run": run, "status": status}))
+
+
+async def self_test() -> None:
+    starter = {"nodes": [{"id": "scope", "type": "scope", "params": {}}], "edges": []}
+    # a run over before its cancel: none is sent, so the next run ends on its own (#598)
+    at_once = FakeStation(0)
+    await starter_and_cancel(at_once, starter, {"scope"})
+    check(at_once.cancels == 0, f"a run that had ended was cancelled {at_once.cancels} times")
+    # one that is still going: cancelled, once
+    going = FakeStation(5)
+    await starter_and_cancel(going, starter, {"scope"})
+    check(going.cancels == 1, f"a run under way was cancelled {going.cancels} times")
+    print("self-test: ok")
 
 
 if __name__ == "__main__":

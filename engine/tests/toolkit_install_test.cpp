@@ -671,6 +671,19 @@ TEST_CASE(
   fs::remove_all(tmp, ec);
 }
 
+TEST_CASE(
+    "a toolkit's plugin is configured asking for the toolkit, so a retry after its dependency is installed builds (#362)") {
+  // `option(PAPERBOAT_WITH_OPENCV ... ${OpenCV_FOUND})` keeps its first answer in the build folder's cache: configured
+  // without OpenCV it stayed OFF, and the install failed the same way after OpenCV was installed. Each configure now
+  // asks for the toolkit and what it requires, whatever the cache answered.
+  CHECK(paperboat::toolkit::plugin_configure_flags({"opencv"}) ==
+        std::vector<std::string>{"-DPAPERBOAT_WITH_OPENCV=ON"});
+  CHECK(paperboat::toolkit::plugin_configure_flags({"optimization", "control", "solo-cv"}) ==
+        std::vector<std::string>{"-DPAPERBOAT_WITH_OPTIMIZATION=ON", "-DPAPERBOAT_WITH_CONTROL=ON",
+                                 "-DPAPERBOAT_WITH_SOLO_CV=ON"});
+  CHECK(paperboat::toolkit::plugin_configure_flags({}).empty());
+}
+
 TEST_CASE("installs run one at a time: a second waits for the first (#178)") {
   const fs::path tmp = fs::temp_directory_path() / "paperboat_toolkit_one_at_a_time";
   std::error_code ec;

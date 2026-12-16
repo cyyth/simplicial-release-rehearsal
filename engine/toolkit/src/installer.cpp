@@ -1509,6 +1509,20 @@ bool runnable(const std::string& name) {
 
 }  // namespace
 
+std::vector<std::string> plugin_configure_flags(const std::vector<std::string>& toolkits) {
+  // A toolkit with a dependency it uses when found (`option(PAPERBOAT_WITH_OPENCV ... ${OpenCV_FOUND})`) keeps that
+  // answer in the build folder's cache: configured once without OpenCV, it stayed off after OpenCV was installed, and
+  // the install failed the same way for ever (#362). Installing it asks for it, each time, so a dependency not found
+  // fails the configure and says so.
+  std::vector<std::string> flags;
+  for (const auto& n : toolkits) {
+    std::string flag = n;
+    for (char& c : flag) c = c == '-' ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    flags.push_back("-DPAPERBOAT_WITH_" + flag + "=ON");
+  }
+  return flags;
+}
+
 // Asked before an install writes anything, so a missing tool is named up front and no half-installed toolkit is left
 // listed as installed (paperboat#444). The plugin is still built on the host: the scratchpad and Python and Julia
 // stations load it; a C++ station links the toolkit in its module from Paperboat's build image (paperboat#392) and
@@ -1664,6 +1678,7 @@ ToolkitResult build_plugin(const ToolkitEntry& entry, const std::vector<ToolkitE
                                         bld.string(),
                                         "-DCMAKE_BUILD_TYPE=Release",
                                         "-DPaperboat_DIR=" + sdk.string()};
+  for (auto& flag : plugin_configure_flags(chain)) configure.push_back(std::move(flag));
   if (!fs::exists(bld / "CMakeCache.txt") && run_cmd({"ninja", "--version"}, project, {}) == 0)
     configure.push_back("-GNinja");
   // Quiet unless it fails; then the end of its output, which names the error.

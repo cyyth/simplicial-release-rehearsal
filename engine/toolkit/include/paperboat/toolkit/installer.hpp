@@ -153,6 +153,11 @@ std::filesystem::path web_part_dir(const std::filesystem::path& root, std::strin
 // refused); else empty.
 std::filesystem::path web_part_file(const std::filesystem::path& root, std::string_view name, std::string_view file);
 
+// The cmake flags that ask for each of `toolkits` (the one installed and what it requires): -DPAPERBOAT_WITH_<NAME>=ON,
+// the name in capitals, a dash an underscore. A dependency a toolkit uses when found keeps its first answer in the build
+// folder's cache, so a retry after installing it built nothing (#362).
+std::vector<std::string> plugin_configure_flags(const std::vector<std::string>& toolkits);
+
 // What building a toolkit as a plugin needs that this computer lacks, in words ("CMake (cmake) and a C++ compiler
 // (c++, g++ or clang++)"), or empty: `cmake` (platform::cmake_command's answer) runnable, and a C++ compiler ($CXX, else
 // c++, g++ or clang++ on PATH). install_toolkit asks it before writing anything on an installed Simplicial (paperboat#444).

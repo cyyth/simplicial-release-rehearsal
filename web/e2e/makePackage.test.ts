@@ -1,7 +1,7 @@
 // End to end (paperboat#259, P7, #282): Make a package from these…. In Show files, Ctrl click two .pss files, then the
 // menu on one of them offers Make a package from these… with "2 files"; the kit's dialog shows each file and what takes
 // it (`package make --dry-run`), what it becomes (mytools/level-controller, mytools/tank) and what it needs (the files'
-// own toolkits). A name you have a package of already is warned of (`package list`), and Add files… lists the folder's
+// own toolkits). A name you have a package of already is warned of (the dry run's `installed`), and Add files… lists the folder's
 // other files something takes, unticked. Make package runs `package make`, then `package install --from` it, and one
 // toast says how it went. The
 // real engine and page in a headless Chromium over CDP; a stand-in CLI. `npm run e2e` (SIMPLICIAL_BUILD=<engine build>).
@@ -47,14 +47,14 @@ fs.appendFileSync(${JSON.stringify(said)}, a.join(" ") + "\\n");
 const w = a.slice(0, 2).join(" ");
 if (w === "app list") console.log('[{"name":"simplicial","label":"Simplicial","installed":{},"opens":["psf","pst"]}]');
 else if (w === "session list") console.log("[]");
-else if (w === "package list") console.log('[{"name":"control","version":"1.2.0","source":"index:paperboat-index","hub":null}]');
 else if (w === "package make") {
   const files = a.filter((x) => x.endsWith(".pss"));
   const takes = (f) => f.endsWith(".pss") ? { kind: "subsystem-library", label: "Subsystems", by: "app simplicial" }
     : f.endsWith(".jl") ? { kind: "julia-package", label: "Julia package", by: "runtime julia" } : { kind: null, label: null, by: null };
   if (a.includes("--dry-run")) console.log(JSON.stringify({ name: a[2], folder: "/x/" + a[2],
     files: a.slice(3).filter((x) => x.startsWith("/")).map((f) => ({ file: f, ...takes(f) })),
-    addons: files.length ? [{ kind: "subsystem-library", name: a[2], files }] : [] }));
+    addons: files.length ? [{ kind: "subsystem-library", name: a[2], files }] : [],
+    installed: a[2] === "control" ? { name: "control", version: "1.2.0", source: "index:paperboat-index", hub: null } : null }));
   else console.log(JSON.stringify({ name: a[2], version: "0.2.0", folder: ${JSON.stringify(path.join(out, "mytools"))}, files: files.length, hub: null }));
 } else if (w === "package install") {   // its --json answer, pretty-printed: what it put in, which the toast says
   console.error("installing mytools 0.2.0");

@@ -20,7 +20,7 @@ struct Example {
 };
 
 // Where examples are on this computer: the `root` of each entry of `paperboat example list --json` ($PAPERBOAT_BIN,
-// else `paperboat`). A paperboat before 0.2.0-beta.9 gives none: then $PAPERBOAT_EXAMPLES_DIR and the CLI's copy
+// else `paperboat`). With no `paperboat` to say: $PAPERBOAT_EXAMPLES_DIR and the CLI's copy
 // ($PAPERBOAT_HOME/cache/examples), those that are there. The list is read at most every few seconds.
 std::vector<std::filesystem::path> roots();
 

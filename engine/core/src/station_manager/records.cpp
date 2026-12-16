@@ -8,49 +8,6 @@ using namespace station_manager_detail;
 
 fs::path StationManager::runtime_dir() { return platform::runtime_dir(); }
 
-// shortcut: the beta's fixed registry, kept for one release so a beta and an older Julix still meet
-// this one there (read, and each station record mirrored); drop it the release after.
-fs::path StationManager::legacy_dir = platform::shared_tmp_dir() / "paperboat-runtime";
-
-// The legacy dir wanted: not with a runtime dir of one's own (a test run's), nor when it is the runtime dir.
-static std::optional<fs::path> legacy_path() {
-  const char* own = std::getenv("PAPERBOAT_RUNTIME_DIR");
-  if ((own && *own) || StationManager::legacy_dir == StationManager::runtime_dir()) return std::nullopt;
-  return StationManager::legacy_dir;
-}
-
-// A dir only this user can change: a real dir (lstat: not a link), ours, not group- or other-writable.
-// One of ours that is (a beta's under umask 0002: 0775) is tightened to 0755 through an fd that can't
-// be a link. Another user's /tmp/paperboat-runtime (whoever ran a beta first) is skipped whole: in it,
-// entries can be planted, linked and swapped under us.
-static bool trusted_dir(const fs::path& dir) {
-#ifdef _WIN32
-  return fs::is_directory(dir);  // in the user's own temp dir
-#else
-  struct stat st{};
-  if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return false;
-  if ((st.st_mode & 022) == 0) return true;
-  const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) return false;
-  const bool ok = ::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() &&
-                  ::fchmod(fd, (st.st_mode & 0777) & ~mode_t{022}) == 0;
-  ::close(fd);
-  return ok;
-#endif
-}
-
-// The legacy dir in use: wanted, and trusted.
-static std::optional<fs::path> legacy() {
-  const auto l = legacy_path();
-  return l && trusted_dir(*l) ? l : std::nullopt;
-}
-
-std::vector<fs::path> StationManager::registry_dirs() {
-  std::vector<fs::path> dirs{runtime_dir()};
-  if (const auto l = legacy()) dirs.push_back(*l);
-  return dirs;
-}
-
 // A record's text, when it is a regular file of this user's: opened without following a link and its
 // owner checked on the open file, so nothing can be swapped in between. False: not ours, or unreadable.
 static bool read_record(const fs::path& path, std::string& text) {
@@ -113,15 +70,14 @@ fs::path station_manager_detail::made_runtime_dir() {
 }
 
 int station_manager_detail::recorded_pid(int port) {
-  for (const auto& dir : StationManager::registry_dirs()) {
-    std::string text;
-    if (!read_record(dir / ("station-" + std::to_string(port) + ".json"), text)) continue;
+  std::string text;
+  if (read_record(StationManager::runtime_record_path(port), text)) {
     const json doc = json::parse(text, nullptr, false);
     const auto number = [&](const char* key) {
       return doc.is_object() && doc.contains(key) && doc[key].is_number_integer() ? doc[key].get<int>() : 0;
     };
     const int pid = number("pid");
-    if (number("port") != port || pid <= 0 || !ProcessRunner::is_alive(pid)) continue;
+    if (number("port") != port || pid <= 0 || !ProcessRunner::is_alive(pid)) return 0;
     // a record that knows when its process started: the PID must still be that process, not a reuse of it
     const long long started =
         doc.contains("pid_start") && doc["pid_start"].is_number_integer() ? doc["pid_start"].get<long long>() : 0;
@@ -150,32 +106,19 @@ void StationManager::register_running_station(const RunningStation& station) {
   if (station.page) doc["page"] = true;
   if (const long long started = process_start(station.pid)) doc["pid_start"] = started;
 
-  const std::string text = doc.dump(2) + '\n';
-  write_record(p, text);
-  // the mirror an older Julix (and a beta) reads: into the legacy dir only when it is trusted
-  if (const auto l = legacy_path()) {
-#ifdef _WIN32
-    std::error_code ec;
-    fs::create_directory(*l, ec);
-#else
-    ::mkdir(l->c_str(), 0755);  // as a beta makes it, and never group-writable whatever the umask
-#endif
-    if (trusted_dir(*l)) write_record(*l / p.filename(), text);
-  }
+  write_record(p, doc.dump(2) + '\n');
 }
 
 void StationManager::unregister_running_station(int port) {
   std::error_code ec;
   const fs::path p = runtime_record_path(port);
   fs::remove(p, ec);
-  if (const auto l = legacy()) fs::remove(*l / p.filename(), ec);
 }
 
 std::vector<RunningStation> StationManager::list_running_stations() {
   std::vector<RunningStation> result;
   std::vector<int> found_ports;
-  for (const auto& rdir : registry_dirs()) {
-    if (!fs::is_directory(rdir)) continue;
+  if (const fs::path rdir = runtime_dir(); fs::is_directory(rdir)) {
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(rdir, ec)) {
       if (entry.is_symlink() || !entry.is_regular_file()) continue;  // a record is never a link
@@ -188,8 +131,6 @@ std::vector<RunningStation> StationManager::list_running_stations() {
         auto doc = json::parse(text);
         int port = doc.value("port", 0);
         int pid = doc.value("pid", 0);
-        if (std::ranges::find(found_ports, port) != found_ports.end()) continue;  // its legacy mirror
-
         if (doc.value("page", false)) {  // a page's server (serve_files): no station; its process prunes it
           if (pid <= 0 || !ProcessRunner::is_alive(pid)) {
             std::error_code rm_ec;
@@ -324,9 +265,9 @@ void StationManager::remove_start_record(int pid) {
 std::vector<StartingStation> StationManager::list_starting_stations() {
   std::vector<StartingStation> out;
   const int64_t now = now_ms();
-  for (const auto& rdir : registry_dirs()) {
+  {
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(rdir, ec)) {
+    for (const auto& entry : fs::directory_iterator(runtime_dir(), ec)) {
       const auto path = entry.path();
       const std::string file = path.filename().string();
       if (!file.starts_with("starting-") || path.extension() != ".json" || entry.is_symlink()) continue;

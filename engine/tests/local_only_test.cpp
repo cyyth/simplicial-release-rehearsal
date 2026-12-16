@@ -454,11 +454,10 @@ TEST_CASE("the page server makes a package from the folder's files, installs it 
   std::ofstream(cli)
       << "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " << said.string() << "\ncase \"$1 $2 $3\" in\n"
       << "  \"package make taken\") echo 'a package folder taken is already there' >&2; exit 2 ;;\n"
-      << "  \"package list --json\") echo '[{\"name\":\"control\",\"version\":\"1.2.0\",\"source\":\"index:paperboat-index\",\"hub\":null}]' ;;\n"
       << "  \"package make given\") echo '{\"name\":\"given\",\"folder\":\"/x/given\",\"files\":[],\"addons\":[],\"installed\":{\"name\":\"given\",\"version\":\"2.0.0\",\"source\":\"index:paperboat-index\",\"hub\":null}}' ;;\n"
       << "  \"package make dotted\") echo '{\"name\":\"dotted\",\"folder\":\"/x/folder/./dotted/\",\"files\":[],\"addons\":[]}' ;;\n"
-      << "  \"package make control\") echo '{\"name\":\"control\",\"folder\":\"/x/control\",\"files\":[],\"addons\":[]}' ;;\n"
-      << "  \"package make mytools\") case \"$*\" in *--dry-run*) echo '{\"name\":\"mytools\",\"folder\":\"/x/mytools\",\"files\":[],\"addons\":[]}' ;;\n"
+      << "  \"package make control\") echo '{\"name\":\"control\",\"folder\":\"/x/control\",\"files\":[],\"addons\":[],\"installed\":{\"name\":\"control\",\"version\":\"1.2.0\",\"source\":\"index:paperboat-index\",\"hub\":null}}' ;;\n"
+      << "  \"package make mytools\") case \"$*\" in *--dry-run*) echo '{\"name\":\"mytools\",\"folder\":\"/x/mytools\",\"files\":[],\"addons\":[],\"installed\":null}' ;;\n"
       << "    *) echo '{\"name\":\"mytools\",\"folder\":\"" << (root / "out" / "mytools").string()
       << "\",\"files\":2,\"hub\":null}' ;; esac ;;\n"
       << "  \"package install --from\") echo 'installing mytools 0.1.0' >&2; echo '{'; echo '  \"installed\": [{\"kind\":\"subsystem-library\",\"name\":\"mytools\"}],'; echo '  \"pending\": [],'; echo '  \"skipped\": []'; echo '}' ;;\n"
@@ -488,7 +487,7 @@ TEST_CASE("the page server makes a package from the folder's files, installs it 
       answer_of(port, "POST", "/__paperboat/package/make", R"({"name":"dotted","files":["lib/tank.pss"],"dry":true})");
   CHECK(dotted.starts_with("HTTP/1.1 200"));
   CHECK(json::parse(body_of(dotted), nullptr, false).value("folder", "") == "/x/folder/dotted");
-  // the name taken: the package of that name you have (package list's row), for the dialog's warning; none, null
+  // the name taken: the package of that name you have, as the CLI says it, for the dialog's warning; none, null
   CHECK(json::parse(body_of(dry), nullptr, false).value("installed", json(0)).is_null());
   const json control = json::parse(body_of(answer_of(port, "POST", "/__paperboat/package/make",
                                                      R"({"name":"control","files":["lib/tank.pss"],"dry":true})")),
@@ -497,7 +496,6 @@ TEST_CASE("the page server makes a package from the folder's files, installs it 
   REQUIRE(control.is_object());
   CHECK((control.contains("installed") && control["installed"].is_object() &&
          control["installed"].value("source", "") == "index:paperboat-index"));
-  // a CLI whose dry run says it itself (paperboat#375): as it is, package list never asked
   const json given = json::parse(body_of(answer_of(port, "POST", "/__paperboat/package/make",
                                                    R"({"name":"given","files":["lib/tank.pss"],"dry":true})")),
                                  nullptr, false);
@@ -585,11 +583,8 @@ TEST_CASE("the page server makes a package from the folder's files, installs it 
                     level = (root / "lib" / "level controller.pss").string();
   CHECK(lines == std::vector<std::string>{
                      "package make mytools " + tank + " " + level + " --dry-run --json",
-                     "package list --json",
                      "package make dotted " + tank + " --dry-run --json",
-                     "package list --json",
                      "package make control " + tank + " --dry-run --json",
-                     "package list --json",
                      "package make given " + tank + " --dry-run --json",
                      "package make mytools " + tank + " " + level + " --to " + out + " --license CC-BY-4.0 --json",
                      "package make taken " + tank + " --to " + out + " --json",

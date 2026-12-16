@@ -236,15 +236,6 @@ ix::HttpResponsePtr package_route(const std::string& path, const ix::HttpRequest
       std::lock_guard lock(made_folders_lock);
       made_folders.insert(canonical_or_normal(out["folder"].get<std::string>()));
     }
-    if (dry && !out.contains(
-                   "installed")) {  // the name taken: the package of that name you have (`package list`'s row), for a
-      // warning, never a refusal; the CLI says it itself since paperboat#375
-      const auto have = ProcessRunner::run_sync({cli, "package", "list", "--json"}, {}, {}, std::chrono::seconds(20));
-      const json rows = have.ok() ? json::parse(have.stdout_text, nullptr, false) : json();
-      out["installed"] = nullptr;
-      for (const auto& row : rows.is_array() ? rows : json::array())
-        if (row.is_object() && row.value("name", "") == name) out["installed"] = row;
-    }
     return respond(200, "application/json", out.dump());
   }
   if (path == "/__paperboat/package/pack") {  // Save as .pbpkg…: {folder (the made package), to}

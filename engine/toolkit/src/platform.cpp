@@ -78,15 +78,6 @@ fs::path home_dir() {
   return v && *v ? fs::path(v) : fs::path{};
 }
 
-fs::path shared_tmp_dir() {
-#ifdef _WIN32
-  std::error_code ec;
-  return fs::temp_directory_path(ec);
-#else
-  return "/tmp";
-#endif
-}
-
 fs::path runtime_dir() {
   const char* own = std::getenv("PAPERBOAT_RUNTIME_DIR");
   if (own && *own) return own;

@@ -68,7 +68,7 @@ std::string hash(const std::string& s) {
   return out;
 }
 
-// What `paperboat example list --json` says: every example, and the roots it gives (none before 0.2.0-beta.9).
+// What `paperboat example list --json` says: every example, and the roots it gives.
 struct Listed {
   std::vector<Example> all;
   std::vector<fs::path> roots;
@@ -114,7 +114,7 @@ Listed listed() {
 
 std::vector<fs::path> roots() {
   if (auto r = listed().roots; !r.empty()) return r;
-  std::vector<fs::path> out;  // a paperboat before 0.2.0-beta.9: its rules for where examples are
+  std::vector<fs::path> out;  // no paperboat to say: the folders it keeps examples in
   std::error_code ec;
   if (const std::string v = env("PAPERBOAT_EXAMPLES_DIR"); !v.empty() && fs::is_directory(v, ec))
     out.push_back(resolved(v));

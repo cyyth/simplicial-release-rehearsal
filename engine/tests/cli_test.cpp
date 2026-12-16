@@ -519,6 +519,62 @@ TEST_CASE("StationManager check_station says when it has no Python to run the pr
   fs::remove_all(tmp_dir, ec);
 }
 
+TEST_CASE("a Mac's python3 that is Apple's stub is not run, and is missing when xcode-select -p fails") {
+  const fs::path tmp_dir = fs::temp_directory_path() / "pb_test_apple_python_stub";
+  std::error_code ec;
+  fs::remove_all(tmp_dir, ec);
+  fs::create_directories(tmp_dir / "stub", ec);
+  fs::create_directories(tmp_dir / "real", ec);
+  fs::create_directories(tmp_dir / "tools", ec);
+  const auto program = [&](const fs::path& at, const std::string& body) {
+    std::ofstream(at) << "#!/bin/sh\n" << body << "\n";
+    fs::permissions(at, fs::perms::owner_all, ec);
+  };
+  // the stub opens a window on a Mac: here it leaves a mark if it is ever run
+  program(tmp_dir / "stub" / "python3", "echo ran > '" + (tmp_dir / "stub-ran").string() + "'");
+  program(tmp_dir / "real" / "python3", "exit 0");
+  program(tmp_dir / "tools" / "tools-missing", "echo asked >> '" + (tmp_dir / "asked").string() + "'\nexit 2");
+  program(tmp_dir / "tools" / "tools-there",
+          "echo asked >> '" + (tmp_dir / "asked").string() + "'\necho /Library/Developer");
+  const auto search = [&](const std::string& path, bool stub, const std::string& tools) {
+    core::StationManager::PythonSearch where;
+    where.path = path;
+    if (stub) where.apple_stub = tmp_dir / "stub" / "python3";
+    where.xcode_select = (tmp_dir / "tools" / tools).string();
+    return where;
+  };
+  const std::string stub_dir = (tmp_dir / "stub").string(), real_dir = (tmp_dir / "real").string();
+  const auto asked = [&] { return fs::exists(tmp_dir / "asked"); };
+
+  // no tools: missing, the message names the way to get them, and the stub was never run
+  const std::string why = core::StationManager::python_missing("python3", search(stub_dir, true, "tools-missing"));
+  CHECK_THAT(why, ContainsSubstring("no python3 was found"));
+  CHECK_THAT(why, ContainsSubstring("xcode-select --install"));
+  CHECK_THAT(why, ContainsSubstring("PAPERBOAT_PYTHON"));
+  CHECK(asked());
+  // the same, when it is named, not found on the PATH
+  const std::string named =
+      core::StationManager::python_missing(tmp_dir / "stub" / "python3", search(stub_dir, true, "tools-missing"));
+  CHECK_THAT(named, ContainsSubstring("xcode-select --install"));
+  // the stub is first on the PATH, so it is the one that would run, whatever follows it
+  CHECK_THAT(core::StationManager::python_missing("python3", search(stub_dir + ":" + real_dir, true, "tools-missing")),
+             ContainsSubstring("xcode-select --install"));
+
+  // the tools are there: it is a Python
+  fs::remove(tmp_dir / "asked", ec);
+  CHECK(core::StationManager::python_missing("python3", search(stub_dir, true, "tools-there")).empty());
+  CHECK(asked());
+
+  // not the stub, or not a Mac (no stub named): xcode-select is not asked
+  fs::remove(tmp_dir / "asked", ec);
+  CHECK(core::StationManager::python_missing("python3", search(real_dir + ":" + stub_dir, true, "tools-missing"))
+            .empty());
+  CHECK(core::StationManager::python_missing("python3", search(stub_dir, false, "tools-missing")).empty());
+  CHECK_FALSE(asked());
+  CHECK_FALSE(fs::exists(tmp_dir / "stub-ran"));
+  fs::remove_all(tmp_dir, ec);
+}
+
 TEST_CASE("StationManager check_station handles broken descriptor with line accuracy") {
   const fs::path tmp_dir = fs::temp_directory_path() / "pb_test_broken_desc";
   std::error_code ec;

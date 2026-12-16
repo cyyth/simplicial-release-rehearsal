@@ -68,7 +68,14 @@ catch_discover_tests(paperboat_plugin_module_tests)
 endif()
 
 # An install tree carries no optional toolkit (pb#297): the release guard, runnable with ctest.
-find_program(PAPERBOAT_TEST_PYTHON NAMES python3 python)
+# scripts/check_bundle.py reads TOML with tomllib, which Python has from 3.11 (a Mac's python3 can be 3.9): look for one
+# that is new enough, and say so when none is there.
+if(NOT PAPERBOAT_TEST_PYTHON)
+  find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
+  if(Python3_FOUND)
+    set(PAPERBOAT_TEST_PYTHON "${Python3_EXECUTABLE}")
+  endif()
+endif()
 if(PAPERBOAT_TEST_PYTHON)
   add_test(NAME bundle_no_optional_toolkits
     COMMAND ${CMAKE_COMMAND}
@@ -79,7 +86,7 @@ if(PAPERBOAT_TEST_PYTHON)
       -P ${CMAKE_CURRENT_SOURCE_DIR}/bundle_test.cmake)
   set_tests_properties(bundle_no_optional_toolkits PROPERTIES LABELS bundle)
 else()
-  message(STATUS "python3 not found: the install-tree bundle check is off")
+  message(STATUS "no Python 3.11 or newer (tomllib): the install-tree bundle check is off")
 endif()
 
 # The run core reaches no host header (#255): paperboat_run's, paperboat_toolkit's and paperboat_solvers' sources

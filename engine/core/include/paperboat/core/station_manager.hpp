@@ -233,6 +233,18 @@ class StationManager {
   // The interpreter is the station's .venv, $PAPERBOAT_PYTHON, the checkout's .venv, else python3.
   static PythonEnv prepare_python_env(const std::filesystem::path& repo_root = {},
                                       const std::filesystem::path& station_dir = {});
+  // Where a check looks for the Python it runs the protocol tests with: the PATH, Apple's stub (on a Mac: /usr/bin/python3,
+  // a file with no Python behind it until the command line tools are installed; empty elsewhere), and the program that
+  // says whether the tools are there. Tests put stand-ins for them.
+  struct PythonSearch {
+    std::string path;
+    std::filesystem::path apple_stub;
+    std::string xcode_select = "xcode-select";
+    static PythonSearch here();
+  };
+  // Why the Python for a check isn't there, else "" (the check's own message: it says how to get one).
+  static std::string python_missing(const std::filesystem::path& python,
+                                    const PythonSearch& where = PythonSearch::here());
   // A Julia station's environment: its own project, depot and load path, whatever the host sets (#322).
   static std::vector<std::pair<std::string, std::string>> julia_env(const std::filesystem::path& dir);
   // The folder that holds the `paperboat` Python package, put on PYTHONPATH (pb#223): a checkout's

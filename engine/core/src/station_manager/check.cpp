@@ -10,6 +10,59 @@ void StationManager::set_registry_extension(std::function<void(toolkit::Registry
   registry_extension() = std::move(extension);
 }
 
+// Why the Python that smoke_test.py and golden.py run with isn't there, else empty. A check runs them on this computer
+// (a container's Python can't reach the station's port on 127.0.0.1, paperboat#563), so with no python3 on the PATH, no
+// virtualenv of the station's and no PAPERBOAT_PYTHON, it has nothing to run them with: say so, not a bare exit 127.
+// On a Mac without the command line tools /usr/bin/python3 is still a file: Apple's stub, which opens a window that
+// offers the tools when it runs. It is never run: `xcode-select -p` says whether the tools are there, and a Python that
+// is that stub counts as missing when it fails.
+StationManager::PythonSearch StationManager::PythonSearch::here() {
+  PythonSearch search;
+  if (const char* path = std::getenv("PATH")) search.path = path;
+#ifdef __APPLE__
+  search.apple_stub = "/usr/bin/python3";
+#endif
+  return search;
+}
+
+std::string StationManager::python_missing(const fs::path& python, const PythonSearch& where) {
+  std::error_code ec;
+  // a file that is Apple's stub, with no command line tools behind it, is not a Python
+  const auto stub_without_tools = [&](const fs::path& found) {
+    if (where.apple_stub.empty() || !fs::equivalent(found, where.apple_stub, ec)) return false;
+    return !ProcessRunner::run_sync({where.xcode_select, "-p"}).ok();
+  };
+  if (python.has_parent_path()) {
+    if (!fs::is_regular_file(python, ec))
+      return "the Python named for the check (" + python.string() +
+             ") isn't a file. Install Python 3, or set PAPERBOAT_PYTHON to one";
+    if (stub_without_tools(python))
+      return "the Python named for the check (" + python.string() +
+             ") is Apple's stand-in, and the command line tools it stands for aren't installed. Run `xcode-select "
+             "--install`, or set PAPERBOAT_PYTHON to another Python 3";
+    return {};
+  }
+  std::stringstream dirs(where.path);
+  for (std::string dir; std::getline(dirs, dir, kPathSep);) {
+    if (dir.empty()) continue;
+#ifdef _WIN32
+    if (fs::is_regular_file(fs::path(dir) / (python.string() + ".exe"), ec)) return {};
+#endif
+    const fs::path found = fs::path(dir) / python;
+    if (!fs::is_regular_file(found, ec)) continue;
+    if (!stub_without_tools(found)) return {};
+    // the first one on the PATH is the one that runs, and it is the stub
+    return "no " + python.string() + " was found (" + where.apple_stub.string() +
+           " here is Apple's stand-in: the command line tools it stands for aren't installed), and this station has no "
+           "environment of its own (no .venv in its folder) to run the protocol tests in. `simplicial check` runs them "
+           "with the Python on this computer: run `xcode-select --install`, or set PAPERBOAT_PYTHON to a Python 3";
+  }
+  return "no " + python.string() +
+         " was found, and this station has no environment of its own (no .venv in its folder) to run the protocol "
+         "tests in. `simplicial check` runs them with the Python on this computer: install Python 3, or set "
+         "PAPERBOAT_PYTHON to one";
+}
+
 namespace {
 
 // `check` in stages: the manifest and the folder, the catalog, a protocol smoke test on a live station, and the
@@ -337,32 +390,6 @@ bool check_catalog(StationCheck& c) {
   return true;
 }
 
-// Why the Python that smoke_test.py and golden.py run with isn't there, else empty. A check runs them on this computer
-// (a container's Python can't reach the station's port on 127.0.0.1, paperboat#563), so with no python3 on the PATH, no
-// virtualenv of the station's and no PAPERBOAT_PYTHON, it has nothing to run them with: say so, not a bare exit 127.
-std::string python_missing(const fs::path& python) {
-  std::error_code ec;
-  if (python.has_parent_path()) {
-    if (fs::is_regular_file(python, ec)) return {};
-    return "the Python named for the check (" + python.string() +
-           ") isn't a file. Install Python 3, or set PAPERBOAT_PYTHON to one";
-  }
-  if (const char* path = std::getenv("PATH")) {
-    std::stringstream dirs(path);
-    for (std::string dir; std::getline(dirs, dir, kPathSep);) {
-      if (dir.empty()) continue;
-#ifdef _WIN32
-      if (fs::is_regular_file(fs::path(dir) / (python.string() + ".exe"), ec)) return {};
-#endif
-      if (fs::is_regular_file(fs::path(dir) / python, ec)) return {};
-    }
-  }
-  return "no " + python.string() +
-         " was found, and this station has no environment of its own (no .venv in its folder) to run the protocol "
-         "tests in. `simplicial check` runs them with the Python on this computer: install Python 3, or set "
-         "PAPERBOAT_PYTHON to one";
-}
-
 // Stage 3: the station started (from its module in the station host, natively, or in a runtime) answers the protocol
 // smoke test. It keeps running for the golden stage, and stops when the check ends.
 bool check_smoke(StationCheck& c) {
@@ -372,7 +399,8 @@ bool check_smoke(StationCheck& c) {
   const auto t_start = std::chrono::steady_clock::now();
 
   c.python = StationManager::prepare_python_env(c.repo_root, c.dir);
-  if (const std::string why = python_missing(c.python.python_bin); !why.empty()) return c.fail(step, why);
+  if (const std::string why = StationManager::python_missing(c.python.python_bin); !why.empty())
+    return c.fail(step, why);
   // a C++ station runs in the station host, from its module (paperboat#301); natively when it has a reason
   // (native_reason) or no station host is installed, as above
   if (manifest.language == "cpp" &&
@@ -476,7 +504,8 @@ bool check_golden(StationCheck& c) {
     return true;
   }
 
-  if (const std::string why = python_missing(c.python.python_bin); !why.empty()) return c.fail(step, why);
+  if (const std::string why = StationManager::python_missing(c.python.python_bin); !why.empty())
+    return c.fail(step, why);
   fs::path golden_script = c.repo_root / "protocol" / "golden.py";
   std::vector<std::string> golden_cmd = {c.python.python_bin.string(), golden_script.string(), c.dir.string()};
   // what the smoke test ran: a C++ station's module in the station host, or its native build

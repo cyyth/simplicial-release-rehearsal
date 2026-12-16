@@ -2,6 +2,8 @@
 
 #include "common.hpp"
 
+#include <atomic>
+
 namespace paperboat::core {
 
 using namespace station_manager_detail;
@@ -266,6 +268,7 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     }
   }
 
+  unregister_running_station(port);  // nothing listens on it now: a record left by a station that died is not an up one
   const std::string domain_name = is_prebuilt_wb ? "scratchpad" : dir.filename().string();
   // Flushed per line: when stdout is a pipe (the console, a log file) lines still come live.
   std::string last_error;  // the station's last `error: …` line: why it stopped, for the window waiting on it
@@ -337,9 +340,30 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     forget.keep = true;
     return 1;
   };
+  // One run of the station's process, and whether it came up in it: it registers itself once it serves (serve.cpp), and
+  // takes its record away when it ends, so a thread looks for the record while the process runs. A station that came
+  // up and later exits non-zero didn't fail to start, whatever `error:` line it printed on the way (#101).
+  bool came_up = false;
+  const auto run_once = [&](const std::vector<std::string>& args, const fs::path& cwd,
+                            const std::vector<std::pair<std::string, std::string>>& env) {
+    last_error.clear();
+    std::atomic<bool> up = false, over = false;
+    std::thread watch([&] {
+      while (!over && !up) {
+        std::error_code ec;
+        if (fs::exists(runtime_record_path(port), ec)) up = true;
+        else std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      }
+    });
+    const int code = ProcessRunner::run_stream(args, cwd, env, log_cb);
+    over = true;
+    watch.join();
+    came_up = up;
+    return code;
+  };
   // The station ended: failed when it said why, else by its exit code
   const auto stopped = [&](int code) {
-    if (code == 0 || last_error.empty()) return ended(code);
+    if (code == 0 || came_up || last_error.empty()) return ended(code);
     say_results();
     return failed(last_error, true);
   };
@@ -448,7 +472,7 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     }
     now_at("starting", "waiting");
     for (;;) {
-      const int code = ProcessRunner::run_stream(args, run_cwd, env, log_cb);
+      const int code = run_once(args, run_cwd, env);
       if (code != core::kRestartExit) return stopped(code);
       std::cout << "restarting " << shown << "…" << std::endl;
       if (!native) {  // its module again: built now if it went stale meanwhile
@@ -477,7 +501,7 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
               << std::endl;
     now_at("starting", "waiting");
     for (;;) {
-      const int code = ProcessRunner::run_stream(args, dir, env, log_cb);
+      const int code = run_once(args, dir, env);
       // a runtime paperboatd can't give (no backend, a broken podman): said, not waited on forever (a stop says nothing)
       if (code != core::kRestartExit) return stopped(code);
       std::cout << "restarting " << manifest.run << "…" << std::endl;

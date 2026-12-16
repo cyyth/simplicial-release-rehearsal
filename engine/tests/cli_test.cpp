@@ -2257,6 +2257,29 @@ TEST_CASE("paperboat open validates project file and station") {
   const std::string said = res14.stdout_text + res14.stderr_text;
   CHECK(said.find("no results written to somewhere") != std::string::npos);
   CHECK(said.find("no results written to somewhere") == said.rfind("no results written to somewhere"));
+  // a station that says why it stopped before it was up fails its start (the page says so); one that said an `error:` on
+  // the way, came up, and exited non-zero later didn't fail to start (#101)
+  const auto failed_start_on = [](const std::string& port) {
+    for (const auto& b : core::StationManager::list_starting_stations())
+      if (b.port == std::stoi(port) && b.state == "failed") return true;
+    return false;
+  };
+  const std::string early = port_for_run();
+  const auto res15 = core::ProcessRunner::run_sync(
+      {cli.string(), "run", valid_proj.string(), "--no-build", "--results", results.string(), "--port", early});
+  CHECK(res15.exit_code == 1);
+  CHECK(failed_start_on(early));
+  // the host's command line ends in --port <n>: the record it makes at that port is what a station that serves makes
+  script(
+      "echo 'error: stale' >&2\nport=$(echo \"$*\" | sed 's/.*--port \\([0-9]*\\).*/\\1/')\n"
+      "printf '{}' > \"$PAPERBOAT_RUNTIME_DIR/station-$port.json\"\nsleep 1\n"
+      "rm -f \"$PAPERBOAT_RUNTIME_DIR/station-$port.json\"\nexit 1");
+  const std::string late = port_for_run();
+  const auto res16 = core::ProcessRunner::run_sync(
+      {cli.string(), "run", valid_proj.string(), "--no-build", "--results", results.string(), "--port", late});
+  INFO(res16.stdout_text << res16.stderr_text);
+  CHECK(res16.exit_code == 1);
+  CHECK_FALSE(failed_start_on(late));
   auto res8 = core::ProcessRunner::run_sync({cli.string(), "open", valid_proj.string(), "--results", results.string()});
   CHECK(res8.exit_code == 2);
   CHECK(res8.stderr_text.find("--results needs a run that ends") != std::string::npos);

@@ -9,6 +9,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { missing, ROOT, sleep, startApp, tempDir, testEnv, waitFor } from "./harness.ts";
 
+/** The stand-in CLI's note (`echo "$*" > file`) is there and whole: the file exists a moment before its line is written (#509). */
+const noted = (file: string) => fs.existsSync(file) && fs.readFileSync(file, "utf8").endsWith("\n");
+
 test("open a flow, edit it, save it, reopen it; Manage runtimes…; Open example, its Copy", {
   skip: missing,
   timeout: 180_000,
@@ -137,7 +140,7 @@ test("open a flow, edit it, save it, reopen it; Manage runtimes…; Open example
     // Run › Manage runtimes…: the server asks the CLI for the Launcher on its Runtimes page (paperboat#69)
     await click(".menubar .menu-title", "Run");
     await click(".menu .menu-item", "Manage runtimes");
-    await waitFor("the CLI asked for the Launcher", () => fs.existsSync(launched), 6000);
+    await waitFor("the CLI asked for the Launcher", () => noted(launched), 6000);
     assert.equal(fs.readFileSync(launched, "utf8").trim(), "launcher --page runtimes");
 
     // Ctrl K, "Open example": the CLI's example is there, and Enter asks the CLI to open it (paperboat#72)
@@ -149,7 +152,7 @@ test("open a flow, edit it, save it, reopen it; Manage runtimes…; Open example
       `[...document.querySelectorAll(".search-row")].some((r) => r.textContent.includes("Open example: 09 Modular Synth"))`,
     );
     await key("Enter", "Enter", 13);
-    await waitFor("the CLI asked to open the example", () => fs.existsSync(opened), 6000);
+    await waitFor("the CLI asked to open the example", () => noted(opened), 6000);
     // in place, its Copy going to the page's folder (paperboat#75)
     assert.equal(
       fs.readFileSync(opened, "utf8").trim(),
@@ -167,7 +170,7 @@ test("open a flow, edit it, save it, reopen it; Manage runtimes…; Open example
       40000,
     );
     await click(".example-banner .key", "Copy to "); // the folder, as ~/… when it is in the home folder
-    await waitFor("the CLI asked to copy the example", () => fs.existsSync(copied), 6000);
+    await waitFor("the CLI asked to copy the example", () => noted(copied), 6000);
     assert.equal(
       fs.readFileSync(copied, "utf8").trim(),
       `example copy simplicial/09-modular-synth-cpp --to ${mine} --open --json`,
@@ -440,7 +443,7 @@ test("a window on a server `example open` started (PAPERBOAT_EXAMPLE) has the ba
     await run(`document.querySelector(".ws-path input").focus()`);
     await cmd("Input.insertText", { text: mine });
     await click(".ws-ask .key", "Open");
-    await waitFor("the CLI asked to copy the example", () => fs.existsSync(copied), 8000);
+    await waitFor("the CLI asked to copy the example", () => noted(copied), 8000);
     assert.equal(fs.readFileSync(copied, "utf8").trim(), `example copy simplicial/00-loop --to ${mine} --open --json`);
     await until("the copy's note", `document.body.innerText.includes("Copied to")`);
     assert.deepEqual(snapshot(root), before);

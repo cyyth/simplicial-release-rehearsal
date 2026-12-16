@@ -30,6 +30,7 @@ import {
   typeLine,
   useFocusMode,
   usePanelFit,
+  usePanelWidth,
   useScale,
   useShortcuts,
   useTheme,
@@ -144,7 +145,7 @@ import {
 import type { RunSettings, StationFlow, StationFlow0, StationRef } from "./protocol.ts";
 import type { Dialog as PageDialog } from "./state/dialogs.ts";
 import { drawersOf } from "./state/layout.ts";
-import { rowOf } from "./windowLayout.ts";
+import { LOOK_W, PAGES_MIN, rowOf, VARS_W } from "./windowLayout.ts";
 import { editLock, linkedLock, READ_ONLY, whyNoRun } from "./locks.ts";
 import { Review } from "./Review.tsx";
 import { ProjectNotice } from "./ProjectNotice.tsx";
@@ -779,10 +780,15 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const hid = (p: Pane) => hidden[mode].includes(p);
   // the panels as laid out: those the window has no room for folded, one opened again lying over the pages; every
   // show or hide of a side panel goes through it (Lookout's drawers, the Variables; the Board's drawer passes through)
+  // the side panels are sized by dragging their inner edge (the kit's Panel `onWidth`): their widths are kept in the
+  // browser, held to the window, and the fit counts them
+  const [varsW, setVarsW] = usePanelWidth("simplicial.variables", VARS_W, { mainMin: PAGES_MIN });
+  const [stationW, setStationW] = usePanelWidth("simplicial.station", LOOK_W.st ?? 380, { mainMin: PAGES_MIN });
+  const [flowW, setFlowW] = usePanelWidth("simplicial.flow", LOOK_W.fl ?? 480, { mainMin: PAGES_MIN });
   const fit = usePanelFit({
     hidden: Object.fromEntries(PANES[mode].map((p) => [p, hid(p)])),
     onHidden: (next) => dispatch({ type: "layout/panels", hidden: next }),
-    ...rowOf(mode, station),
+    ...rowOf(mode, station, { st: stationW, fl: flowW, r: varsW }),
   });
   const shut = (p: Pane) => !!fit.hidden[p];
   // Focus mode (Ctrl Shift F, View › Focus mode; paperboat-ui#67): every drawer of every view mode collapses (the
@@ -1021,8 +1027,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     },
     ...shot.commands,
   ];
-  // none while Save results is open: its dialog is modal (Ctrl R started a run behind it, simplicial#554)
-  useShortcuts(booted && !resultsAsk ? commands : []);
+  // none while Save results is open: the kit's Dialog is modal and the registry waits (Ctrl R started a run behind it, simplicial#554)
+  useShortcuts(booted ? commands : []);
 
   /** Quick add at a point: the cursor over the Flow, else a third down its middle; only where the Flow is in view. */
   const quickAdd = (at?: { x: number; y: number }) => {
@@ -1126,7 +1132,18 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     setLevel(shownLevel(n, nodes));
     window.setTimeout(() => void fitView({ nodes: [{ id }], duration: 300, maxZoom: 1.2, padding: 0.6 }), 520); // once the page has slid in
   };
-  const drawer = (p: Pane, on: boolean) => (on ? fit.panel(p) : {}); // a pane that is a side panel in this mode
+  // a pane that is a side panel in this mode; Lookout's Station and Flow are sized by their edge, the grid following
+  const drawer = (p: Pane, on: boolean) =>
+    on
+      ? {
+          ...fit.panel(p),
+          ...(p === "st"
+            ? { width: stationW, onWidth: setStationW, mainMin: PAGES_MIN, defaultWidth: LOOK_W.st }
+            : p === "fl"
+              ? { width: flowW, onWidth: setFlowW, mainMin: PAGES_MIN, defaultWidth: LOOK_W.fl }
+              : {}),
+        }
+      : {};
   const inert = (p: Page) => mode === "navigator" && p !== shownPage;
 
   return (
@@ -1271,7 +1288,22 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                     />
                   </div>
                 )}
-                <div className="pcol" hidden={showStart} style={{ "--i": pages.indexOf(shownPage) } as CSSProperties}>
+                <div
+                  className="pcol"
+                  hidden={showStart}
+                  style={
+                    {
+                      "--i": pages.indexOf(shownPage),
+                      // Lookout's drawers: the columns are the panels' widths (a hidden one is a slim bar: app.css)
+                      ...(mode === "lookout"
+                        ? {
+                            ...(shut("st") ? {} : { "--stw": `${stationW}px` }),
+                            ...(shut("fl") ? {} : { "--flw": `${flowW}px` }),
+                          }
+                        : {}),
+                    } as CSSProperties
+                  }
+                >
                   {station && (
                     <StationPanel
                       state={state}
@@ -1354,6 +1386,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
               </div>
               <Variables
                 {...fit.panel("r")}
+                width={varsW}
+                onWidth={setVarsW}
                 list={state.variables}
                 values={state.varValues}
                 error={state.varError}

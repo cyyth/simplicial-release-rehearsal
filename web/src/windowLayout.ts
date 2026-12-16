@@ -11,16 +11,25 @@ import type { Mode, Pane } from "./menus.ts";
 export const PAGES_MIN = 360,
   VARS_W = 312,
   LOOK_W: Partial<Record<Pane, number>> = { st: 380, fl: 480 };
+/** The side panels' open widths when the user sized them (the kit's Panel `onWidth`, usePanelWidth); else the defaults above. */
+export type PanelWidths = Partial<Record<"st" | "fl" | "r", number>>;
 export const GUTTER = 14;
 export const rowFixed = (mode: Mode, station: boolean) =>
   2 + 2 * GUTTER + (mode === "lookout" ? (station ? 2 : 1) * GUTTER : 0);
 
 /** The window's row for the kit's usePanelFit, in a view mode: its side panels' open widths (Lookout's drawers, the
- *  Station's only with a station; the Variables), the least the pages keep, the rest of the row, and the rail. */
-export const rowOf = (mode: Mode, station: boolean) => ({
+ *  Station's only with a station; the Variables; `widths` where the user sized them), the least the pages keep, the rest
+ *  of the row, and the rail. */
+export const rowOf = (mode: Mode, station: boolean, widths: PanelWidths = {}) => ({
   panels: {
-    ...(mode === "lookout" ? Object.fromEntries(Object.entries(LOOK_W).filter(([p]) => station || p !== "st")) : {}),
-    r: VARS_W,
+    ...(mode === "lookout"
+      ? Object.fromEntries(
+          Object.entries({ ...LOOK_W, ...widths }).filter(
+            ([p]) => (station || p !== "st") && (p === "st" || p === "fl"),
+          ),
+        )
+      : {}),
+    r: widths.r ?? VARS_W,
   },
   main: PAGES_MIN,
   fixed: rowFixed(mode, station),

@@ -5,7 +5,7 @@
 // (`paperboat.board:<station>`); a flow that has none, and has monitors it names, reads it, and it is removed when
 // that flow is saved.
 import { writeStored } from "@paperboatlab/ui";
-import type { BoardCard, Size } from "@paperboatlab/ui/board";
+import { type BoardCard, readLayout as readKitLayout, type Size } from "@paperboatlab/ui/board";
 import { useState } from "react";
 import type { BoardLayout, ParamValue } from "../protocol.ts";
 
@@ -31,45 +31,9 @@ export type Monitor = BoardCard & {
 /** Where the browser kept a station's layout before it moved into the flow file. */
 const browserKey = (station: string) => `paperboat.board:${station}`;
 
-const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-/** A whole number of cells, one or more. */
-const isCells = (v: unknown): v is number => isNumber(v) && Number.isInteger(v) && v >= 1;
-const isPair = (v: unknown, one: (n: unknown) => boolean = isNumber) =>
-  Array.isArray(v) && v.length === 2 && v.every(one);
-const SIZES = ["compact", "normal", "large", "xlarge"];
-const KINDS = ["section", "hline", "vline", "label", "console", "station", "controls"];
-const optional = (v: unknown, ok: (x: unknown) => boolean) => v === undefined || ok(v);
-
 /** The layout `raw` holds (a `board` key read from a file, or the browser's copy), or null when it is not one: the page
- *  must not draw from a shape the grid can't place (a span of 0, a decoration that is null, an instrument that is
- *  text). What it doesn't know (a field a later Simplicial added) it leaves be. */
-export function readLayout(raw: unknown): BoardLayout | null {
-  if (!isObject(raw)) return null;
-  const { columns, instruments, tabs, decorations } = raw;
-  if (!optional(columns, isNumber)) return null;
-  if (!optional(tabs, (t) => Array.isArray(t) && t.every((x) => typeof x === "string"))) return null;
-  const instrument = (i: unknown) =>
-    isObject(i) &&
-    typeof i.block === "string" &&
-    optional(i.size, (x) => typeof x === "string" && SIZES.includes(x)) &&
-    optional(i.at, (x) => isPair(x)) &&
-    optional(i.span, (x) => isPair(x, isCells)) &&
-    optional(i.tab, (x) => typeof x === "string") &&
-    optional(i.settings, isObject);
-  if (!optional(instruments, (l) => Array.isArray(l) && l.every(instrument))) return null;
-  const decoration = (d: unknown) =>
-    isObject(d) &&
-    typeof d.kind === "string" &&
-    KINDS.includes(d.kind) &&
-    isPair(d.at) &&
-    optional(d.text, (x) => typeof x === "string") &&
-    optional(d.span, (x) => isCells(x) || isPair(x, isCells)) &&
-    optional(d.style, (x) => x === "heading" || x === "note") &&
-    optional(d.tab, (x) => typeof x === "string");
-  if (!optional(decorations, (l) => Array.isArray(l) && l.every(decoration))) return null;
-  return raw as BoardLayout;
-}
+ *  must not draw from a shape the grid can't place. The kit's guard (paperboat-ui#397, moved from here). */
+export const readLayout: (raw: unknown) => BoardLayout | null = readKitLayout;
 
 /** The layout the browser kept for `station` before it moved into the flow file, for a flow whose monitors are
  *  `monitors` (block ids): only when it names at least one of them (the copy mirrored whichever flow was last open, so

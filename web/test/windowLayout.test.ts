@@ -12,6 +12,21 @@ test("Lookout's row: its drawers and their gaps; without a station, no Station d
   assert.deepEqual(rowOf("lookout", false), { panels: { fl: 480, r: 312 }, main: 360, fixed: 44, rail: 14 });
 });
 
+test("a width the user dragged to is what the fit counts, for the drawers and the Variables (the Station's only with one)", () => {
+  assert.deepEqual(rowOf("lookout", true, { st: 420, fl: 560, r: 340 }), {
+    panels: { st: 420, fl: 560, r: 340 },
+    main: 360,
+    fixed: 58,
+    rail: 14,
+  });
+  assert.deepEqual(rowOf("lookout", false, { st: 420, fl: 560 }).panels, { fl: 560, r: 312 });
+  assert.deepEqual(
+    rowOf("navigator", true, { st: 420, fl: 560, r: 340 }).panels,
+    { r: 340 },
+    "drawers only in Lookout",
+  );
+});
+
 test("Commander's row: the Board is under the pages, so only the Variables are beside them", () => {
   assert.deepEqual(rowOf("commander", false), { panels: { r: 312 }, main: 360, fixed: 30, rail: 14 });
 });

@@ -64,6 +64,7 @@ body { background: var(--surface-ground); color: var(--text); font: var(--size-s
 .win[data-mode="commander"].nost .pcol { grid-template-areas: "fl fl" "bd bd"; }
 /* Lookout: the Board fills the window, Station and Flow drawers at its sides that hide to slim bars (slide, never squeeze) */
 .win[data-mode="lookout"] .pcol { --stw: 380px; --flw: 480px; grid-template-columns: var(--stw) minmax(0, 1fr) var(--flw); grid-template-rows: minmax(0, 1fr); grid-template-areas: "st bd fl"; transition: grid-template-columns var(--slide); }
+.win[data-mode="lookout"] .pcol:has(.panel.resizing) { transition: none; }  /* the column follows the dragged edge at once */
 .win[data-mode="lookout"].hide-st .pcol { --stw: 38px; }
 .win[data-mode="lookout"].hide-fl .pcol { --flw: 38px; }
 .win[data-mode="lookout"].nost .pcol { grid-template-columns: minmax(0, 1fr) var(--flw); grid-template-areas: "bd fl"; }

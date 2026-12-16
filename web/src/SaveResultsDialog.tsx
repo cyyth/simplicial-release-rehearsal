@@ -4,11 +4,20 @@
 // kept them, every sample (saveResults.ts). Built from the kit's parts (simplicial#554): Dialog, Settings' rows and
 // Switch, the well and its error, ChoiceList, Pill; no stylesheet of its own. A name that is taken asks before it
 // replaces the file, Cancel the default; the engine answers that it is taken and replaces only when told to.
-import { useState } from "react";
-import { ChoiceList, Dialog, Key, Pill, SettingRow, SettingsSection, Switch } from "@paperboatlab/ui";
+import { useMemo, useRef, useState } from "react";
+import {
+  type Ask,
+  AskDialog,
+  ChoiceList,
+  Dialog,
+  Key,
+  Pill,
+  SettingRow,
+  SettingsSection,
+  Switch,
+} from "@paperboatlab/ui";
 import type { RunState } from "./engine.ts";
 import { carriesText, everyText, nameProblem, rangeText, resultsName, type ResultsChoice } from "./saveResults.ts";
-import { useModal } from "./modal.ts";
 import { HELP } from "./docs.ts";
 
 declare const __VERSION__: string;
@@ -43,7 +52,6 @@ export function SaveResultsDialog({
   onSave: (choice: ResultsChoice, replace: boolean) => Promise<void>;
   onClose: () => void;
 }) {
-  useModal();
   const [path, setPath] = useState(() => resultsName(flowPath));
   const [every, setEvery] = useState(!ask.monitor);
   const [picked, setPicked] = useState<string[]>(() => (ask.monitor ? [ask.monitor] : [...monitors]));
@@ -76,12 +84,26 @@ export function SaveResultsDialog({
       setBusy(false);
     }
   };
+  // the kit's confirm: a danger key, the focus on Cancel. One object while it is open, so it isn't opened again each render
+  const saving = useRef(save);
+  saving.current = save;
+  const replaceAsk = useMemo<Ask>(
+    () => ({
+      title: "Replace the file?",
+      note: `${path.trim()} is already in this folder or hub. Replacing it can't be undone.`,
+      ok: "Replace",
+      danger: true,
+      run: () => void saving.current(true),
+    }),
+    [path],
+  );
   const version = typeof __VERSION__ === "string" ? __VERSION__ : "";
   return (
     <>
       <Dialog
         help={HELP["run-controls"]}
         title="Save results"
+        focus='input[aria-label="Name"]'
         className="save-results"
         wide
         onClose={onClose}
@@ -108,8 +130,6 @@ export function SaveResultsDialog({
               size={30}
               value={path}
               spellCheck={false}
-              autoFocus
-              onFocus={(e) => e.target.select()}
               onChange={(e) => setPath(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void save()}
             />
@@ -142,25 +162,7 @@ export function SaveResultsDialog({
           </SettingRow>
         </SettingsSection>
       </Dialog>
-      {taken && (
-        <Dialog
-          title="Replace the file?"
-          wait
-          onClose={() => setTaken(false)}
-          actions={
-            <>
-              <Key kind="danger" onClick={() => void save(true)}>
-                Replace
-              </Key>
-              <Key shortcut="Esc" autoFocus onClick={() => setTaken(false)}>
-                Cancel
-              </Key>
-            </>
-          }
-        >
-          <p>{path.trim()} is already in this folder or hub. Replacing it can't be undone.</p>
-        </Dialog>
-      )}
+      {taken && <AskDialog ask={replaceAsk} onClose={() => setTaken(false)} />}
     </>
   );
 }

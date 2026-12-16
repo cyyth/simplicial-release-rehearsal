@@ -363,8 +363,9 @@ TEST_CASE("a package change: the toolkits it changed, by whom; any other change 
 // paperboat#663: Podman starting, failed or lacking its machine reaches every page.
 TEST_CASE("an engine event: what the page says in words, and a lease's why_native; no other news", "[packages]") {
   using paperboat::core::engine_event;
-  for (const char* name : {"engine.starting", "engine.started", "engine.start_failed", "engine.machine_missing",
-                           "engine.machine_made", "runtime.pull_failed", "packages.native_only", "runtime.emulated"}) {
+  for (const char* name :
+       {"engine.starting", "engine.started", "engine.start_failed", "engine.machine_missing", "engine.machine_made",
+        "runtime.pulling", "runtime.pull_failed", "packages.native_only", "runtime.emulated"}) {
     const json e = {{"event", name}, {"engine", "podman"}};
     CHECK(engine_event(e) == e);
   }

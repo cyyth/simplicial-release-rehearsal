@@ -432,9 +432,9 @@ std::optional<json> toolkit_change(const json& event, const std::vector<std::str
 
 std::optional<json> engine_event(const json& event) {
   if (!event.is_object() || !event.contains("event") || !event["event"].is_string()) return std::nullopt;
-  static const std::set<std::string> said = {"engine.starting",        "engine.started",      "engine.start_failed",
-                                             "engine.machine_missing", "engine.machine_made", "runtime.pull_failed",
-                                             "packages.native_only",   "runtime.emulated"};
+  static const std::set<std::string> said = {"engine.starting",        "engine.started",       "engine.start_failed",
+                                             "engine.machine_missing", "engine.machine_made",  "runtime.pulling",
+                                             "runtime.pull_failed",    "packages.native_only", "runtime.emulated"};
   const std::string name = event["event"];
   if (said.contains(name)) return event;
   // a lease's `why_native` comes with the runtime's start; most starts say nothing of it

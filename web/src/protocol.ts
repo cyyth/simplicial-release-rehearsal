@@ -1035,7 +1035,7 @@ export type ServerMsg =
   }
   | {
     type: "engine.event";
-    /** paperboatd's event: `event` is its name (`engine.starting`, `engine.started`, `engine.start_failed`, `engine.machine_missing`, `engine.machine_made`, `runtime.pull_failed`, `runtime.emulated`, `packages.native_only`, `runtime.started` with a `why_native`), the other fields are its own (docs/control.md of Paperboat). */
+    /** paperboatd's event: `event` is its name (`engine.starting`, `engine.started`, `engine.start_failed`, `engine.machine_missing`, `engine.machine_made`, `runtime.pulling`, `runtime.pull_failed`, `runtime.emulated`, `packages.native_only`, `runtime.started` with a `why_native`), the other fields are its own (docs/control.md of Paperboat). */
     event: {
       event: string;
       /** `machine.progress`: a line the machine's making printed. */

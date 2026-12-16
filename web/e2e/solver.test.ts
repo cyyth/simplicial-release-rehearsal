@@ -9,7 +9,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { choose, missing, type Page, sleep, STATION } from "./harness.ts";
-import { onStation, openNotch, scopePicture, sineOn, skip, skipScratch, TOOLKITS, timedRun } from "./solverStation.ts";
+import {
+  onStation,
+  openNotch,
+  scopePicture,
+  sineOn,
+  skip,
+  skipScratch,
+  TOOLKITS,
+  timedRun,
+  wholeRunPicture,
+} from "./solverStation.ts";
 
 test("changing rtol changes the plotted trace", { skip, timeout: 180_000 }, () =>
   onStation("solver", async (page, shot) => {
@@ -54,7 +64,7 @@ test(
       );
       const fast = await timedRun(page);
       assert.ok(fast < 5, `20 s of sim time ran in ${fast} s`);
-      const end = await scopePicture(page);
+      const end = await wholeRunPicture(page);
       await until("the replay's line", `document.querySelector('.notch-full [role=slider]')`);
       await openNotch(page);
       const now = () =>
@@ -166,7 +176,7 @@ test(
         "back to the run's end",
         `Number(document.querySelector('.notch-full [role=slider]').getAttribute("aria-valuenow")) === 20`,
       );
-      assert.equal(await scopePicture(page), end);
+      assert.equal(await wholeRunPicture(page), end, "the run's end draws as it did before the replay");
       assert.equal(
         await run<string>(`document.querySelector('.notch-full [aria-label="Replay speed"]').dataset.value`),
         "10",

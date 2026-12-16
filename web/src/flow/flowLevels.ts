@@ -3,7 +3,7 @@
 
 import { useReactFlow, type Viewport } from "@xyflow/react";
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
-import { ownKeys } from "@paperboatlab/ui";
+import { dialogOpen, ownKeys } from "@paperboatlab/ui";
 import { isLevel, levelPath } from "./groups.ts";
 import type { FlowNode, Wire } from "./flowModel.ts";
 
@@ -54,6 +54,7 @@ export function useFlowLevels(
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (
+        dialogOpen() ||
         ownKeys(t) ||
         (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable))
       )

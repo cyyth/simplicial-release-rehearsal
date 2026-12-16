@@ -949,6 +949,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
             for (const f of files) await writeShot(shotRoot, f.path, f.data);
           }
         : null,
+    // what is there: the name offered is free, and a file that is there isn't replaced without asking
+    existing: shotRoot ? async () => (await listHub(shotRoot)).map((e) => e.path) : undefined,
     notify: notes.show,
   });
   const commands = [

@@ -66,6 +66,27 @@ export async function scopePicture(page: Page) {
   }
   return last;
 }
+/** The Scope's picture of the whole run with its labels' room measured afresh: zoomed in, then A (autoscale). The wider
+ *  labels of a replay keep their room until the span changes, so without this two pictures of one run can differ by a few
+ *  pixels of margin. */
+export async function wholeRunPicture(page: Page) {
+  const drawn = await scopePicture(page); // to the end first
+  const over = await page.still(`document.querySelector(".pg-board .scope .u-over")`);
+  assert.ok(over, "the Scope's plot");
+  await page.cmd("Input.dispatchMouseEvent", {
+    type: "mouseWheel",
+    x: over[0],
+    y: over[1],
+    deltaX: 0,
+    deltaY: -400,
+    modifiers: 2, // Ctrl
+  });
+  assert.notEqual(await scopePicture(page), drawn, "the wheel zooms in");
+  await page.run(`document.querySelector(".pg-board .scope").focus()`);
+  await page.key("a", "KeyA", 65);
+  await page.run(`document.activeElement?.blur()`);
+  return scopePicture(page);
+}
 /** The run notch open with its focus in, which holds it open (Ctrl ., or focus moved into it when it is open already). */
 export async function openNotch(page: Page) {
   const held = `document.querySelector(".notch[data-open]") && document.activeElement?.closest(".notch-content")`;

@@ -1,7 +1,7 @@
 // The page's own keys, beside the registry's shortcuts (menus.ts): Esc cancels a run, else leaves a replay; `/` is quick
 // add; F1 opens the docs (docs.ts). Only once nothing else took the key: a field, the menus and the command search, the
-// run notch's Esc closing it.
-import { ownKeys, typing } from "@paperboatlab/ui";
+// run notch's Esc closing it; and none but F1 behind a dialog.
+import { dialogOpen, ownKeys, typing } from "@paperboatlab/ui";
 import { useEffect, useRef } from "react";
 import { f1Key } from "./docs.ts";
 
@@ -30,7 +30,7 @@ export function usePageKeys(s: PageKeyState, act: Record<PageKey, () => void>) {
   const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
   onKey.current = (e: KeyboardEvent) => {
     const k = pageKey(e, s);
-    if (!k) return;
+    if (!k || dialogOpen()) return;
     e.preventDefault();
     act[k]();
   };

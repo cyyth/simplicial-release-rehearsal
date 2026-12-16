@@ -281,7 +281,7 @@ fs::path hostile(const std::string& name, const std::string& alloc, const std::s
   const std::string catalog = json{{"abi", 1}, {"templates", {tk::plugin_wire::template_json(t)}}}.dump();
   std::string data;
   char hex[4];
-  for (const unsigned char c : catalog) std::snprintf(hex, sizeof hex, "\\%02x", c), data += hex;
+  for (const char c : catalog) std::snprintf(hex, sizeof hex, "\\%02x", static_cast<unsigned char>(c)), data += hex;
   const std::string n = std::to_string(catalog.size());
   // every call keeps the result's place at 800 ({pointer, size}): read there when `extra` exports
   // pb_plugin_result_slot; a call that sets $strict makes pb_plugin_result and pb_plugin_result_size trap after it

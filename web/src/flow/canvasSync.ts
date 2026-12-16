@@ -2,6 +2,7 @@
 // since this same station did; linked blocks that follow station objects; and wires that lost a block or a port.
 
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { useNodesInitialized } from "@xyflow/react";
 import type { EngineState } from "../engine.ts";
 import { resolveBlocks, syncLinked, withoutLooseWires, type FlowNode, type Wire } from "./flowModel.ts";
 import { fromGraph, toGraph } from "./flowGraph.ts";
@@ -54,6 +55,17 @@ export function useCanvasSync(
   const current = useRef({ nodes, edges });
   current.current = { nodes, edges };
 
+  // The view is fitted to what was loaded once its blocks are all measured. A fit asked for any sooner is made
+  // with the first block that measures itself (a subsystem's card does at once), and shows that block alone.
+  // This comes before the load, so the measurements of the blocks it replaces don't count as the new ones'.
+  const measured = useNodesInitialized();
+  const unfitted = useRef(false);
+  useEffect(() => {
+    if (!measured || !unfitted.current) return;
+    unfitted.current = false;
+    fitView();
+  }, [measured, fitView]);
+
   // Linked blocks follow the station: one per object that spawns one.
   useEffect(() => {
     setNodes((ns) => syncLinked(ns, state.station, state.objects, state.blocks));
@@ -82,6 +94,6 @@ export function useCanvasSync(
     setNodes(r.nodes);
     setEdges(r.edges);
     canvas.current = r.canvas;
-    requestAnimationFrame(() => fitView());
-  }, [state.loaded, state.opened, state.blocks, state.engine, setNodes, setEdges, fitView]);
+    unfitted.current = r.nodes.length > 0; // an empty flow has nothing to fit, and the first block added stays put
+  }, [state.loaded, state.opened, state.blocks, state.engine, setNodes, setEdges]);
 }

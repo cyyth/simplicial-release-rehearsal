@@ -103,12 +103,12 @@ jobs:
         with: { subject-path: "simplicial-*.tar.gz" }
 
   # the release as a user installs it, with the newest paperboat and apps: nothing is published until its journeys
-  # pass (paperboat-examples journeys/), so a failure stops the release here
+  # pass (paperboat journeys/), so a failure stops the release here
   journeys:
     needs: tarball
     permissions: { contents: read }
-    uses: paperboatlab/paperboat-examples/.github/workflows/journeys.yml@550172750f1cc620e364a1ebe8436d86efc7ddf8
-    with: { app: simplicial, artifacts: release, ref: 550172750f1cc620e364a1ebe8436d86efc7ddf8 }  # the same pin: the specs that go with the workflow
+    uses: paperboatlab/paperboat/.github/workflows/journeys.yml@4bf406979d187aa393404972a1ada1f6f70e3507
+    with: { app: simplicial, artifacts: release, ref: 4bf406979d187aa393404972a1ada1f6f70e3507 }  # the same pin: the specs that go with the workflow
 
   # the six-platform proof (#257): the parity fixtures' modules bit for bit in paperboat-station on Linux and macOS,
   # x86_64 and arm64 (Windows: paperboat#3); nothing is published unless every platform gives the same bits

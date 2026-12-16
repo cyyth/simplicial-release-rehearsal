@@ -444,6 +444,13 @@ int ProcessRunner::run_detached(const std::vector<std::string>& args, const fs::
 
 bool ProcessRunner::is_alive(int pid) {
   if (pid <= 0) return false;
+  // a child of ours that exited and nobody waited for (a zombie) still takes signals. Looked at, never reaped
+  // (WNOWAIT): its exit status stays for whoever waits for it, and its pid for whoever signals it later. The code is
+  // read, as macOS also answers for a child that is only stopped (simplicial#599).
+  siginfo_t child{};
+  if (waitid(P_PID, static_cast<id_t>(pid), &child, WEXITED | WNOHANG | WNOWAIT) == 0 && child.si_pid == pid &&
+      (child.si_code == CLD_EXITED || child.si_code == CLD_KILLED || child.si_code == CLD_DUMPED))
+    return false;
   return kill(pid, 0) == 0;
 }
 

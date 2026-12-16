@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #ifndef _WIN32
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -55,8 +56,7 @@ bool wait_for(const std::function<bool()>& done, std::chrono::milliseconds limit
   return true;
 }
 
-// A long-lived process that is not our child, as a station is not the child of the `paperboat stop` that ends it
-// (a zombie child would still look alive). `own_group`: it leads a process group of its own. Returns its pid.
+// A long-lived process that is not our child, as a station is not the child of the `paperboat stop` that ends it. `own_group`: it leads a process group of its own. Returns its pid.
 int daemon_sleeper(bool own_group) {
 #ifdef _WIN32
   (void)own_group;
@@ -162,6 +162,32 @@ TEST_CASE("process: run_detached logs to a file, and a detached process can be f
 }
 
 #ifndef _WIN32
+// A child that exited stays a zombie until its parent waits for it, and nobody waits for a detached one: `check` took a
+// station that had exited for a running one (simplicial#599). Asking takes nothing from whoever does wait: the exit
+// status stays, and so does the pid, which no new process gets while the zombie has it.
+TEST_CASE("process: a child that has exited is not alive, and its exit status is still there to read") {
+  const int pid = ProcessRunner::run_detached({"sh", "-c", "exit 7"});
+  REQUIRE(pid > 0);
+  CHECK(wait_for([&] { return !ProcessRunner::is_alive(pid); }));
+  CHECK_FALSE(ProcessRunner::is_alive(pid));
+  CHECK(ProcessRunner::kill_pid(pid, 15, 1000));  // nothing left to stop
+  int status = 0;
+  REQUIRE(::waitpid(pid, &status, 0) == pid);
+  CHECK(WIFEXITED(status));
+  CHECK(WEXITSTATUS(status) == 7);
+  CHECK_FALSE(ProcessRunner::is_alive(pid));
+
+  // one that is only stopped (Ctrl-Z) is alive
+  const int stopped = ProcessRunner::run_detached(sleeper(30));
+  REQUIRE(stopped > 0);
+  ::kill(stopped, SIGSTOP);
+  std::this_thread::sleep_for(200ms);
+  CHECK(ProcessRunner::is_alive(stopped));
+  ::kill(stopped, SIGKILL);
+  CHECK(wait_for([&] { return !ProcessRunner::is_alive(stopped); }));
+  ::waitpid(stopped, nullptr, 0);
+}
+
 // The page server runs the CLI (`package install`, a build that can take minutes) with run_stream. Its child held a copy
 // of every socket the server had open, so a connection the server had answered and closed stayed open while the CLI ran:
 // the browser sent its next request on it, and nothing ever answered (#282: the install's progress never showed). A

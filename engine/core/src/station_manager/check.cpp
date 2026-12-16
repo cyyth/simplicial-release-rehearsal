@@ -426,6 +426,8 @@ bool check_smoke(StationCheck& c) {
 
   fs::path log_path = StationManager::runtime_dir() / ("smoke-" + std::to_string(smoke_port) + ".log");
   made_runtime_dir();
+  std::error_code ec;
+  fs::remove(log_path, ec);  // an earlier check's, on the same port: a failure quotes this station's words only
 
   auto smoke_env = run_env(manifest, {});
   const int station_pid = ProcessRunner::run_detached(launch_cmd, c.dir, smoke_env, log_path);

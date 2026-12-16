@@ -56,7 +56,8 @@ class ProcessRunner {
                           const std::vector<std::pair<std::string, std::string>>& env = {},
                           const std::filesystem::path& log_file = {});
 
-  // Check if a process PID is currently alive.
+  // Check if a process PID is currently alive. A child of ours that has exited is not, though nobody has waited for it
+  // yet; it is left as it is (its exit status, its pid) for whoever does.
   static bool is_alive(int pid);
 
   // Terminate a process: sends SIGTERM, waits up to timeout_ms, escalates to SIGKILL if still alive.

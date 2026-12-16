@@ -519,6 +519,43 @@ TEST_CASE("StationManager check_station says when it has no Python to run the pr
   fs::remove_all(tmp_dir, ec);
 }
 
+// simplicial#599: the station is the check's own child, so once it exits it is a zombie, which counted as running: the
+// check waited minutes for its port. Its log was added to, so the reason came after those of every earlier check.
+TEST_CASE("simplicial check says at once why a station exited, in its own words only") {
+  const fs::path tmp_dir = fs::temp_directory_path() / "pb_test_check_exited";
+  const fs::path dir = tmp_dir / "station", run = tmp_dir / "run";
+  std::error_code ec;
+  fs::remove_all(tmp_dir, ec);
+  fs::create_directories(dir, ec);
+  fs::create_directories(run, ec);
+  std::ofstream(dir / "station.toml")
+      << "[station]\nformat = 0\nname = \"exits\"\nlanguage = \"python\"\nrun = \"station.py\"\n";
+  std::ofstream(dir / "station.py") << "# never run: there is no paperboatd to give it a Python\n";
+  // the whole PATH: a Python, which is only looked for (nothing answers it could test), and no paperboatd
+  fs::create_directories(tmp_dir / "bin", ec);
+  std::ofstream(tmp_dir / "bin" / "python3") << "#!/bin/sh\nexit 0\n";
+  fs::permissions(tmp_dir / "bin" / "python3", fs::perms::owner_all, ec);
+  std::ofstream(dir / "descriptor.toml") << "domain = \"exits\"\nimport = [\"math\"]\n";
+  for (int port = 18765; port <= 18999; ++port)  // the check takes one of these
+    std::ofstream(run / ("smoke-" + std::to_string(port) + ".log")) << "an earlier check's station\n";
+
+  const auto res = core::ProcessRunner::run_sync({PAPERBOAT_TEST_CLI, "check", dir.string()}, tmp_dir,
+                                                 {{"PAPERBOAT_RUNTIME_DIR", run.string()},
+                                                  {"PAPERBOAT_HOME", (tmp_dir / "home").string()},
+                                                  {"PATH", (tmp_dir / "bin").string()},
+                                                  {"PAPERBOAT_PYTHON", ""},
+                                                  {"PAPERBOATD", ""}},
+                                                 std::chrono::seconds(30));
+  const std::string said = res.stdout_text + res.stderr_text;
+  INFO(said);
+  CHECK_FALSE(res.timed_out);
+  CHECK_FALSE(res.ok());
+  CHECK_THAT(said, ContainsSubstring("station failed to start on port"));
+  CHECK_THAT(said, ContainsSubstring("error: paperboatd not found"));
+  CHECK_THAT(said, !ContainsSubstring("an earlier check's station"));
+  fs::remove_all(tmp_dir, ec);
+}
+
 TEST_CASE("a Mac's python3 that is Apple's stub is not run, and is missing when xcode-select -p fails") {
   const fs::path tmp_dir = fs::temp_directory_path() / "pb_test_apple_python_stub";
   std::error_code ec;

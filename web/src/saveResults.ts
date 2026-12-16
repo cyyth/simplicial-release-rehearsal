@@ -57,15 +57,24 @@ export function resultsName(flowPath: string | null | undefined): string {
   return `runs/${name || "results"}.pbr`;
 }
 
+/** The longest a file or folder name is on the disks the engine writes to, in bytes. */
+const MAX_NAME = 255;
+
 /** A name it takes: a path in the hub or folder (no `..`, not absolute), ending in .pbr. "" when it is fine. */
 export function nameProblem(path: string): string {
   const p = path.trim();
   if (!p) return "Give it a name";
-  if (!/\.pbr$/i.test(p)) return "A results file's name ends in .pbr";
+  // the engine takes `.pbr` only as it is written (a `.PBR` passed here and was refused there, #574)
+  if (!/\.pbr$/.test(p)) return "A results file's name ends in .pbr";
   if (p.includes("\\")) return "Folders are named with /";
   if (p.startsWith("/") || /^[a-z]:/i.test(p) || p.split("/").some((part) => part === ".." || part === ""))
     return "A path in this folder or hub";
   if (p.split("/").some((part) => part.startsWith("."))) return "Not a hidden name";
+  // a folder the engine keeps out of a hub or folder's files, whatever case a disk folds to
+  if (p.split("/").some((part) => part.toLowerCase() === "node_modules")) return "Not in a node_modules folder";
+  // a name of a disk is at most 255 bytes (what a letter takes in UTF-8 counts)
+  if (p.split("/").some((part) => new TextEncoder().encode(part).length > MAX_NAME))
+    return "Names have at most 255 bytes";
   return "";
 }
 

@@ -35,13 +35,27 @@ test("the name it offers, and the names it takes", () => {
   assert.equal(resultsName("flows/motor-control.psf"), "runs/motor-control.pbr");
   assert.equal(resultsName(null), "runs/results.pbr");
   assert.equal(nameProblem("runs/motor-step.pbr"), "");
-  assert.equal(nameProblem("motor.PBR"), "");
+  assert.match(nameProblem("runs/motor.PBR"), /\.pbr/, "the engine takes .pbr as it is written");
   assert.match(nameProblem(""), /name/);
   assert.match(nameProblem("runs/motor.csv"), /\.pbr/);
   assert.match(nameProblem("../motor.pbr"), /in this folder/);
   assert.match(nameProblem("/tmp/motor.pbr"), /in this folder/);
   assert.match(nameProblem("runs//motor.pbr"), /in this folder/);
   assert.match(nameProblem("runs/.motor.pbr"), /hidden/);
+});
+
+test("names the engine would refuse with words of its own are refused here first (#574)", () => {
+  assert.match(nameProblem("node_modules/motor.pbr"), /node_modules/);
+  assert.match(nameProblem("runs/Node_Modules/motor.pbr"), /node_modules/);
+  assert.equal(nameProblem("runs/node_modules_old.pbr"), "");
+  // a name of 255 bytes is the longest a disk takes; the engine writes it (its temporary name is short), a byte more not
+  assert.equal(nameProblem(`runs/${"x".repeat(251)}.pbr`), "");
+  assert.match(nameProblem(`runs/${"x".repeat(252)}.pbr`), /255 bytes/);
+  assert.equal(nameProblem(`${"d".repeat(255)}/m.pbr`), "");
+  assert.match(nameProblem(`${"d".repeat(256)}/m.pbr`), /255 bytes/);
+  // bytes, not letters: 2 bytes each
+  assert.match(nameProblem(`runs/${"é".repeat(126)}.pbr`), /255 bytes/);
+  assert.equal(nameProblem(`runs/${"é".repeat(125)}.pbr`), "");
 });
 
 test("a backslash is no folder mark: the engine would name a file with it (#554 S6)", () => {

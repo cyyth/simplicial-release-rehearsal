@@ -768,6 +768,11 @@ TEST_CASE("Save results asks before it replaces a file, refuses a read-only one 
   // a new name: written, as a zip
   CHECK(save("runs%2Fa.pbr").starts_with("HTTP/1.1 200"));
   CHECK(text(file).starts_with("PK"));
+  // a name of 255 bytes, the longest a disk takes: its temporary name is no longer than that (#574)
+  const std::string longest = std::string(251, 'x') + ".pbr";
+  CHECK(save("runs%2F" + longest).starts_with("HTTP/1.1 200"));
+  CHECK(text(root / "ws" / "runs" / longest).starts_with("PK"));
+  fs::remove(root / "ws" / "runs" / longest);
   // the same name again: it says the file is there and writes nothing, whether `replace` is absent or false
   {
     std::ofstream(file, std::ios::binary | std::ios::trunc) << "an earlier run";

@@ -106,7 +106,7 @@ export function SaveResultsDialog({
         focus='input[aria-label="Name"]'
         className="save-results"
         wide
-        onClose={onClose}
+        onClose={() => !busy && onClose()}
         foot={why ? <span className="field-error">{why}</span> : undefined}
         actions={
           <>
@@ -115,7 +115,9 @@ export function SaveResultsDialog({
                 Save
               </Key>
             </span>
-            <Key onClick={onClose}>Cancel</Key>
+            <Key disabled={busy} onClick={onClose}>
+              Cancel
+            </Key>
           </>
         }
       >

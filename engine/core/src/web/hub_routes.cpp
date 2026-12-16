@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -245,7 +246,9 @@ ix::HttpResponsePtr results_save(const Ask& a) {
   };
   if (const auto refusal = taken()) return refusal;
   paperboat::pbr::ResultsSubset subset;
-  const fs::path writing = file->parent_path() / ("." + file->filename().string() + ".zipping");
+  // a short name beside the file, not its own name with more: a file of 247 to 255 bytes could not be written (#574)
+  const fs::path writing =
+      file->parent_path() / ("." + std::to_string(std::hash<std::string>{}(file->filename().string())) + ".zipping");
   try {
     if (const json monitors = body.value("monitors", json()); monitors.is_array()) {
       std::vector<std::string> kept;

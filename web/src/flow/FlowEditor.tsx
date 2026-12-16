@@ -32,6 +32,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type Dispatch,
@@ -71,7 +72,7 @@ import {
   type FlowNode,
   type Wire,
 } from "./flowModel.ts";
-import { commentedOutIds, iconWireCounts, routeCanvasWires } from "./flowWires.ts";
+import { commentedOutIds, iconWireCounts, routeCache, wholePixels } from "./flowWires.ts";
 import { Boundary, GroupBox } from "./Groups.tsx";
 import { display, isFrame, isLevel, type GroupData, type GroupNode } from "./groups.ts";
 import { useLitWires } from "./litWires.ts";
@@ -357,12 +358,11 @@ export function FlowEditor({
     setEdges,
     screenToFlowPosition,
   );
-  const geometry = useStore((st) => nodeGeometry(st.nodeLookup));
+  const geometry = useStore((st) => wholePixels(nodeGeometry(st.nodeLookup)));
   // `geometry` stands for the lookup, which React Flow changes in place
-  const wireRoutes = useMemo(
-    () => routeCanvasWires(store.getState().nodeLookup, shown.edges),
-    [shown.edges, geometry, store],
-  );
+  const routing = useRef(routeCache()).current;
+  const [, askAgain] = useReducer((n: number) => n + 1, 0);
+  const wireRoutes = routing.routes(store.getState().nodeLookup, shown.edges, geometry, askAgain);
   const setBends = useMemo(
     () =>
       lock
@@ -393,6 +393,7 @@ export function FlowEditor({
                       <CommentedOutContext.Provider value={commentedOut}>
                         <div
                           className={`flow-canvas${lock ? " locked" : ""}`}
+                          data-wire-passes={routing.passes}
                           ref={wrap}
                           onMouseOver={follow}
                           onMouseLeave={unlit}

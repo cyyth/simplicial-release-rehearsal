@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
-import { cdpCalls, sleep, stopAll, waitFor } from "./harness.ts";
+import { browserEnd, cdpCalls, knowBrowser, sleep, stopAll, waitFor } from "./harness.ts";
 
 test("a call the browser answers resolves with its answer; one it doesn't fails, naming it", async () => {
   const sent: string[] = [];
@@ -26,6 +26,25 @@ test("the browser closing fails every call in flight", async () => {
   calls.closed();
   await assert.rejects(a, /closed its connection/);
   await assert.rejects(b, /closed its connection/);
+});
+
+test("the message of a call the browser left says how its process ended, and what it said (#241)", async () => {
+  const calls = cdpCalls(() => {});
+  const a = calls.cmd("Page.navigate", { url: "about:blank" });
+  calls.closed(" (it was killed by SIGKILL). It said:\nout of memory");
+  await assert.rejects(a, /closed its connection \(it was killed by SIGKILL\)\. It said:\nout of memory/);
+  assert.equal(await browserEnd(1), "", "a browser it doesn't know says nothing more");
+  // a process killed by a signal, and one that is still there
+  const dying = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  knowBrowser(2, dying, () => "Fatal: no memory\n");
+  await sleep(200);
+  const was = browserEnd(2);
+  dying.kill("SIGKILL");
+  assert.equal(await was, " (it was killed by SIGKILL). It said:\nFatal: no memory");
+  const alive = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  knowBrowser(3, alive, () => "");
+  assert.equal(await browserEnd(3, 50), " (its process is still running)");
+  alive.kill();
 });
 
 test("stopAll ends every process, one that ignores SIGTERM too, and returns once they have ended", async () => {

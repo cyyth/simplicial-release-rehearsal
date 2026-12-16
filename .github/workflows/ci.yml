@@ -100,6 +100,12 @@ jobs:
       - run: npm ci && npm run build
       - run: npm run e2e
         timeout-minutes: 20  # each test has its own limit (--test-timeout), and a file ends with its tests (--test-force-exit)
+      # when a test lost its browser (#241): the harness says how Chromium ended and what it said; this is what the runner says
+      - name: What the runner says of a lost browser
+        if: ${{ failure() }}
+        run: |
+          free -m || true
+          sudo dmesg 2>/dev/null | grep -i -E 'out of memory|oom|killed process|chrom' | tail -n 40 || true
       # the toolkits' docs (malachite#358): a Malachite hub made from every built-in package's catalog, each block drawn
       # with its catalog's ports (it fails on one that isn't), then exported and checked as an app's docs are, by
       # Malachite's docs action on a build of Malachite at a pinned commit

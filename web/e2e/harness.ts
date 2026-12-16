@@ -86,10 +86,11 @@ export function cdpCalls(send: (message: string) => void, ms = CMD_MS) {
       w.done(m);
       return true;
     },
-    closed: () => {
+    /** `how`: what is known of why (how the browser's process ended, what it said), after the message. */
+    closed: (how = "") => {
       for (const [id, w] of waiting) {
         waiting.delete(id);
-        w.fail(new Error("the browser closed its connection"));
+        w.fail(new Error(`the browser closed its connection${how}`));
       }
     },
   };
@@ -101,6 +102,9 @@ export const port = () => 20000 + Math.floor(Math.random() * 10000);
 
 // each browser spawnBrowser started, by its DevTools port: what it said on stderr, for connect to tell why it didn't start
 const browsers = new Map<number, { child: ChildProcess; said: () => string }>();
+/** Keeps a browser's process and what it said, for browserEnd and connect to tell what became of it. */
+export const knowBrowser = (debug: number, child: ChildProcess, said: () => string) =>
+  void browsers.set(debug, { child, said });
 
 // what a browser's message carries of its stderr: the first words (where a FATAL line is) and the last (the end of a
 // stack dump), when it said more than both
@@ -112,6 +116,17 @@ const SAID_TAIL = 2000;
 export function howEnded(k: ChildProcess) {
   if (k.signalCode !== null) return ` (it was killed by ${k.signalCode})`;
   return k.exitCode !== null ? ` (it exited with ${k.exitCode})` : "";
+}
+
+/** How the browser on DevTools port `debug` ended, and the last it said on stderr, for the message of a call it left
+ *  unanswered; it waits a moment for the process to end, as its connection closes first. Nothing for a browser it
+ *  doesn't know. */
+export async function browserEnd(debug: number, wait = 1500) {
+  const b = browsers.get(debug);
+  if (!b) return "";
+  await exited(b.child, wait);
+  const said = b.said().trim();
+  return `${howEnded(b.child) || " (its process is still running)"}${said ? `. It said:\n${said}` : ""}`;
 }
 
 /** A page over CDP: evaluate, wait for, type, press. */
@@ -153,7 +168,8 @@ export async function connect(debug: number) {
     if (!calls.receive(m) && m.method === "Runtime.exceptionThrown")
       errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
   };
-  ws.onclose = () => calls.closed();
+  // a browser that went away says how it did (a killed one, an OOM kill, no exit code: #241), once its process has ended
+  ws.onclose = () => void browserEnd(debug).then((how) => calls.closed(how));
   const cmd = calls.cmd;
   // what the page says when a wait fails: an open dialog's words first (they come late in the page's text), then the
   // page's own
@@ -312,10 +328,9 @@ export function spawnBrowser(tmp: string, debug: number) {
     if (first.length < SAID_HEAD + SAID_TAIL) first = (first + d).slice(0, SAID_HEAD + SAID_TAIL);
     last = (last + d).slice(-SAID_TAIL);
   });
-  browsers.set(debug, {
-    child,
-    said: () => (all <= SAID_HEAD + SAID_TAIL ? first : `${first.slice(0, SAID_HEAD)}\n[...]\n${last}`),
-  });
+  knowBrowser(debug, child, () =>
+    all <= SAID_HEAD + SAID_TAIL ? first : `${first.slice(0, SAID_HEAD)}\n[...]\n${last}`,
+  );
   return child;
 }
 

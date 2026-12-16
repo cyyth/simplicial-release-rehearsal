@@ -3477,3 +3477,63 @@ TEST_CASE(
     CHECK_THAT(on_clock.by_node.at("g").back().second, WithinAbs(2 * (3 - 0.5), 1e-6));
   }
 }
+
+// paperboat#663: the engine's news goes to the page as `engine.event`; Podman's machine is made only when the page asks
+// (`engine.machine`), each line of the command a `machine.progress`, its end a `machine.done`.
+TEST_CASE("engine.event reaches the page; engine.machine makes the machine on the key and says each line and the end",
+          "[session]") {
+  namespace fs = std::filesystem;
+  const core::Station station{.engine = "test", .catalog = &rig::catalog(), .run = {.real_time = false}};
+  std::mutex mutex;
+  std::vector<json> sent;
+  core::Session session(station, [&](const std::string& text) {
+    std::lock_guard lock(mutex);
+    receive(sent, text);
+  });
+  const auto events = [&](const char* name) {
+    std::lock_guard lock(mutex);
+    std::vector<json> out;
+    for (const json& m : sent)
+      if (m.value("type", "") == "engine.event" && m["event"].value("event", "") == name) out.push_back(m["event"]);
+    return out;
+  };
+  const auto wait_for = [&](const char* name) {
+    for (int i = 0; i < 200 && events(name).empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    return events(name);
+  };
+  session.engine_event({{"event", "engine.starting"}, {"engine", "podman"}});
+  REQUIRE(events("engine.starting").size() == 1);
+  CHECK(events("engine.starting")[0]["engine"] == "podman");
+  // nothing makes the machine unasked: a machine_missing event is only said
+  session.engine_event({{"event", "engine.machine_missing"}, {"engine", "podman"}});
+  CHECK(events("machine.progress").empty());
+
+  const fs::path dir = fs::temp_directory_path() / ("pb-machine-" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  const fs::path cli = dir / "paperboat";
+  std::ofstream(cli) << "#!/bin/sh\n[ \"$*\" = \"runtime machine init\" ] || exit 2\n"
+                        "echo \"Downloading the machine image (936 MB)\"\n[ -n \"$FAKE_MACHINE_FAIL\" ] && "
+                        "{ echo \"paperboat: no network\" >&2; exit 1; }\necho \"The machine is ready\"\n";
+  fs::permissions(cli, fs::perms::owner_all);
+  ::setenv("PAPERBOAT_BIN", cli.c_str(), 1);
+  session.on_message(json{{"type", "engine.machine"}}.dump());
+  const auto done = wait_for("machine.done");
+  REQUIRE(done.size() == 1);
+  CHECK(done[0]["ok"] == true);
+  const auto lines = events("machine.progress");
+  REQUIRE(lines.size() == 2);
+  CHECK(lines[0]["line"] == "Downloading the machine image (936 MB)");
+  CHECK(lines[1]["line"] == "The machine is ready");
+
+  // failed: its last line is why
+  ::setenv("FAKE_MACHINE_FAIL", "1", 1);
+  session.on_message(json{{"type", "engine.machine"}}.dump());
+  for (int i = 0; i < 200 && events("machine.done").size() < 2; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  ::unsetenv("FAKE_MACHINE_FAIL");
+  ::unsetenv("PAPERBOAT_BIN");
+  REQUIRE(events("machine.done").size() == 2);
+  CHECK(events("machine.done")[1]["ok"] == false);
+  CHECK(events("machine.done")[1]["error"] == "paperboat: no network");
+  fs::remove_all(dir);
+}

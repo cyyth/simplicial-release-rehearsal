@@ -1680,6 +1680,50 @@
       "required": ["type", "name"],
       "additionalProperties": false
     },
+    "engine.event": {
+      "type": "object",
+      "description": "What the engine that runs sessions and stations said of itself (paperboat#663), as paperboatd sent it: Podman starting or failed to start, its virtual machine missing or made, a failed pull, a runtime run emulated, a lease that runs natively and why. Sent to every page, which says each once; the machine's own progress lines (`machine.progress`, with `line`) and its end (`machine.done`, with `ok` and `error?`) go only to the page that asked with `engine.machine`.",
+      "properties": {
+        "type": {
+          "const": "engine.event"
+        },
+        "event": {
+          "type": "object",
+          "description": "paperboatd's event: `event` is its name (`engine.starting`, `engine.started`, `engine.start_failed`, `engine.machine_missing`, `engine.machine_made`, `runtime.pull_failed`, `runtime.emulated`, `packages.native_only`, `runtime.started` with a `why_native`), the other fields are its own (docs/control.md of Paperboat).",
+          "properties": {
+            "event": {
+              "type": "string"
+            },
+            "line": {
+              "type": "string",
+              "description": "`machine.progress`: a line the machine's making printed."
+            },
+            "ok": {
+              "type": "boolean",
+              "description": "`machine.done`: whether the machine was made."
+            },
+            "error": {
+              "type": "string",
+              "description": "`machine.done` with `ok` false: why, as the command said it; `engine.start_failed`: why it didn't start."
+            }
+          },
+          "required": ["event"]
+        }
+      },
+      "required": ["type", "event"],
+      "additionalProperties": false
+    },
+    "engine.machine": {
+      "type": "object",
+      "description": "Make Podman's virtual machine (`paperboat runtime machine init`), on the user's key: the station never makes it by itself. Answered with `engine.event`s: `machine.progress` for each line the command prints, then `machine.done`.",
+      "properties": {
+        "type": {
+          "const": "engine.machine"
+        }
+      },
+      "required": ["type"],
+      "additionalProperties": false
+    },
     "toolkit.versions": {
       "type": "object",
       "description": "Fetch available release versions for an optional toolkit.",
@@ -1755,7 +1799,8 @@
             "frame",
             "log",
             "toolkits.status",
-            "analysis.result"
+            "analysis.result",
+            "engine.event"
           ]
         }
       },
@@ -2083,6 +2128,18 @@
           "then": {
             "$ref": "#/$defs/analysis.result"
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "engine.event"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/engine.event"
+          }
         }
       ],
       "description": "Every message a station sends."
@@ -2106,7 +2163,8 @@
             "toolkit.update",
             "toolkit.uninstall",
             "analysis.request",
-            "workspace"
+            "workspace",
+            "engine.machine"
           ]
         }
       },
@@ -2265,6 +2323,18 @@
           },
           "then": {
             "$ref": "#/$defs/workspace"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "engine.machine"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/engine.machine"
           }
         }
       ],

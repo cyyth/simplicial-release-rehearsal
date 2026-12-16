@@ -258,13 +258,18 @@ std::string StationManager::fmu_refusal(const fs::path& dir, const fs::path& pst
          from;
 }
 
-std::string StationManager::paperboat_version() {
+fs::path StationManager::paperboat_cli() {
   fs::path cli;
   if (const char* bin = std::getenv("PAPERBOAT_BIN"); bin && *bin)
     cli = fs::path(bin).has_parent_path() ? fs::path(bin) : on_path(bin);
   else cli = on_path(kPaperboat);
   std::error_code ec;
-  if (cli.empty() || !fs::is_regular_file(cli, ec)) return {};
+  return !cli.empty() && fs::is_regular_file(cli, ec) ? cli : fs::path{};
+}
+
+std::string StationManager::paperboat_version() {
+  const fs::path cli = paperboat_cli();
+  if (cli.empty()) return {};
   const auto r = ProcessRunner::run_sync({cli.string(), "--version"}, {}, {}, std::chrono::seconds(20));
   if (!r.ok()) return {};
   // "paperboat 0.4.0" or "paperboat 0.5.0-dev": its last word

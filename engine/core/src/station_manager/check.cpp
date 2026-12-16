@@ -337,6 +337,32 @@ bool check_catalog(StationCheck& c) {
   return true;
 }
 
+// Why the Python that smoke_test.py and golden.py run with isn't there, else empty. A check runs them on this computer
+// (a container's Python can't reach the station's port on 127.0.0.1, paperboat#563), so with no python3 on the PATH, no
+// virtualenv of the station's and no PAPERBOAT_PYTHON, it has nothing to run them with: say so, not a bare exit 127.
+std::string python_missing(const fs::path& python) {
+  std::error_code ec;
+  if (python.has_parent_path()) {
+    if (fs::is_regular_file(python, ec)) return {};
+    return "the Python named for the check (" + python.string() +
+           ") isn't a file. Install Python 3, or set PAPERBOAT_PYTHON to one";
+  }
+  if (const char* path = std::getenv("PATH")) {
+    std::stringstream dirs(path);
+    for (std::string dir; std::getline(dirs, dir, kPathSep);) {
+      if (dir.empty()) continue;
+#ifdef _WIN32
+      if (fs::is_regular_file(fs::path(dir) / (python.string() + ".exe"), ec)) return {};
+#endif
+      if (fs::is_regular_file(fs::path(dir) / python, ec)) return {};
+    }
+  }
+  return "no " + python.string() +
+         " was found, and this station has no environment of its own (no .venv in its folder) to run the protocol "
+         "tests in. `simplicial check` runs them with the Python on this computer: install Python 3, or set "
+         "PAPERBOAT_PYTHON to one";
+}
+
 // Stage 3: the station started (from its module in the station host, natively, or in a runtime) answers the protocol
 // smoke test. It keeps running for the golden stage, and stops when the check ends.
 bool check_smoke(StationCheck& c) {
@@ -346,6 +372,7 @@ bool check_smoke(StationCheck& c) {
   const auto t_start = std::chrono::steady_clock::now();
 
   c.python = StationManager::prepare_python_env(c.repo_root, c.dir);
+  if (const std::string why = python_missing(c.python.python_bin); !why.empty()) return c.fail(step, why);
   // a C++ station runs in the station host, from its module (paperboat#301); natively when it has a reason
   // (native_reason) or no station host is installed, as above
   if (manifest.language == "cpp" &&
@@ -449,6 +476,7 @@ bool check_golden(StationCheck& c) {
     return true;
   }
 
+  if (const std::string why = python_missing(c.python.python_bin); !why.empty()) return c.fail(step, why);
   fs::path golden_script = c.repo_root / "protocol" / "golden.py";
   std::vector<std::string> golden_cmd = {c.python.python_bin.string(), golden_script.string(), c.dir.string()};
   // what the smoke test ran: a C++ station's module in the station host, or its native build

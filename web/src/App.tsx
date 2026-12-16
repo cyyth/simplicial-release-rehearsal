@@ -28,6 +28,7 @@ import {
   exampleLine,
   examplePackage,
   typeLine,
+  useEngineNotices,
   useFocusMode,
   usePanelFit,
   usePanelWidth,
@@ -42,6 +43,7 @@ import {
   type Toast,
 } from "@paperboatlab/ui";
 import { useUndo } from "@paperboatlab/ui/canvas";
+import { engineListen, makeMachine } from "./engineNotices.ts";
 import { useScreenshot } from "@paperboatlab/ui/annotate";
 import {
   Morph,
@@ -191,8 +193,16 @@ const ISSUES = "https://github.com/paperboatlab/simplicial/issues/new";
 const FIT: FitViewOptions = { padding: { top: "32px", left: "32px", right: "32px", bottom: "56px" }, maxZoom: 1.2 }; // clear of the canvas tools
 
 export function App({ settings: loaded }: { settings: LoadedSettings }) {
-  const { state, send, log, open: openFlow, replay } = useEngine(URL_);
+  const { state, send, subscribe, log, open: openFlow, replay } = useEngine(URL_);
   const notes = useToasts();
+  // Podman starting, failing or lacking its machine, and a lease that runs natively (paperboat#663): said once, as toasts
+  const engineEvents = useMemo(() => engineListen(subscribe), [subscribe]);
+  useEngineNotices(engineEvents, {
+    show: notes.show,
+    dismiss: notes.dismiss,
+    app: "simplicial",
+    makeMachine: () => makeMachine(subscribe, send),
+  });
   // a toolkit changed anywhere (paperboat#258): Restart station loads its new blocks
   const restartStation = useCallback(() => send({ type: "station.restart" }), [send]);
   useNews(state, notes.show, restartStation);

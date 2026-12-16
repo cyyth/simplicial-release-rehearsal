@@ -1032,6 +1032,19 @@ export type ServerMsg =
     /** The analysis's own shape, read by its toolkit's panel. */
     result?: unknown;
     error?: string;
+  }
+  | {
+    type: "engine.event";
+    /** paperboatd's event: `event` is its name (`engine.starting`, `engine.started`, `engine.start_failed`, `engine.machine_missing`, `engine.machine_made`, `runtime.pull_failed`, `runtime.emulated`, `packages.native_only`, `runtime.started` with a `why_native`), the other fields are its own (docs/control.md of Paperboat). */
+    event: {
+      event: string;
+      /** `machine.progress`: a line the machine's making printed. */
+      line?: string;
+      /** `machine.done`: whether the machine was made. */
+      ok?: boolean;
+      /** `machine.done` with `ok` false: why, as the command said it; `engine.start_failed`: why it didn't start. */
+      error?: string;
+    };
   };
 
 /** Every message the UI sends. */
@@ -1110,4 +1123,7 @@ export type ClientMsg =
     type: "workspace";
     /** The folder's absolute path on this computer; null on the Start page (no folder open): they read nothing. */
     folder: string | null;
+  }
+  | {
+    type: "engine.machine";
   };

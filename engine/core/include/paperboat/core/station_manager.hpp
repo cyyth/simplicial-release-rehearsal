@@ -213,6 +213,8 @@ class StationManager {
   static constexpr const char* kMinPaperboat = "0.5.0";
   // The paperboat CLI's version ($PAPERBOAT_BIN, else on the PATH: `paperboat --version`), or empty without one
   static std::string paperboat_version();
+  // The paperboat CLI ($PAPERBOAT_BIN, else on the PATH), or empty without one
+  static std::filesystem::path paperboat_cli();
   // Whether `version` (x.y.z[-pre]) is `minimum` or newer; a pre-release counts as its release
   static bool at_least(std::string_view version, std::string_view minimum);
   // The FMU a C++ station runs, named for a person (fmu/<name>.fmu, or the one its sources load from

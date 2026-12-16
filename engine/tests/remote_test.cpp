@@ -360,6 +360,23 @@ TEST_CASE("a package change: the toolkits it changed, by whom; any other change 
   CHECK_FALSE(toolkit_change({{"event", "runtime.exited"}}, {"toolkit"}));
 }
 
+// paperboat#663: Podman starting, failed or lacking its machine reaches every page.
+TEST_CASE("an engine event: what the page says in words, and a lease's why_native; no other news", "[packages]") {
+  using paperboat::core::engine_event;
+  for (const char* name : {"engine.starting", "engine.started", "engine.start_failed", "engine.machine_missing",
+                           "engine.machine_made", "runtime.pull_failed", "packages.native_only", "runtime.emulated"}) {
+    const json e = {{"event", name}, {"engine", "podman"}};
+    CHECK(engine_event(e) == e);
+  }
+  const json native = {{"event", "runtime.started"}, {"runtime", "python"}, {"why_native", "no machine"}};
+  CHECK(engine_event(native) == native);
+  CHECK_FALSE(engine_event({{"event", "runtime.started"}, {"runtime", "python"}, {"why_native", ""}}));  // every start
+  CHECK_FALSE(engine_event({{"event", "runtime.exited"}}));
+  CHECK_FALSE(engine_event({{"event", "packages.changed"}}));
+  CHECK_FALSE(engine_event(json::array()));
+  CHECK_FALSE(engine_event({{"event", 3}}));
+}
+
 TEST_CASE("the station follows a running paperboatd: subscribes, and passes each toolkit change on", "[packages]") {
   namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / ("simplicial-watch-" + std::to_string(::getpid()));

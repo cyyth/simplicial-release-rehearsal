@@ -430,8 +430,23 @@ std::optional<json> toolkit_change(const json& event, const std::vector<std::str
   return change;
 }
 
-PackageWatch::PackageWatch(std::function<void(const json&)> on_change)
-    : thread_([on_change = std::move(on_change)](std::stop_token stop) {
+std::optional<json> engine_event(const json& event) {
+  if (!event.is_object() || !event.contains("event") || !event["event"].is_string()) return std::nullopt;
+  static const std::set<std::string> said = {"engine.starting",        "engine.started",      "engine.start_failed",
+                                             "engine.machine_missing", "engine.machine_made", "runtime.pull_failed",
+                                             "packages.native_only",   "runtime.emulated"};
+  const std::string name = event["event"];
+  if (said.contains(name)) return event;
+  // a lease's `why_native` comes with the runtime's start; most starts say nothing of it
+  const auto given = [&](const char* key) {
+    return event.contains(key) && event[key].is_string() && !event[key].get<std::string>().empty();
+  };
+  if (name == "runtime.started" && (given("why_native") || given("emulated"))) return event;
+  return std::nullopt;
+}
+
+PackageWatch::PackageWatch(std::function<void(const json&)> on_change, std::function<void(const json&)> on_engine)
+    : thread_([on_change = std::move(on_change), on_engine = std::move(on_engine)](std::stop_token stop) {
         const auto kinds = used_kinds();
         const auto rest = [&] {  // a few seconds, ended early by the stop
           for (int i = 0; i < 30 && !stop.stop_requested(); ++i) std::this_thread::sleep_for(100ms);
@@ -462,6 +477,12 @@ PackageWatch::PackageWatch(std::function<void(const json&)> on_change)
                   } catch (const std::exception& ex) {
                     std::cerr << "simplicial: a package change: " << ex.what() << '\n';
                   }
+                if (on_engine)
+                  if (auto said = engine_event(e)) try {
+                      on_engine(*said);
+                    } catch (const std::exception& ex) {
+                      std::cerr << "simplicial: an engine event: " << ex.what() << '\n';
+                    }
               }
             }
           ::close(fd);
@@ -681,7 +702,7 @@ void RemoteRuntime::drop(const Instance& instance) noexcept {
 
 struct RemoteRuntime::State {};
 RemoteRuntime::RemoteRuntime(std::string, fs::path, std::string) : state_(nullptr) {
-  throw std::runtime_error("Julia and Python stations need Linux or macOS for now");
+  throw std::runtime_error("Julia and Python stations need Linux or macOS; Windows has no runtime for them");
 }
 RemoteRuntime::~RemoteRuntime() = default;
 void RemoteRuntime::end() noexcept {}

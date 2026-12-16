@@ -41,6 +41,9 @@ class Session {
   /** A toolkit was installed, updated or removed anywhere (paperboat#258; `change` is toolkit_change's): the toolkits
    *  as they are now, with what changed, so the page offers a station restart. */
   void toolkits_changed(const json& change);
+  /** The engine said something of itself (paperboat#663; `event` is engine_event's, as paperboatd sent it): the page
+   *  says it once, in its toasts. */
+  void engine_event(const json& event);
   /** The socket is gone: every later send is dropped. */
   void close();
 

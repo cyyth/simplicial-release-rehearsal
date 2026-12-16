@@ -13,6 +13,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "paperboat/core/process.hpp"
 #include "paperboat/core/said.hpp"
 #include "paperboat/core/server.hpp"
 #include "paperboat/core/station_manager.hpp"
@@ -115,6 +116,8 @@ struct Session::State {
   std::string busy_toolkit;
   std::string busy_action;
   std::jthread toolkit_task;
+  std::jthread machine_task;  // `engine.machine`: Podman's machine being made
+  bool making_machine = false;  // guarded by toolkit_mutex
 
   // Samples go out in batches (pb, signals): one `signals` message per 30 ms holds every sample
   // taken in that time, instead of a message each (a run as fast as it can sent ~19,000 a second
@@ -160,6 +163,7 @@ struct Session::State {
     // close found by it deferred this teardown), before the batch and its mutex go.
     run = {};
     toolkit_task = {};
+    machine_task = {};
     flusher = {};
     std::lock_guard lock(out);
   }
@@ -305,6 +309,8 @@ void Session::toolkits_changed(const json& change) {
   state_->emit({{"type", "toolkits.status"}, {"toolkits", state_->current_toolkits()}, {"changed", change}});
 }
 
+void Session::engine_event(const json& event) { state_->emit({{"type", "engine.event"}, {"event", event}}); }
+
 void Session::send_message(const json& message) { state_->emit(message); }
 
 bool Session::on_own_thread() const {
@@ -333,6 +339,7 @@ struct Session::State::Messages {
   void station_restart(const json& msg);
   void toolkit_change(const json& msg);
   void toolkit_versions(const json& msg);
+  void engine_machine(const json& msg);
 };
 
 // A message that isn't what it says (a field of the wrong type) is refused, never fatal: an exception
@@ -665,6 +672,43 @@ void Session::State::Messages::toolkit_change(const json& msg) {
   });
 }
 
+// `engine.machine`: Podman's virtual machine made, on the user's key (never otherwise): `paperboat runtime machine init`
+// on a thread of its own, each line it prints sent back as a `machine.progress`, and at its end a `machine.done`.
+void Session::State::Messages::engine_machine(const json& /*msg*/) {
+  auto& s = state;
+  const auto say_event = [&s](json event) { s.emit({{"type", "engine.event"}, {"event", std::move(event)}}); };
+  {
+    std::lock_guard lock(s.toolkit_mutex);
+    if (s.machine_task.joinable() && s.making_machine) return;  // one at a time: its lines are coming
+    s.making_machine = true;
+  }
+  s.machine_task = std::jthread([&s, say_event](std::stop_token stop) {
+    const std::filesystem::path cli = StationManager::paperboat_cli();
+    std::string last_error;
+    int code = 127;
+    if (!cli.empty()) {
+      code = ProcessRunner::run_stream(
+          {cli.string(), "runtime", "machine", "init"}, {}, {},
+          [&](std::string_view, std::string_view line) {
+            if (line.empty()) return;
+            last_error = std::string(line);
+            say_event({{"event", "machine.progress"}, {"line", std::string(line)}});
+          },
+          stop, /*background=*/true);
+    }
+    json done = {{"event", "machine.done"}, {"ok", code == 0}};
+    if (code != 0)
+      done["error"] = cli.empty()          ? "paperboat isn't installed, or isn't on the PATH (PAPERBOAT_BIN)"
+                      : last_error.empty() ? "paperboat runtime machine init failed (exit " + std::to_string(code) + ")"
+                                           : last_error;
+    {
+      std::lock_guard lock(s.toolkit_mutex);
+      s.making_machine = false;
+    }
+    say_event(done);
+  });
+}
+
 void Session::State::Messages::toolkit_versions(const json& /*msg*/) {
   auto& s = state;
   std::thread([&s]() { s.emit_toolkits(/*busy_name=*/{}, /*busy_state=*/{}, /*fetch_versions=*/true); }).detach();
@@ -685,6 +729,7 @@ void Session::on_message(const std::string& text) try {
       {"toolkit.install", &State::Messages::toolkit_change},
       {"toolkit.uninstall", &State::Messages::toolkit_change},
       {"toolkit.versions", &State::Messages::toolkit_versions},
+      {"engine.machine", &State::Messages::engine_machine},
   };
   const json msg = json::parse(text, nullptr, /*allow_exceptions=*/false);
   const std::string type = msg.is_object() ? msg.value("type", "") : "";

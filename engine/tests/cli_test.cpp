@@ -487,6 +487,38 @@ TEST_CASE("StationManager check_station checks solver setting and solver api det
   fs::remove_all(tmp_dir, ec);
 }
 
+TEST_CASE("StationManager check_station says when it has no Python to run the protocol tests with, not exit 127") {
+  const fs::path tmp_dir = fs::temp_directory_path() / "pb_test_check_no_python";
+  std::error_code ec;
+  fs::remove_all(tmp_dir, ec);
+  fs::create_directories(tmp_dir / "bin", ec);
+  std::ofstream(tmp_dir / "station.toml")
+      << "[station]\nformat = 0\nname = \"no-python\"\nlanguage = \"python\"\nrun = \"server.py\"\n";
+  std::ofstream(tmp_dir / "server.py") << "# dummy\n";
+  std::ofstream(tmp_dir / "descriptor.toml") << "domain = \"no-python\"\nimport = [\"math\"]\n";
+  // a computer with no python3: an empty folder is its whole PATH, and nothing names another Python
+  const char* path = std::getenv("PATH");
+  const std::string was_path = path ? path : "";
+  const char* named = std::getenv("PAPERBOAT_PYTHON");
+  const std::string was_named = named ? named : "";
+  ::setenv("PATH", (tmp_dir / "bin").c_str(), 1);
+  ::unsetenv("PAPERBOAT_PYTHON");
+  const auto res = core::StationManager::check_station(tmp_dir, /*fast=*/false);
+  ::setenv("PATH", was_path.c_str(), 1);
+  if (named) ::setenv("PAPERBOAT_PYTHON", was_named.c_str(), 1);
+
+  CHECK_FALSE(res.ok);
+  REQUIRE_FALSE(res.errors.empty());
+  CHECK_THAT(res.errors.back(), ContainsSubstring("no python3 was found"));
+  CHECK_THAT(res.errors.back(), ContainsSubstring("no environment of its own"));
+  CHECK_THAT(res.errors.back(), ContainsSubstring("PAPERBOAT_PYTHON"));
+  CHECK_THAT(res.errors.back(), !ContainsSubstring("127"));
+  REQUIRE_FALSE(res.steps.empty());
+  CHECK(res.steps.back().name == "smoke");
+  CHECK_FALSE(res.steps.back().ok);
+  fs::remove_all(tmp_dir, ec);
+}
+
 TEST_CASE("StationManager check_station handles broken descriptor with line accuracy") {
   const fs::path tmp_dir = fs::temp_directory_path() / "pb_test_broken_desc";
   std::error_code ec;

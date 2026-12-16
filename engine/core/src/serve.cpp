@@ -80,6 +80,16 @@ struct Server::State {
     for (Session* session : targets) session->toolkits_changed(change);
   }
 
+  // paperboatd's engine news (Podman starting, its machine missing…): every page says it once
+  void engine_event(const json& event) {
+    std::vector<Session*> targets;
+    {
+      std::lock_guard lock(mutex);
+      for (auto& [id, session] : sessions) targets.push_back(session.get());
+    }
+    for (Session* session : targets) session->engine_event(event);
+  }
+
   void broadcast_remote() {
     std::vector<Session*> targets;
     json message;
@@ -203,7 +213,8 @@ std::string Server::start() {
   StationManager::register_running_station(rb);
   // a toolkit installed, updated or removed anywhere: each page hears it and offers a restart (paperboat#258)
   state_->packages =
-      std::make_unique<PackageWatch>([s = state_.get()](const json& change) { s->toolkits_changed(change); });
+      std::make_unique<PackageWatch>([s = state_.get()](const json& change) { s->toolkits_changed(change); },
+                                     [s = state_.get()](const json& event) { s->engine_event(event); });
 
   set_restart_handler([this] {
     StationManager::unregister_running_station(state_->port);

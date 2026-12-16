@@ -495,6 +495,21 @@ int cmd_optimize(const std::vector<std::string_view>& args) {
 }
 #endif
 
+// A --port from the command line: digits only, 1 to 65535. std::stoi threw on "x" and on 99999999999, and the CLI ended in
+// an uncaught exception (#191); this says what is wrong instead. `out` is left alone when it isn't.
+bool take_port(std::string_view text, int& out) {
+  int n = 0;
+  bool ok = !text.empty() && text.size() <= 5;
+  for (const char c : text) ok = ok && c >= '0' && c <= '9';
+  if (ok) n = std::stoi(std::string(text));
+  if (!ok || n < 1 || n > 65535) {
+    std::cerr << "error: --port takes a port number, 1 to 65535, not \"" << text << "\"\n";
+    return false;
+  }
+  out = n;
+  return true;
+}
+
 // `host <dir> [options]`: a Julia or Python station's process (remote.cpp), as run_station starts it.
 int cmd_host(const std::vector<std::string_view>& args) {
   if (args.empty() || args[0].starts_with("-")) {
@@ -531,7 +546,7 @@ int cmd_run(const std::vector<std::string_view>& args) {
   for (std::size_t i = 0; i < args.size(); ++i) {
     auto a = args[i];
     if (a == "--port" && i + 1 < args.size()) {
-      opts.port = std::stoi(std::string(args[++i]));
+      if (!take_port(args[++i], opts.port)) return 1;
     } else if (a == "--run") {
       opts.run = true;  // headless: the starter graph once, as `paperboat check` reads it
     } else if (a == "--no-build") {
@@ -619,7 +634,7 @@ int cmd_open(const std::vector<std::string_view>& args) {
     if (a == "--run") {
       run_headless = true;
     } else if (a == "--port" && i + 1 < args.size()) {
-      port = std::stoi(std::string(args[++i]));
+      if (!take_port(args[++i], port)) return 1;
     } else if (a == "--run") {
       opts.run = true;  // headless: the starter graph once, as `paperboat check` reads it
     } else if (a == "--no-build") {
@@ -978,7 +993,7 @@ int cmd_restart(const std::vector<std::string_view>& args) {
   core::StationRunOptions opts;
   for (std::size_t i = 0; i < args.size(); ++i) {
     if (args[i] == "--port" && i + 1 < args.size()) {
-      opts.port = std::stoi(std::string(args[++i]));
+      if (!take_port(args[++i], opts.port)) return 1;
     }
   }
   return core::StationManager::restart_station(target, opts) ? 0 : 1;
@@ -1017,7 +1032,7 @@ int cmd_web(const std::vector<std::string_view>& args) {
 
   for (std::size_t i = 1; i < args.size(); ++i) {
     if (args[i] == "--port" && i + 1 < args.size()) {
-      port = std::stoi(std::string(args[++i]));
+      if (!take_port(args[++i], port)) return 1;
     } else if (args[i] == "--folder" && i + 1 < args.size()) {
       folder = std::string(args[++i]);
     } else if (args[i] == "--host" && i + 1 < args.size()) {

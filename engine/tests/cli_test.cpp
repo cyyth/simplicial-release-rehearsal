@@ -2092,6 +2092,29 @@ fs::path find_cli() {
 }
 }  // namespace
 
+TEST_CASE("a --port that is not a port number is an error, not an uncaught exception (#191)") {
+  const fs::path cli = find_cli();
+  REQUIRE(fs::is_regular_file(cli));
+  const std::vector<std::vector<std::string>> commands = {{"web", "start"},
+                                                          {"web", "restart"},
+                                                          {"web", "stop"},
+                                                          {"restart", "no_such_station"},
+                                                          {"open", "no_such_file.psf"}};
+  for (const auto& command : commands) {
+    for (const std::string port : {"x", "99999999999", "0", "70000", "-1", "80x", ""}) {
+      auto args = command;
+      args.insert(args.begin(), cli.string());
+      args.insert(args.end(), {"--port", port});
+      const auto r = core::ProcessRunner::run_sync(args);
+      INFO(command[0] << " " << command.back() << " --port '" << port << "'");
+      // a plain error exit: not the abort an uncaught std::invalid_argument ends in (SIGABRT, 134 or -6)
+      CHECK(r.exit_code == 1);
+      CHECK(r.stderr_text.find("--port takes a port number") != std::string::npos);
+      CHECK(r.stderr_text.find("terminate") == std::string::npos);
+    }
+  }
+}
+
 TEST_CASE("paperboat open validates project file and station") {
   const fs::path cli = find_cli();
   REQUIRE(fs::is_regular_file(cli));

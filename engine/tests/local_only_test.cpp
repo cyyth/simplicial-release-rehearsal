@@ -453,6 +453,7 @@ TEST_CASE("the page server makes a package from the folder's files, installs it 
       << "  \"package make taken\") echo 'a package folder taken is already there' >&2; exit 2 ;;\n"
       << "  \"package list --json\") echo '[{\"name\":\"control\",\"version\":\"1.2.0\",\"source\":\"index:paperboat-index\",\"hub\":null}]' ;;\n"
       << "  \"package make given\") echo '{\"name\":\"given\",\"folder\":\"/x/given\",\"files\":[],\"addons\":[],\"installed\":{\"name\":\"given\",\"version\":\"2.0.0\",\"source\":\"index:paperboat-index\",\"hub\":null}}' ;;\n"
+      << "  \"package make dotted\") echo '{\"name\":\"dotted\",\"folder\":\"/x/folder/./dotted/\",\"files\":[],\"addons\":[]}' ;;\n"
       << "  \"package make control\") echo '{\"name\":\"control\",\"folder\":\"/x/control\",\"files\":[],\"addons\":[]}' ;;\n"
       << "  \"package make mytools\") case \"$*\" in *--dry-run*) echo '{\"name\":\"mytools\",\"folder\":\"/x/mytools\",\"files\":[],\"addons\":[]}' ;;\n"
       << "    *) echo '{\"name\":\"mytools\",\"folder\":\"" << (root / "out" / "mytools").string()
@@ -479,6 +480,11 @@ TEST_CASE("the page server makes a package from the folder's files, installs it 
                 R"({"name":"mytools","files":["lib/tank.pss","lib/level controller.pss"],"dry":true})");
   CHECK(dry.starts_with("HTTP/1.1 200"));
   CHECK(body_of(dry).find(R"("folder":"/x/mytools")") != std::string::npos);
+  // the folder as the CLI worked it out, with a `./` in it (#356): said as it is typed, without
+  const std::string dotted =
+      answer_of(port, "POST", "/__paperboat/package/make", R"({"name":"dotted","files":["lib/tank.pss"],"dry":true})");
+  CHECK(dotted.starts_with("HTTP/1.1 200"));
+  CHECK(json::parse(body_of(dotted), nullptr, false).value("folder", "") == "/x/folder/dotted");
   // the name taken: the package of that name you have (package list's row), for the dialog's warning; none, null
   CHECK(json::parse(body_of(dry), nullptr, false).value("installed", json(0)).is_null());
   const json control = json::parse(body_of(answer_of(port, "POST", "/__paperboat/package/make",
@@ -576,6 +582,8 @@ TEST_CASE("the page server makes a package from the folder's files, installs it 
                     level = (root / "lib" / "level controller.pss").string();
   CHECK(lines == std::vector<std::string>{
                      "package make mytools " + tank + " " + level + " --dry-run --json",
+                     "package list --json",
+                     "package make dotted " + tank + " --dry-run --json",
                      "package list --json",
                      "package make control " + tank + " --dry-run --json",
                      "package list --json",

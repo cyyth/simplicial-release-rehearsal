@@ -226,6 +226,12 @@ ix::HttpResponsePtr package_route(const std::string& path, const ix::HttpRequest
     const auto r = ProcessRunner::run_sync(argv, {}, {}, std::chrono::seconds(60));
     json out = r.ok() ? json::parse(r.stdout_text, nullptr, false) : json();
     if (!out.is_object()) return cli_said(r);
+    if (out.contains("folder") &&
+        out["folder"].is_string()) {  // as the user would type it: no `./`, no trailing slash (#356)
+      fs::path at = fs::path(out["folder"].get<std::string>()).lexically_normal();
+      if (!at.has_filename() && at.has_parent_path()) at = at.parent_path();
+      out["folder"] = at.string();
+    }
     if (!dry && out.contains("folder") && out["folder"].is_string()) {
       std::lock_guard lock(made_folders_lock);
       made_folders.insert(canonical_or_normal(out["folder"].get<std::string>()));

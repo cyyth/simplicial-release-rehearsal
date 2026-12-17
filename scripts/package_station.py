@@ -19,6 +19,7 @@ import subprocess
 import sys
 import filecmp
 import tempfile
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -524,18 +525,32 @@ def write_package(sources: dict[str, Path], out_path: Path, name, version, langu
     if native:  # no module: why it runs natively
         pkg_meta["native"] = native
 
-    if read_only(out_path):
-        return refused_read_only(out_path.name)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("PACKAGE.json", json.dumps(pkg_meta, indent=2))
-        written = 0
-        for i, rel in enumerate(files_to_pack, 1):
-            zf.write(sources[rel], arcname=rel)
-            written += sources[rel].stat().st_size
-            progress(i, len(files_to_pack), written)
+    try:
+        if read_only(out_path):
+            return refused_read_only(out_path.name)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        staged = out_path.parent / f".pack-{uuid.uuid4().hex}.pst"
+        archive = staged.open("xb")  # a new package gets the usual file mode from the umask
+        try:
+            with archive, zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("PACKAGE.json", json.dumps(pkg_meta, indent=2))
+                written = 0
+                for i, rel in enumerate(files_to_pack, 1):
+                    zf.write(sources[rel], arcname=rel)
+                    written += sources[rel].stat().st_size
+                    progress(i, len(files_to_pack), written)
 
-    archive_digest = sha256_file(out_path)
+            archive_digest = sha256_file(staged)
+            if out_path.is_file():
+                if read_only(out_path):
+                    return refused_read_only(out_path.name)
+                shutil.copymode(out_path, staged)
+            os.replace(staged, out_path)
+        finally:
+            staged.unlink(missing_ok=True)
+    except OSError as e:
+        return {"ok": False, "error": f"failed to write package {out_path}: {e}"}
+
     return {
         "ok": True,
         "package": str(out_path),

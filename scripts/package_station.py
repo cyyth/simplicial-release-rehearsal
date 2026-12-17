@@ -565,9 +565,41 @@ def write_package(sources: dict[str, Path], out_path: Path, name, version, langu
     }
 
 
+def prepare_unpack_replacement(dest_dir: Path, stage: Path, keep_build: bool) -> dict | None:
+    # Check the old tree because replacement also deletes files omitted from the new package.
+    folders = [dest_dir]
+    while folders:
+        with os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                was = Path(entry.path)
+                if entry.is_dir(follow_symlinks=False):
+                    if not keep_build or was != dest_dir / "build":
+                        folders.append(was)
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+
+                rel = was.relative_to(dest_dir)
+                incoming = stage / rel
+                incoming_file = incoming.is_file()
+                protected = read_only(was)
+                same_bytes = incoming_file and (protected or keep_build) and filecmp.cmp(incoming, was, shallow=False)
+                if protected and not same_bytes:
+                    return refused_read_only(rel.as_posix())
+                if incoming_file:
+                    with contextlib.suppress(OSError):  # a disk without modes
+                        shutil.copymode(was, incoming)
+                    if keep_build and same_bytes:  # an unchanged source stays older than its cached object
+                        st = was.stat()
+                        os.utime(incoming, ns=(st.st_atime_ns, st.st_mtime_ns))
+    return None
+
+
 def cmd_unpack(pkg_path: Path, dest_dir: Path, verify: bool) -> dict:
     if not pkg_path.is_file():
         return {"ok": False, "error": f"package file not found: {pkg_path}"}
+    if dest_dir.is_symlink():
+        return {"ok": False, "error": f"unpack destination is a symbolic link: {dest_dir}"}
 
     try:
         zf = zipfile.ZipFile(pkg_path, "r")
@@ -593,12 +625,14 @@ def cmd_unpack(pkg_path: Path, dest_dir: Path, verify: bool) -> dict:
                 return {"ok": False, "error": f"malicious entry in package: {member}"}
 
         digest = sha256_file(pkg_path)
+        stamp = dest_dir / STAMP
         try:
-            before = json.loads((dest_dir / STAMP).read_text())
+            before = json.loads(stamp.read_text()) if not stamp.is_symlink() and stamp.is_file() else {}
         except (OSError, ValueError):
             before = {}
         if before.get("sha256") == digest:  # unpacked already: its build/ and the rest stay as they are
-            if not (dest_dir / (MODULE + ".json")).is_file():  # unpacked before the module's facts were written back
+            about = dest_dir / (MODULE + ".json")
+            if not about.is_symlink() and not about.is_file():  # unpacked before the module's facts were written back
                 write_module_about(dest_dir, pkg_meta.get("module"))
             return {"ok": True, "dir": str(dest_dir), "name": name, "version": version,
                     "file_count": len(pkg_meta.get("files", [])), "unchanged": True}
@@ -641,31 +675,26 @@ def cmd_unpack(pkg_path: Path, dest_dir: Path, verify: bool) -> dict:
 
             write_module_about(stage, module)
             (stage / STAMP).write_text(json.dumps({"sha256": digest, "name": name, "version": version}))
-            # a file written over keeps its mode, and a read-only one that would change stops the unpack
-            for f in stage.rglob("*"):
-                was = dest_dir / f.relative_to(stage)
-                if f.name != STAMP and f.is_file() and was.is_file():
-                    if read_only(was) and not filecmp.cmp(f, was, shallow=False):
-                        return refused_read_only(f.relative_to(stage).as_posix())
-                    with contextlib.suppress(OSError):  # a disk without modes
-                        shutil.copymode(was, f)
+            # A rebuild of the same version keeps its build cache if the package has no build tree of its own.
+            build = dest_dir / "build"
+            keep_build = ((before.get("name"), before.get("version")) == (name, version)
+                          and not build.is_symlink() and build.is_dir() and not (stage / "build").exists())
+            if dest_dir.is_dir():
+                try:
+                    refusal = prepare_unpack_replacement(dest_dir, stage, keep_build)
+                except OSError as e:
+                    return {"ok": False, "error": f"failed to prepare unpack over {dest_dir}: {e}"}
+                if refusal:
+                    return refusal
             old = None
             kept = False
             if dest_dir.exists():  # a folder can't be renamed over another (Windows, or not empty): move it aside first
                 old = Path(tempfile.mkdtemp(prefix=f".{dest_dir.name}.old-", dir=dest_dir.parent))
                 os.replace(dest_dir, old / "d")
-                # the same version again (a rebuilt .pst): its build/ stays, so a start doesn't rebuild from scratch
-                if (before.get("name"), before.get("version")) == (name, version) and (old / "d" / "build").is_dir():
+            try:
+                if keep_build:
                     os.replace(old / "d" / "build", stage / "build")
                     kept = True
-                    # a file with the same bytes keeps its old mtime, so the kept build/ skips it; a changed one is
-                    # newer than its object and recompiles
-                    for f in stage.rglob("*"):
-                        was = old / "d" / f.relative_to(stage)
-                        if f.is_file() and was.is_file() and stage / "build" not in f.parents and filecmp.cmp(f, was, shallow=False):
-                            st = was.stat()
-                            os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
-            try:
                 os.replace(stage, dest_dir)
             except OSError:
                 if kept:
@@ -800,7 +829,8 @@ def main():
         if not pkg_file:
             print(json.dumps({"ok": False, "error": "missing package file"}))
             sys.exit(1)
-        res = cmd_unpack(pkg_file.resolve(), args.dir.resolve(), args.verify)
+        dest_dir = args.dir if args.dir.is_symlink() else args.dir.resolve()
+        res = cmd_unpack(pkg_file.resolve(), dest_dir, args.verify)
     elif args.subcommand == "module":
         res = cmd_module(args.dir.resolve(), args.build, args.out.resolve() if args.out else None)
     elif args.subcommand == "toolkits":

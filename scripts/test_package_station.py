@@ -1,4 +1,4 @@
-"""Exercise station pack failures without exhausting the filesystem."""
+"""Exercise station package replacement and failure handling."""
 
 import errno
 import io
@@ -49,6 +49,7 @@ class StationPackTest(unittest.TestCase):
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.station = root / "station"
         self.station.mkdir()
+        self.dest = root / "unpacked"
         (self.station / "station.toml").write_text('[station]\nname = "test"\nlanguage = "python"\n', encoding="utf-8")
         self.archive = root / "packages" / "test.pst"
         stack.enter_context(redirect_stderr(io.StringIO()))
@@ -117,6 +118,88 @@ class StationPackTest(unittest.TestCase):
 
         self.assertTrue(result["ok"], result)
         self.assertEqual(stat.S_IMODE(new_archive.stat().st_mode), 0o640)
+
+    def unpack(self):
+        return package_station.cmd_unpack(self.archive, self.dest, verify=True)
+
+    def repack(self):
+        result = package_station.cmd_pack(self.station, self.archive)
+        self.assertTrue(result["ok"], result)
+
+    def unpacked_contents(self):
+        return {
+            path.relative_to(self.dest): (stat.S_IMODE(path.stat().st_mode), path.read_bytes() if path.is_file() else None)
+            for path in [self.dest, *self.dest.rglob("*")]
+        }
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX modes")
+    def test_unpack_refuses_omitted_read_only_files(self):
+        root = self.dest.parent
+        for index, name in enumerate(("calibration.txt", "settings/calibration.txt")):
+            with self.subTest(path=name):
+                self.dest = root / f"unpacked-{index}"
+                self.archive.write_bytes(self.original)
+                self.assertTrue(self.unpack()["ok"])
+                self.repack()
+                calibration = self.dest / name
+                calibration.parent.mkdir(exist_ok=True)
+                calibration.write_bytes(b"offset = 12345678\n")
+                calibration.chmod(0o444)
+                before = self.unpacked_contents()
+
+                result = self.unpack()
+
+                self.assertFalse(result["ok"], result)
+                self.assertIn(f"{name} is read-only", result["error"])
+                self.assertEqual(self.unpacked_contents(), before)
+                self.assertFalse(list(self.dest.parent.glob(f".{self.dest.name}.*-*")))
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX modes")
+    def test_unpack_removes_omitted_writable_files(self):
+        self.assertTrue(self.unpack()["ok"])
+        stale = self.dest / "calibration.txt"
+        stale.touch()
+        stale.chmod(0o644)
+        manifest = self.dest / "station.toml"
+        manifest.chmod(0o664)
+        build = self.dest / "build"
+        build.mkdir()
+        cached = build / "cached"
+        cached.write_bytes(b"build cache")
+        cached.chmod(0o444)
+        self.repack()
+
+        result = self.unpack()
+
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(stale.exists())
+        self.assertEqual((self.dest / "source.bin").read_bytes(), self.source)
+        self.assertEqual(stat.S_IMODE(manifest.stat().st_mode), 0o664)
+        self.assertEqual(cached.read_bytes(), b"build cache")
+        self.assertEqual(stat.S_IMODE(cached.stat().st_mode), 0o444)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX links and modes")
+    def test_unpack_does_not_follow_links_in_destination(self):
+        self.assertTrue(self.unpack()["ok"])
+        outside = self.dest.parent / "outside"
+        outside.mkdir()
+        calibration = outside / "calibration.txt"
+        calibration.write_text("outside", encoding="utf-8")
+        calibration.chmod(0o444)
+        (self.dest / "linked").symlink_to(outside, target_is_directory=True)
+        (self.dest / "local.txt").symlink_to(calibration)
+        (self.station / "linked").mkdir()
+        (self.station / "linked" / calibration.name).write_text("inside", encoding="utf-8")
+        self.repack()
+
+        result = self.unpack()
+
+        self.assertTrue(result["ok"], result)
+        self.assertFalse((self.dest / "linked").is_symlink())
+        self.assertFalse((self.dest / "local.txt").is_symlink())
+        self.assertEqual((self.dest / "linked" / calibration.name).read_text(encoding="utf-8"), "inside")
+        self.assertEqual(calibration.read_text(encoding="utf-8"), "outside")
+        self.assertEqual(stat.S_IMODE(calibration.stat().st_mode), 0o444)
 
 
 if __name__ == "__main__":

@@ -293,6 +293,16 @@ export const testEnv = (tmp: string, more: NodeJS.ProcessEnv = {}): NodeJS.Proce
   ...more,
 });
 
+/** A stand-in `paperboat` for PAPERBOAT_BIN whose `toolkit list --json` lists `toolkits` as optional ones: where the
+ *  engine learns of them. It refuses everything else. */
+export const listingPaperboat = (tmp: string, toolkits: string[]): string => {
+  const file = path.join(tmp, "listing-paperboat");
+  const list = [{ name: "base", kind: "base" }, ...toolkits.map((name) => ({ name, kind: "optional" }))];
+  const json = JSON.stringify(list.map((t) => ({ ...t, commits: {} })));
+  fs.writeFileSync(file, `#!/bin/sh\n[ "$*" = "toolkit list --json" ] || exit 1\necho '${json}'\n`, { mode: 0o755 });
+  return file;
+};
+
 /** A station (the scratchpad unless `bin`) on `port`, in `folder`. */
 export const spawnStation = (
   port: number,
@@ -325,11 +335,10 @@ export function spawnBrowser(tmp: string) {
       ...flatpak,
       ...pre.slice(1),
       "--headless=new",
-      // Linux's headless Chrome keeps SwiftShader's WebGL with --disable-gpu; macOS's then has none, so there the
-      // software GL is asked for by name (#373)
-      ...(process.platform === "darwin"
-        ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
-        : ["--disable-gpu"]),
+      // no GPU: WebGL is SwiftShader's, asked for by name (a newer Chrome no longer falls back to it by itself). macOS's
+      // headless Chrome has none with --disable-gpu, so there the software GL draws the page too (#373)
+      "--enable-unsafe-swiftshader",
+      ...(process.platform === "darwin" ? ["--use-angle=swiftshader"] : ["--disable-gpu"]),
       ...(process.env.CI ? ["--no-sandbox"] : []),
       "--remote-debugging-port=0",
       `--user-data-dir=${profile}`,

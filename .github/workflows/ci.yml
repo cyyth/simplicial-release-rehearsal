@@ -63,18 +63,18 @@ jobs:
           restore-keys: ccache-engine-
       # with Wasmtime's C API, as a release: the engine loads toolkits' WebAssembly plugins (#412)
       - run: scripts/build.sh -DPAPERBOAT_BUILD_TESTS=ON -DPAPERBOAT_WERROR=ON -DPAPERBOAT_WASMTIME="$(scripts/wasmtime.sh)"  # no warning in our own code (#306)
-      # the toolkit registry is the platform's toolkits.toml (#132): a paperboat checkout beside this one, as in development
-      - name: Toolkit registry
-        run: git clone -q --depth 1 https://github.com/paperboatlab/paperboat.git "$GITHUB_WORKSPACE/../paperboat"
+      # the optional toolkits' names, for the bundle check (scripts/check_bundle.py): the package index beside this one
+      - name: Package index
+        run: git clone -q --depth 1 https://github.com/paperboatlab/paperboat-index.git "$GITHUB_WORKSPACE/../paperboat-index"
       - run: scripts/test.sh
       # toolkits on a release install (#124), with Paperboat's release in the host as a user has it (paperboat#392): its
-      # CLI, paperboatd and paperboat-station from the 0.5.0 deb, unpacked; its build image pulled by digest on first use
-      - name: Paperboat 0.5.0 in the host
+      # CLI, paperboatd and paperboat-station from the 0.6.0 deb, unpacked; its build image pulled by digest on first use
+      - name: Paperboat 0.6.0 in the host
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/pb050" && cd "$RUNNER_TEMP/pb050"
-          gh release download v0.5.0 -R paperboatlab/paperboat -p 'paperboat-cli_*_amd64.deb' -p SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/pb060" && cd "$RUNNER_TEMP/pb060"
+          gh release download v0.6.0 -R paperboatlab/paperboat -p 'paperboat-cli_*_amd64.deb' -p SHA256SUMS
           sha256sum -c --ignore-missing SHA256SUMS
           dpkg-deb -x paperboat-cli_*_amd64.deb root
           root/usr/bin/paperboat --version
@@ -82,7 +82,7 @@ jobs:
         timeout-minutes: 30  # the test has its own limits; this is the last word if one is missing
         run: |
           git clone -q --depth 1 -b dev https://github.com/paperboatlab/paperboat-examples.git "$RUNNER_TEMP/examples"
-          PATH="$RUNNER_TEMP/pb050/root/usr/bin:$PATH" engine/tests/release_toolkits_test.sh engine/build "$RUNNER_TEMP/examples/simplicial/02-cart-pole-cpp"
+          PATH="$RUNNER_TEMP/pb060/root/usr/bin:$PATH" engine/tests/release_toolkits_test.sh engine/build "$RUNNER_TEMP/examples/simplicial/02-cart-pole-cpp"
       # an example's read-only lease against a real paperboatd (paperboat#85): native only, so no image to pull
       - name: Read-only example (paperboatd 0.2.0-beta.9)
         env:

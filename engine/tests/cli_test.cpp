@@ -27,6 +27,7 @@
 #include "paperboat/toolkit/opencv.hpp"
 #endif
 #include "../tools/paperboat_tui.hpp"
+#include "stand_in_paperboat.hpp"
 #include <nlohmann/json.hpp>
 
 using Catch::Matchers::ContainsSubstring;
@@ -751,7 +752,7 @@ namespace {
 // build image does and prints the module's path; with --json, the result is JSON on stdout and nothing goes to stderr.
 // A failure is "paperboat: <why>" on stderr, or {"error": <why>} on stdout with --json. Each call is logged; with `mode`
 // "no-podman" it refuses as paperboat does with neither podman nor docker. `module toolkits` (paperboat#392) says the
-// station links none, and isn't logged; nor is `about --json`, which gives the CLI as 0.5.0 and its daemon as `daemon`
+// station links none, and isn't logged; nor is `toolkit list --json` (no optional toolkit here), nor `about --json`, which gives the CLI as 0.5.0 and its daemon as `daemon`
 // (none running when empty). `digest`: the build image's digest, as a Paperboat that says it does (`module toolkits`'
 // build_digest, and station.wasm.json's from `module build`; QA B2); none when empty, as Paperboat 0.5.0.
 fs::path fake_paperboat(const fs::path& dir, const std::string& mode, int abi = 2, const std::string& daemon = "",
@@ -768,6 +769,8 @@ fs::path fake_paperboat(const fs::path& dir, const std::string& mode, int abi = 
          "digest = "
       << nlohmann::json(digest).dump()
       << "\n"
+         "if sys.argv[1:3] == ['toolkit', 'list']:  # the optional toolkits: none\n"
+         "    print('[{\"name\": \"base\", \"kind\": \"base\", \"commits\": {}}]'); sys.exit(0)\n"
          "if sys.argv[1:3] == ['module', 'toolkits']:  # what a module links (paperboat#392): no toolkit here\n"
          "    print(json.dumps({'toolkits': [], **({'build_digest': digest} if digest else {})})); sys.exit(0)\n"
          "if sys.argv[1:3] == ['example', 'list']:  # where examples are: none here\n"
@@ -804,21 +807,7 @@ fs::path fake_paperboat(const fs::path& dir, const std::string& mode, int abi = 
   return bin;
 }
 
-// PAPERBOAT_BIN as `bin` for one test, put back after: what the test asks `paperboat` (a module's toolkits and its
-// build image's digest, #429) is the stand-in's, never the paperboat on the host's PATH (QA of 0.4.0, R2).
-struct UsePaperboat {
-  std::optional<std::string> was;
-  explicit UsePaperboat(const fs::path& bin) {
-    if (const char* v = std::getenv("PAPERBOAT_BIN")) was = v;
-    ::setenv("PAPERBOAT_BIN", bin.c_str(), 1);
-  }
-  ~UsePaperboat() {
-    if (was) ::setenv("PAPERBOAT_BIN", was->c_str(), 1);
-    else ::unsetenv("PAPERBOAT_BIN");
-  }
-  UsePaperboat(const UsePaperboat&) = delete;
-  UsePaperboat& operator=(const UsePaperboat&) = delete;
-};
+using stand_in::UsePaperboat;
 
 // package_station.py's cmd_pack of `src` into `pkg`, with PAPERBOAT_BIN = `bin`: its result
 // (and what it said on stderr, to `said`)
@@ -1016,7 +1005,7 @@ TEST_CASE("pack builds a C++ station's missing or stale module through paperboat
   CHECK_THAT(too_old, ContainsSubstring("for ABI 1, older than this engine's 2"));
   CHECK_THAT(too_old, ContainsSubstring("this Paperboat is too old"));
   CHECK_THAT(too_old, ContainsSubstring("Install a newer Paperboat"));
-  CHECK_THAT(too_old, ContainsSubstring("0.5.0 or newer"));
+  CHECK_THAT(too_old, ContainsSubstring("0.6.0 or newer"));
   CHECK_THAT(too_old, !ContainsSubstring("rebuild it"));
   CHECK(lines_of(root / "released" / "calls.txt").size() == 1);  // built once
 
@@ -1119,13 +1108,9 @@ TEST_CASE(
     const char* v = std::getenv(name);
     return v ? std::optional<std::string>(v) : std::nullopt;
   };
-  const auto path = kept("PATH"), runtime = kept("PAPERBOAT_RUNTIME_DIR"), data = kept("PAPERBOAT_DATA_DIR");
+  const auto path = kept("PATH"), runtime = kept("PAPERBOAT_RUNTIME_DIR");
   ::setenv("PAPERBOAT_RUNTIME_DIR", (root / "run").c_str(), 1);
   ::setenv("PAPERBOAT_STATION", host.c_str(), 1);
-  // a toolkit registry of its own: the start never asks the stand-in paperboat for one (its calls are the builds)
-  fs::create_directories(root / "registry");
-  std::ofstream(root / "registry" / "toolkits.toml") << "";
-  ::setenv("PAPERBOAT_DATA_DIR", (root / "registry").c_str(), 1);
   const auto start = [&](const fs::path& paperboat, const fs::path& target = {}) {
     ::setenv("PAPERBOAT_BIN", paperboat.c_str(), 1);
     ::setenv("PATH", python_only_path(root / ("path-" + std::to_string(std::rand()))).c_str(), 1);
@@ -1221,14 +1206,12 @@ TEST_CASE(
   CHECK(start(root / "pb040" / "paperboat") != 0);
   const std::string too_old = core::StationManager::list_starting_stations().back().error;
   CHECK_THAT(too_old, ContainsSubstring("Paperboat 0.4.0 is too old for this Simplicial"));
-  CHECK_THAT(too_old, ContainsSubstring("install Paperboat 0.5.0 or newer"));
+  CHECK_THAT(too_old, ContainsSubstring("install Paperboat 0.6.0 or newer"));
   CHECK_THAT(too_old, !ContainsSubstring("install Paperboat ("));
 
   ::unsetenv("PAPERBOAT_BIN");
   if (runtime) ::setenv("PAPERBOAT_RUNTIME_DIR", runtime->c_str(), 1);
   else ::unsetenv("PAPERBOAT_RUNTIME_DIR");
-  if (data) ::setenv("PAPERBOAT_DATA_DIR", data->c_str(), 1);
-  else ::unsetenv("PAPERBOAT_DATA_DIR");
   fs::remove_all(root, ec);
 }
 
@@ -1262,14 +1245,10 @@ TEST_CASE("a read-only C++ station builds and keeps its module in the cache, not
     const char* v = std::getenv(name);
     return v ? std::optional<std::string>(v) : std::nullopt;
   };
-  const auto path = kept("PATH"), runtime = kept("PAPERBOAT_RUNTIME_DIR"), data = kept("PAPERBOAT_DATA_DIR"),
-             home = kept("PAPERBOAT_HOME");
+  const auto path = kept("PATH"), runtime = kept("PAPERBOAT_RUNTIME_DIR"), home = kept("PAPERBOAT_HOME");
   ::setenv("PAPERBOAT_RUNTIME_DIR", (root / "run").c_str(), 1);
   ::setenv("PAPERBOAT_HOME", (root / "home").c_str(), 1);
   ::setenv("PAPERBOAT_STATION", host.c_str(), 1);
-  fs::create_directories(root / "registry");
-  std::ofstream(root / "registry" / "toolkits.toml") << "";
-  ::setenv("PAPERBOAT_DATA_DIR", (root / "registry").c_str(), 1);
   const auto start = [&](const fs::path& paperboat) {
     ::setenv("PAPERBOAT_BIN", paperboat.c_str(), 1);
     ::setenv("PATH", python_only_path(root / ("path-" + std::to_string(std::rand()))).c_str(), 1);
@@ -1301,8 +1280,7 @@ TEST_CASE("a read-only C++ station builds and keeps its module in the cache, not
 
   ::unsetenv("PAPERBOAT_BIN");
   ::unsetenv("PAPERBOAT_STATION");
-  for (const auto& [name, was] :
-       {std::pair{"PAPERBOAT_RUNTIME_DIR", runtime}, {"PAPERBOAT_DATA_DIR", data}, {"PAPERBOAT_HOME", home}})
+  for (const auto& [name, was] : {std::pair{"PAPERBOAT_RUNTIME_DIR", runtime}, {"PAPERBOAT_HOME", home}})
     if (was) ::setenv(name, was->c_str(), 1);
     else ::unsetenv(name);
   fs::permissions(src, fs::perms::owner_all, fs::perm_options::add);
@@ -1315,15 +1293,13 @@ TEST_CASE(
   const fs::path root = fs::temp_directory_path() / ("pb_start_toolkit_native_" + std::to_string(::getpid()));
   std::error_code ec;
   fs::remove_all(root, ec);
-  // a checkout with the opencv toolkit installed, and paperboat's registry naming it optional
+  // a checkout with the opencv toolkit installed, which paperboat lists as optional
   fs::create_directories(root / "engine" / "toolkit" / "opencv");
   std::ofstream(root / "commands.toml") << "";
   fs::create_directory_symlink(tk::find_repo_root() / "scripts",
                                root / "scripts");  // its package_station.py asks paperboat
   std::ofstream(root / "engine" / "toolkit" / "opencv" / "toolkit.toml") << "name = \"opencv\"\noptional = true\n";
-  fs::create_directories(root / "registry");
-  std::ofstream(root / "registry" / "toolkits.toml")
-      << "[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\ndescription = \"OpenCV\"\n";
+  const std::string listed = "[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\ndescription = \"OpenCV\"\n";
   // a station that needs it, already built natively (build/vision): it writes down its arguments and its reason
   const fs::path src = root / "vision";
   fs::create_directories(src / "build");
@@ -1347,15 +1323,13 @@ TEST_CASE(
     const fs::path bin = root / name / "paperboat";
     std::ofstream(bin) << "#!/bin/sh\ncat <<'EOF'\n" << answer.dump() << "\nEOF\nexit " << code << "\n";
     fs::permissions(bin, fs::perms::owner_all);
-    return bin;
+    return stand_in::paperboat(root / name, listed, bin);
   };
   const auto kept = [](const char* name) -> std::optional<std::string> {
     const char* v = std::getenv(name);
     return v ? std::optional<std::string>(v) : std::nullopt;
   };
-  const auto had = kept("PAPERBOAT_DATA_DIR"), repo = kept("PAPERBOAT_ROOT"), runtime = kept("PAPERBOAT_RUNTIME_DIR"),
-             bin = kept("PAPERBOAT_BIN");
-  ::setenv("PAPERBOAT_DATA_DIR", (root / "registry").c_str(), 1);
+  const auto repo = kept("PAPERBOAT_ROOT"), runtime = kept("PAPERBOAT_RUNTIME_DIR"), bin = kept("PAPERBOAT_BIN");
   ::setenv("PAPERBOAT_ROOT", root.c_str(), 1);  // this checkout, with its toolkit installed
   ::setenv("PAPERBOAT_STATION", host.c_str(), 1);
   ::setenv("PAPERBOAT_RUNTIME_DIR", (root / "run").c_str(), 1);
@@ -1457,7 +1431,6 @@ TEST_CASE(
   const auto put_back = [](const char* name, const std::optional<std::string>& v) {
     v ? (void)::setenv(name, v->c_str(), 1) : (void)::unsetenv(name);
   };
-  put_back("PAPERBOAT_DATA_DIR", had);
   put_back("PAPERBOAT_ROOT", repo);
   put_back("PAPERBOAT_RUNTIME_DIR", runtime);
   put_back("PAPERBOAT_BIN", bin);
@@ -1491,15 +1464,12 @@ TEST_CASE(
   };
   const fs::path old = station("motor-viz", "");
   const fs::path marked = station("ends", "native = \"Ends takes the FMU path, which can't be packed into a .pst\"\n");
-  fs::create_directories(root / "registry");
-  std::ofstream(root / "registry" / "toolkits.toml") << "";
   const fs::path host = fake_station_host(root / "host");
   const auto kept = [](const char* name) -> std::optional<std::string> {
     const char* v = std::getenv(name);
     return v ? std::optional<std::string>(v) : std::nullopt;
   };
-  const auto data = kept("PAPERBOAT_DATA_DIR"), runtime = kept("PAPERBOAT_RUNTIME_DIR");
-  ::setenv("PAPERBOAT_DATA_DIR", (root / "registry").c_str(), 1);
+  const auto runtime = kept("PAPERBOAT_RUNTIME_DIR");
   ::setenv("PAPERBOAT_RUNTIME_DIR", (root / "run").c_str(), 1);
   ::setenv("PAPERBOAT_STATION", host.c_str(), 1);
 
@@ -1510,7 +1480,7 @@ TEST_CASE(
   CHECK(core::StationManager::fmu_refusal(old, root / "MotorViz.pst") == said + (root / "MotorViz.pst").string());
   CHECK(core::StationManager::fmu_refusal(old) == said + "<its .pst>");
   CHECK(core::StationManager::fmu_refusal(marked) == said + "<its .pst>");
-  CHECK(core::StationManager::fmu_refusal(root / "registry").empty());
+  CHECK(core::StationManager::fmu_refusal(root / "host").empty());
   CHECK(core::StationManager::fmu_refusal(root / "with spaces", "/a b/Motor.pst").empty());  // no FMU there
   // its own path, quoted for a shell when it must be
   fs::create_directories(root / "with spaces");
@@ -1570,7 +1540,6 @@ TEST_CASE(
   const auto put_back = [](const char* name, const std::optional<std::string>& v) {
     v ? (void)::setenv(name, v->c_str(), 1) : (void)::unsetenv(name);
   };
-  put_back("PAPERBOAT_DATA_DIR", data);
   put_back("PAPERBOAT_RUNTIME_DIR", runtime);
   fs::remove_all(root, ec);
 }
@@ -1643,14 +1612,11 @@ TEST_CASE(
   const fs::path root = fs::temp_directory_path() / ("pb_pack_native_" + std::to_string(::getpid()));
   std::error_code ec;
   fs::remove_all(root, ec);
-  // a checkout with the opencv toolkit installed, and the registry naming it optional
+  // a checkout with the opencv toolkit installed, which paperboat lists as optional
   fs::create_directories(root / "engine" / "toolkit" / "opencv");
   std::ofstream(root / "commands.toml") << "";
   fs::create_directory_symlink(tk::find_repo_root() / "scripts", root / "scripts");
   std::ofstream(root / "engine" / "toolkit" / "opencv" / "toolkit.toml") << "name = \"opencv\"\noptional = true\n";
-  fs::create_directories(root / "registry");
-  std::ofstream(root / "registry" / "toolkits.toml")
-      << "[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\ndescription = \"OpenCV\"\n";
   // a paperboat whose build image doesn't carry opencv: `module toolkits` says so; every other call is logged and fails
   fs::create_directories(root / "bin");
   const fs::path paperboat = root / "bin" / "paperboat";
@@ -1659,14 +1625,15 @@ TEST_CASE(
          "echo \"$@\" >> "
       << (root / "calls.txt").string() << "\necho 'paperboat: no module here' >&2\nexit 1\n";
   fs::permissions(paperboat, fs::perms::owner_all);
+  const fs::path listing = stand_in::paperboat(
+      root / "listing", "[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\ndescription = \"OpenCV\"\n", paperboat);
   const auto kept = [](const char* name) -> std::optional<std::string> {
     const char* v = std::getenv(name);
     return v ? std::optional<std::string>(v) : std::nullopt;
   };
-  const auto data = kept("PAPERBOAT_DATA_DIR"), repo = kept("PAPERBOAT_ROOT"), bin = kept("PAPERBOAT_BIN");
-  ::setenv("PAPERBOAT_DATA_DIR", (root / "registry").c_str(), 1);
+  const auto repo = kept("PAPERBOAT_ROOT"), bin = kept("PAPERBOAT_BIN");
   ::setenv("PAPERBOAT_ROOT", root.c_str(), 1);
-  ::setenv("PAPERBOAT_BIN", paperboat.c_str(), 1);
+  ::setenv("PAPERBOAT_BIN", listing.c_str(), 1);
   const auto station = [&](const std::string& name, const std::string& extra, const std::string& reqs) {
     const fs::path d = root / name;
     fs::create_directories(d / "domain");
@@ -1717,7 +1684,6 @@ TEST_CASE(
   const auto put_back = [](const char* name, const std::optional<std::string>& v) {
     v ? (void)::setenv(name, v->c_str(), 1) : (void)::unsetenv(name);
   };
-  put_back("PAPERBOAT_DATA_DIR", data);
   put_back("PAPERBOAT_ROOT", repo);
   put_back("PAPERBOAT_BIN", bin);
   fs::remove_all(root, ec);
@@ -2004,12 +1970,9 @@ TEST_CASE("an installed toolkit's status, with its plugin, is in the protocol's 
   const fs::path root = fs::temp_directory_path() / "pb_toolkit_status_schema";
   std::error_code ec;
   fs::remove_all(root, ec);
-  // a checkout, its registry naming two optional toolkits, each installed with a plugin of its own kind
+  // a checkout with two optional toolkits that paperboat lists, each installed with a plugin of its own kind
   fs::create_directories(root / "engine");
   std::ofstream(root / "engine" / "CMakeLists.txt") << "";
-  fs::create_directories(root / "registry");
-  std::ofstream(root / "registry" / "toolkits.toml")
-      << "[[toolkits]]\nname = \"wasmtk\"\nkind = \"optional\"\n[[toolkits]]\nname = \"nativetk\"\nkind = \"optional\"\n";
   for (const auto& [name, lib] :
        {std::pair{"wasmtk", "wasmtk.plugin.wasm"}, std::pair{"nativetk", "libpaperboat_plugin_nativetk.so"}}) {
     const fs::path dir = root / "engine" / "toolkit" / name;
@@ -2017,12 +1980,13 @@ TEST_CASE("an installed toolkit's status, with its plugin, is in the protocol's 
     std::ofstream(dir / "toolkit.toml") << "name = \"" << name << "\"\noptional = true\n";
     std::ofstream(dir / "lib" / lib) << "";
   }
-  const auto data =
-      std::getenv("PAPERBOAT_DATA_DIR") ? std::optional<std::string>(std::getenv("PAPERBOAT_DATA_DIR")) : std::nullopt;
-  ::setenv("PAPERBOAT_DATA_DIR", (root / "registry").c_str(), 1);
-  const auto list = tk::list_toolkits(root, {});
-  if (data) ::setenv("PAPERBOAT_DATA_DIR", data->c_str(), 1);
-  else ::unsetenv("PAPERBOAT_DATA_DIR");
+  std::vector<tk::ToolkitEntry> list;
+  {
+    const UsePaperboat listing(stand_in::paperboat(
+        root / "listing",
+        "[[toolkits]]\nname = \"wasmtk\"\nkind = \"optional\"\n[[toolkits]]\nname = \"nativetk\"\nkind = \"optional\"\n"));
+    list = tk::list_toolkits(root, {});
+  }
 
   const auto toolkits = nlohmann::json::parse(tk::toolkits_json(list));
   const auto plugin_of = [&](const std::string& name) {
@@ -2824,8 +2788,7 @@ TEST_CASE(
   };
   const auto run = [&](const std::string& pb, std::vector<std::string> args) {
     args.insert(args.begin(), cli.string());
-    return core::ProcessRunner::run_sync(args, {}, {{"PAPERBOAT_BIN", pb}, {"PAPERBOAT_DATA_DIR", ""}},
-                                         std::chrono::seconds(60));
+    return core::ProcessRunner::run_sync(args, {}, {{"PAPERBOAT_BIN", pb}}, std::chrono::seconds(60));
   };
   // a working paperboat: its list, at once
   auto t0 = std::chrono::steady_clock::now();
@@ -2838,7 +2801,7 @@ TEST_CASE(
   CHECK(r.exit_code == 0);
   CHECK_THAT(r.stdout_text, ContainsSubstring("\"fromcli\""));
   CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
-  // a hung one: the list answers by 10 s (toolkits.toml) and the process ends then, not when paperboat would; its
+  // a hung one: the list answers by 10 s (the built-in toolkit alone) and the process ends then, not when paperboat would; its
   // child, whose pid it writes down, ends with it (its process group). Only that pid is looked at: another program's
   // `sleep 90` on this machine is none of this test's business (#331).
   const fs::path sleeper = tmp / "sleep.pid";
@@ -2880,8 +2843,7 @@ TEST_CASE("toolkit list ended by SIGTERM or SIGINT while it asks paperboat: pape
       "t=time.time()\nr=p.wait(timeout=5)\nprint(r, round(time.time()-t,1))\n";
   for (const char* sig : {"SIGTERM", "SIGINT"}) {
     const auto r = core::ProcessRunner::run_sync({"python3", "-c", drive, cli.string(), sig}, {},
-                                                 {{"PAPERBOAT_BIN", fake.string()}, {"PAPERBOAT_DATA_DIR", ""}},
-                                                 std::chrono::seconds(30));
+                                                 {{"PAPERBOAT_BIN", fake.string()}}, std::chrono::seconds(30));
     INFO(sig << ": " << r.stdout_text << r.stderr_text);
     CHECK(r.exit_code == 0);  // it ended within 5 s of the signal
     CHECK_THAT(r.stdout_text,
@@ -2902,10 +2864,9 @@ TEST_CASE("toolkit list ended by SIGTERM or SIGINT while it asks paperboat: pape
       "preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))\n"
       "t=time.time()\ntime.sleep(1.5)\np.send_signal(signal.SIGINT)\nprint(p.wait(timeout=20), int(time.time()-t))\n";
   const auto r = core::ProcessRunner::run_sync({"python3", "-c", ignoring, cli.string()}, {},
-                                               {{"PAPERBOAT_BIN", fake.string()}, {"PAPERBOAT_DATA_DIR", ""}},
-                                               std::chrono::seconds(40));
+                                               {{"PAPERBOAT_BIN", fake.string()}}, std::chrono::seconds(40));
   INFO(r.stdout_text << r.stderr_text);
-  // not ended by it, nor was paperboat: it listed (toolkits.toml) once paperboat's 10 s were up
+  // not ended by it, nor was paperboat: it listed (the built-in toolkit alone) once paperboat's 10 s were up
   int code = -1, took = 0;
   std::istringstream(r.stdout_text) >> code >> took;
   CHECK(code == 0);

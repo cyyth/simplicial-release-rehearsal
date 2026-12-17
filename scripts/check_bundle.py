@@ -7,13 +7,13 @@ a combined work under that licence, so this checker fails on every trace of one:
 
     scripts/check_bundle.py --prefix <install tree>          # a `cmake --install` output
     scripts/check_bundle.py --archive <tar.gz|zip|whl|deb|rpm> ...
-    scripts/check_bundle.py --list                           # the names, from the toolkit registry
+    scripts/check_bundle.py --list                           # the names, from the package index
     scripts/check_bundle.py --self-test                      # the checker's own tests
 
-It reads the optional names from the toolkit registry (paperboat's ``toolkits.toml``:
-``$PAPERBOAT_DATA_DIR``, else a ``paperboat`` checkout beside this one) and from any installed
-``engine/toolkit/<name>/toolkit.toml``: a toolkit counts as optional whether or not the registry
-mentions it, or is found. Exit 0 when clean, 1 when something would ship, 2 on a usage or tooling error.
+It reads the optional names from the package index (a ``paperboat-index`` checkout:
+``$PAPERBOAT_INDEX_DIR``, else one beside this one) and from any installed
+``engine/toolkit/<name>/toolkit.toml``: a toolkit counts as optional whether or not the index
+lists it, or is found. Exit 0 when clean, 1 when something would ship, 2 on a usage or tooling error.
 """
 
 from __future__ import annotations
@@ -38,29 +38,25 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def registry(root: Path) -> Path:
-    """The toolkit registry, the platform's toolkits.toml (simplicial#132).
+def index_dir(root: Path) -> Path:
+    """The package index, where the optional toolkits are listed (simplicial#132).
 
-    Only $PAPERBOAT_DATA_DIR and a sibling checkout, not the engine's whole lookup (toolkit_registry: an
-    installed paperboat, $PAPERBOAT_BIN, PATH) on purpose: this guards a build, so it reads the registry CI
-    clones beside it, and without one still catches every toolkit installed in engine/toolkit."""
-    data_dir = os.environ.get("PAPERBOAT_DATA_DIR")
-    return Path(data_dir) / "toolkits.toml" if data_dir else root.parent / "paperboat" / "toolkits.toml"
+    A folder, not what an installed paperboat lists (as the engine asks it) on purpose: this guards a build, so it
+    reads the index CI clones beside it, and without one still catches every toolkit installed in engine/toolkit."""
+    return Path(os.environ.get("PAPERBOAT_INDEX_DIR") or root.parent / "paperboat-index")
 
 
-def optional_names(root: Path, catalog: Path | None = None) -> set[str]:
-    """The optional package names, from the registry and from installed toolkit manifests."""
+def optional_names(root: Path, index: Path | None = None) -> set[str]:
+    """The optional package names, from the index's toolkit packages and from installed toolkit manifests."""
     names: set[str] = set()
 
-    catalog = catalog or registry(root)
-    if catalog.is_file():
-        data = tomllib.loads(catalog.read_text(encoding="utf-8"))
-        for entry in data.get("toolkits", []):
-            if entry.get("kind") == "optional" and entry.get("name"):
-                names.add(str(entry["name"]))
+    index = index or index_dir(root)
+    for entry in [*index.glob("packages/*/*.toml"), *index.glob("packages/*/*/paperboat-package.toml")]:
+        data = tomllib.loads(entry.read_text(encoding="utf-8"))
+        names |= {str(a["name"]) for a in data.get("addon", []) if a.get("kind") == "toolkit" and a.get("name")}
 
     # engine/toolkit/<name>/toolkit.toml: the install point. A toolkit is optional even if the
-    # catalog no longer names it, so a stale catalog cannot smuggle one into an artifact.
+    # index no longer lists it, so a stale index cannot smuggle one into an artifact.
     for manifest in sorted((root / "engine" / "toolkit").glob("*/toolkit.toml")):
         try:
             data = tomllib.loads(manifest.read_text(encoding="utf-8"))
@@ -212,12 +208,11 @@ def self_test() -> int:
         tmp_path = Path(tmp)
         root = tmp_path / "root"
         (root / "engine" / "toolkit").mkdir(parents=True)
-        (tmp_path / "toolkits.toml").write_text(
-            '[[toolkits]]\nname = "zzmesh"\nkind = "optional"\n'
-            '[[toolkits]]\nname = "zzbuilt"\nkind = "base"\n',
-            encoding="utf-8",
-        )
-        names = optional_names(root, tmp_path / "toolkits.toml")
+        for name, kind in (("zzmesh", "toolkit"), ("zzbuilt", "app")):  # only a toolkit's add-on counts
+            entry = tmp_path / "index" / "packages" / name / "0.1.0.toml"
+            entry.parent.mkdir(parents=True)
+            entry.write_text(f'[[addon]]\nkind = "{kind}"\nname = "{name}"\n', encoding="utf-8")
+        names = optional_names(root, tmp_path / "index")
         assert names == {"zzmesh"}, f"optional_names: {names}"
 
         def tree(label: str, files: list[str]) -> Path:
@@ -294,7 +289,7 @@ def main() -> int:
     try:
         names = optional_names(args.root)
     except (OSError, tomllib.TOMLDecodeError) as error:
-        print(f"{registry(args.root)}: {error}", file=sys.stderr)
+        print(f"{index_dir(args.root)}: {error}", file=sys.stderr)
         return 2
 
     if args.list:

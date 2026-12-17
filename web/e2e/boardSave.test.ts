@@ -209,6 +209,7 @@ test(
         await open("other.psf");
         assert.deepEqual(await area(page, "time"), { col: 2, row: 1, w: 2, h: 2 });
         // saved: the layout is the file's, and the copy is gone
+        await until("the flow marked changed", `!!document.querySelector(".pg-flow .dirty")`); // a beat after the layout
         await key("s", "KeyS", 83, CTRL);
         await until("the save", `!document.querySelector(".pg-flow .dirty")`);
         const saved = JSON.parse(fs.readFileSync(path.join(folder, "other.psf"), "utf8"));

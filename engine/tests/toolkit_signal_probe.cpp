@@ -29,7 +29,6 @@ int main(int argc, char** argv) {
   sigemptyset(&sa.sa_mask);
   sigaction(SIGTERM, &sa, nullptr);
   setenv("PAPERBOAT_BIN", argv[1], 1);
-  unsetenv("PAPERBOAT_DATA_DIR");
   const std::filesystem::path dir = argv[2];
   const int asks = std::atoi(argv[3]);
   std::atomic<bool> done{false};

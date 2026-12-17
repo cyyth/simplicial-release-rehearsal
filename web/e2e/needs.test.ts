@@ -72,9 +72,15 @@ test("a .pss's needs: the notice, a refused install and its Details, an install 
     row("control", { range: "^0.3.1", install: { package: "control", version: "0.3.1", update: false } }),
     row("vision", { range: "^0.1.0", state: "unknown" }),
   ];
+  // what paperboat lists: the blocks a toolkit brings, which the notice names on its row
+  const list = JSON.stringify([
+    { name: "base", kind: "base", commits: {} },
+    { name: "control", kind: "optional", blocks: ["lqr"], commits: {} },
+  ]);
   fs.writeFileSync(
     cli,
     `#!/bin/sh\nprintf '%s\\n' "$*" >> ${said}\ncase "$1 $2" in\n` +
+      `  "toolkit list") echo '${list}'; exit 0 ;;\n` +
       `  "package check") echo '${JSON.stringify(rows)}'; exit 0 ;;\n` +
       `  "package install") echo x >> ${tries}; [ "$(wc -l < ${tries})" -gt 1 ] && { echo "building control 0.3.1"; i=0; while [ ! -e ${release} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; exit 0; }; echo "control can't be installed: ControlSystems 1.10 needs Polynomials 4" >&2; echo "you have 3.2 (from mpc)" >&2; exit 1 ;;\n` +
       `  "launcher --page") exit 0 ;;\nesac\nexit 1\n`,

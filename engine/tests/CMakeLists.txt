@@ -155,8 +155,8 @@ add_executable(paperboat_tests
   subsystems_test.cpp
 )
 target_link_libraries(paperboat_tests
-  PRIVATE paperboat::toolkit paperboat::core paperboat::pbr nlohmann_json::nlohmann_json Catch2::Catch2WithMain
-          paperboat_warnings)
+  PRIVATE paperboat::toolkit paperboat::core paperboat::pbr nlohmann_json::nlohmann_json tomlplusplus::tomlplusplus
+          Catch2::Catch2WithMain paperboat_warnings)
 # server_test's sockets: ixwebsocket's headers only, its code is core's (linking it again doubled its globals)
 target_include_directories(paperboat_tests PRIVATE $<TARGET_PROPERTY:ixwebsocket,INTERFACE_INCLUDE_DIRECTORIES>)
 # The scratchpad is a standalone-engine target (engine/CMakeLists.txt); test it where it exists.
@@ -244,7 +244,7 @@ catch_discover_tests(paperboat_tests)
 set(PAPERBOAT_TEST_WASM_PLUGINS "" CACHE PATH "A folder with abitest.plugin.wasm, for paperboat_wasm_plugin_tests")
 add_executable(paperboat_wasm_plugin_tests wasm_plugin_test.cpp plugins/abi_native.cpp)
 target_compile_definitions(paperboat_wasm_plugin_tests PRIVATE PAPERBOAT_TEST_WASM_PLUGINS="${PAPERBOAT_TEST_WASM_PLUGINS}")
-target_link_libraries(paperboat_wasm_plugin_tests PRIVATE paperboat::core Catch2::Catch2WithMain paperboat_warnings)
+target_link_libraries(paperboat_wasm_plugin_tests PRIVATE paperboat::core tomlplusplus::tomlplusplus Catch2::Catch2WithMain paperboat_warnings)
 if(PAPERBOAT_WASMTIME)  # the hostile modules' cases build their WAT with Wasmtime's wat2wasm
   target_compile_definitions(paperboat_wasm_plugin_tests PRIVATE PAPERBOAT_HAS_WASMTIME)
   target_include_directories(paperboat_wasm_plugin_tests SYSTEM PRIVATE "${PAPERBOAT_WASMTIME}/include")

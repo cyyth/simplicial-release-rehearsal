@@ -8,6 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import {
   ENGINE,
+  listingPaperboat,
   missing,
   port,
   ROOT,
@@ -19,7 +20,7 @@ import {
   waitForServer,
 } from "./harness.ts";
 
-const TOOLKIT = "meshop"; // in paperboat's toolkits.toml (the registry), optional; a checkout where it is installed skips this test
+const TOOLKIT = "meshop"; // optional, listed by the stand-in paperboat; a checkout where it is installed skips this test
 const skip = missing || (fs.existsSync(path.join(ROOT, "engine/toolkit", TOOLKIT)) && `${TOOLKIT} is installed here`);
 
 test("a station that needs a toolkit not installed: its start says so before a build, and the wait screen offers Install", {
@@ -42,7 +43,7 @@ test("a station that needs a toolkit not installed: its start says so before a b
     path.join(station, "CMakeLists.txt"),
     'cmake_minimum_required(VERSION 3.20)\nproject(needs)\nmessage(FATAL_ERROR "The meshop toolkit is not installed")\n',
   );
-  const env = testEnv(tmp, { PAPERBOAT_RUNTIME_DIR: run });
+  const env = testEnv(tmp, { PAPERBOAT_RUNTIME_DIR: run, PAPERBOAT_BIN: listingPaperboat(tmp, [TOOLKIT]) });
   const at = await port();
 
   // the start, as `paperboat example open` runs it: it fails at once, with the toolkit named, and never runs cmake
@@ -127,18 +128,15 @@ test("a station that needs a toolkit not installed: its start says so before a b
     assert.equal((await install(again)).status, 202);
     assert.equal(fs.existsSync(answered), false, "the answered failure's record is still there");
 
-    // an install that throws (a registry it can't read) fails its start, and the server stays up
-    const broken = path.join(tmp, "broken"),
-      brokenRun = path.join(tmp, "broken-run"),
+    // an install with no toolkit list (paperboat gave none) fails its start, saying why, and the server stays up
+    const blindRun = path.join(tmp, "blind-run"),
       web2 = await port(),
       third = await port();
-    fs.mkdirSync(broken);
-    fs.mkdirSync(brokenRun);
-    fs.writeFileSync(path.join(broken, "toolkits.toml"), "[[toolkits]\nname = \n");
-    app.kids.push(spawnServer(web2, tmp, { ...env, PAPERBOAT_RUNTIME_DIR: brokenRun, PAPERBOAT_DATA_DIR: broken }));
+    fs.mkdirSync(blindRun);
+    app.kids.push(spawnServer(web2, tmp, { ...env, PAPERBOAT_RUNTIME_DIR: blindRun, PAPERBOAT_BIN: "/bin/false" }));
     await waitForServer(web2);
     fs.writeFileSync(
-      path.join(brokenRun, "starting-999997.json"),
+      path.join(blindRun, "starting-999997.json"),
       JSON.stringify({
         name: "x",
         dir: station,
@@ -149,7 +147,7 @@ test("a station that needs a toolkit not installed: its start says so before a b
         started_at_ms: now,
         updated_at_ms: now,
         error: "needs",
-        missing: ["meshop"],
+        missing: [TOOLKIT],
       }),
     );
     assert.equal(
@@ -161,7 +159,7 @@ test("a station that needs a toolkit not installed: its start says so before a b
       ).status,
       202,
     );
-    assert.match((await failedOf(third, web2))?.error ?? "", /the install stopped/);
+    assert.match((await failedOf(third, web2))?.error ?? "", /meshop: no toolkit list from paperboat/);
 
     // the install stood in for: what the page asks of its server, kept for the test
     await cmd("Page.addScriptToEvaluateOnNewDocument", {

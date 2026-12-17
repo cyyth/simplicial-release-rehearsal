@@ -113,7 +113,7 @@ ix::HttpResponsePtr station_route(const std::string& path, const ix::HttpRequest
         StationManager::write_start_record(installing);
         busy = false;
       };
-      // nothing it throws may leave the thread: that ends the page server (a toolkits.toml it can't read, say)
+      // nothing it throws may leave the thread: that ends the page server (a toolkits folder it can't write, say)
       try {
         for (const auto& toolkit_name : installing.missing) {
           const auto all = toolkit::list_toolkits(toolkit::find_repo_root());

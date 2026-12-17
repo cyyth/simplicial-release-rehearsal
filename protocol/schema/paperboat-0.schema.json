@@ -944,7 +944,7 @@
     },
     "ToolkitStatus": {
       "type": "object",
-      "description": "One optional external toolkit from toolkits.toml and its status on this machine.",
+      "description": "One optional external toolkit, as Paperboat lists it, and its status on this machine.",
       "required": ["name", "repo", "installed"],
       "additionalProperties": false,
       "properties": {
@@ -1000,7 +1000,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Block types this toolkit provides (from toolkits.toml), so a flow with missing blocks can name the toolkit to install."
+          "description": "Block types this toolkit provides (from the package index), so a flow with missing blocks can name the toolkit to install."
         },
         "busy": {
           "enum": ["installing", "updating", "uninstalling"],
@@ -1664,7 +1664,7 @@
     },
     "toolkit.install": {
       "type": "object",
-      "description": "Install an optional toolkit from toolkits.toml and rebuild the engine.",
+      "description": "Install an optional toolkit Paperboat lists and rebuild the engine.",
       "properties": {
         "type": {
           "const": "toolkit.install"

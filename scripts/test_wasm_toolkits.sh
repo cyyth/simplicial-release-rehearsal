@@ -39,7 +39,7 @@ BUILD_DIR="$top/sdk-build" scripts/build_wasm_sdk.sh "$sdk"
 [ -f "$sdk/lib/cmake/Paperboat/toolkit_module/CMakeLists.txt" ] || fail "no toolkit_module in the SDK"
 OFFLINE="${offline[*]}" BUILD_DIR="$top/deps" scripts/build_wasm_deps.sh "$sdk" osqp opencv nlopt
 
-# the toolkits at their releases' commits (paperboat's toolkits.toml pins the same): engine/toolkit/<name> of each
+# the toolkits at their releases' commits (the package index pins the same): engine/toolkit/<name> of each
 fetch() {  # fetch <name> <commit>
   local dir=$top/src/$1
   mkdir -p "$dir"

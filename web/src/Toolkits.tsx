@@ -1,8 +1,8 @@
 // Run › Toolkits…: the optional toolkits in the kit's package manager (PackageWindow, PackagePanel: "Julix shows Julia,
 // Simplicial its toolkits, Articula the Modelica libraries"), from legacy's Toolkits.tsx. The engine is the runtime, the
-// installed toolkits the environment, paperboat's toolkits.toml the registry; installing, updating and removing are the station's
-// (`toolkit.install`, `toolkit.uninstall`; `toolkits.status` says how it goes, the Console what it printed), and a
-// restart of the station picks the blocks up.
+// installed toolkits the environment, the toolkits paperboat lists from its package index the registry; installing,
+// updating and removing are the station's (`toolkit.install`, `toolkit.uninstall`; `toolkits.status` says how it goes,
+// the Console what it printed), and a restart of the station picks the blocks up.
 import { newerRelease, PackagePanel, PackageWindow } from "@paperboatlab/ui/packages";
 import { useEffect, useState } from "react";
 import type { ClientMsg, ToolkitStatus } from "./protocol.ts";
@@ -87,13 +87,13 @@ export function Toolkits({
           ],
         }}
         registry={{
-          title: "toolkits.toml",
+          title: "Package index",
           pickVersion: true,
           itemsLabel: `${items.length} ${items.length === 1 ? "toolkit" : "toolkits"}`,
-          // the registry is paperboat's (#132), never empty: none listed is none found
+          // the list is paperboat's (#132), from its index, which has toolkits: none listed is none found
           error:
             connected && items.length === 0
-              ? "No toolkit registry: Simplicial lists the toolkits from paperboat's toolkits.toml, not found on this computer. Install paperboat, or set PAPERBOAT_DATA_DIR to the folder that holds it."
+              ? "No toolkit list: Simplicial lists the toolkits Paperboat knows from its package index, and Paperboat gave none here. Check that Paperboat is installed and has fetched the index (paperboat toolkit list says why not)."
               : undefined,
           items: items.map((t) => ({
             name: t.name,

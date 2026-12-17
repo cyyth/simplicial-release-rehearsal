@@ -69,7 +69,6 @@ TEST_CASE("toolkit_examples finds the examples an installed toolkit ships") {
   const fs::path root = tmp / "repo";
   fs::create_directories(root / "engine" / "toolkit" / "foo" / "examples" / "foo-01-demo");
   fs::create_directories(root / "engine" / "toolkit" / "foo" / "examples" / "not-a-station");
-  std::ofstream(root / "toolkits.toml") << "[[toolkits]]\nname = \"foo\"\nrepo = \"https://example.com/foo.git\"\n";
   std::ofstream(root / "engine" / "toolkit" / "foo" / "examples" / "foo-01-demo" / "station.toml")
       << "[station]\nformat = 0\nname = \"foo-01-demo\"\nversion = \"0.1.0\"\nengine = \">=0.1\"\n"
          "language = \"cpp\"\nrun = \"build/foo\"\nport = 8791\ndescriptor = \"descriptor.toml\"\n";

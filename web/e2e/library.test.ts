@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { missing, startApp, tempDir, testEnv } from "./harness.ts";
+import { listingPaperboat, missing, startApp, tempDir, testEnv } from "./harness.ts";
 
 test("the block library: toolkits on their shelves, search and Enter, a row's Enter, drag onto the canvas", {
   skip: missing,
@@ -18,7 +18,7 @@ test("the block library: toolkits on their shelves, search and Enter, a row's En
     path.join(folder, "lib.psf"),
     `${JSON.stringify({ paperboat: 1, station: { name: "scratchpad" }, flow: { nodes: [], edges: [] } }, null, 2)}\n`,
   );
-  const env = testEnv(tmp);
+  const env = testEnv(tmp, { PAPERBOAT_BIN: listingPaperboat(tmp, ["meshop"]) });
   const app = await startApp(tmp, { folder, env });
   const { page } = app;
   try {
@@ -77,7 +77,7 @@ test("the block library: toolkits on their shelves, search and Enter, a row's En
     })()`);
     await until("the dragged block on the Flow", `(${flowHead}).includes("2 blocks") && !${library}`);
 
-    // a toolkit not installed (the registry's, where the station has none installed): its head, how to install it
+    // a toolkit not installed (one paperboat lists, where it isn't installed): its head, how to install it
     await click(".pg-flow .key", "Add block");
     await until("the block library", `document.querySelector(".tk-block")`);
     const absent = await run<string | null>(

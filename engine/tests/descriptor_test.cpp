@@ -15,6 +15,7 @@
 #include "paperboat/toolkit/descriptor.hpp"
 #include "paperboat/toolkit/installer.hpp"
 #include "rig.hpp"
+#include "stand_in_paperboat.hpp"
 
 namespace tk = paperboat::toolkit;
 using Catch::Matchers::ContainsSubstring;
@@ -599,40 +600,8 @@ TEST_CASE("built-in templates carry their own descriptions") {
   CHECK(missing.empty());
 }
 
-TEST_CASE("toolkits manifest, requirements detection, and installer lifecycle") {
+TEST_CASE("toolkits list, requirements detection, and installer lifecycle") {
   namespace fs = std::filesystem;
-  // the platform's registry (#132): base is the built-in one, not an entry; needs and blocks per optional one
-  const auto parsed = tk::parse_toolkits_manifest(R"(
-[[toolkits]]
-name = "base"
-kind = "base"
-repo = "https://github.com/paperboatlab/simplicial.git"
-
-[[toolkits]]
-name = "opencv"
-kind = "optional"
-repo = "https://github.com/paperboatlab/paperboat-toolkit-opencv.git"
-description = "Image blocks."
-needs = ["optimization"]
-blocks = ["gray", "canny"]
-)");
-  REQUIRE(parsed.size() == 1);
-  CHECK(parsed[0].name == "opencv");
-  CHECK(parsed[0].optional);
-  CHECK(parsed[0].needs == std::vector<std::string>{"optimization"});
-  CHECK(parsed[0].blocks == std::vector<std::string>{"gray", "canny"});
-  CHECK(nlohmann::json::parse(tk::toolkits_json(parsed))[0]["blocks"] == nlohmann::json{"gray", "canny"});
-
-  // `repo` is a suggested source, not a required field: the manifest is a catalog.
-  const auto no_repo = tk::parse_toolkits_manifest(R"(
-[[toolkits]]
-name = "optimization"
-description = "Quadratic and linear programs."
-)");
-  REQUIRE(no_repo.size() == 1);
-  CHECK(no_repo[0].name == "optimization");
-  CHECK(no_repo[0].repo.empty());
-
   const fs::path tmp = fs::temp_directory_path() / "paperboat_toolkit_installer_test";
   std::error_code ec;
   fs::remove_all(tmp, ec);
@@ -643,15 +612,15 @@ description = "Quadratic and linear programs."
   fs::create_directories(station_dir);
   fs::create_directories(remote);
 
-  // the registry is the platform's, found through $PAPERBOAT_DATA_DIR (#132), never in the engine's root
-  const fs::path registry = tmp / "registry";
-  fs::create_directories(registry);
-  setenv("PAPERBOAT_DATA_DIR", registry.c_str(), 1);
-  {
-    std::ofstream out(registry / "toolkits.toml");
-    out << "[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\nrepo = \"" << remote.string()
-        << "\"\ndescription = \"OpenCV toolkit\"\n";
-  }
+  // the optional toolkits are what paperboat lists (#132, pb#256), never the engine's own; `base` is built in
+  const fs::path listing = tmp / "listing";
+  const stand_in::UsePaperboat restored("/bin/false");
+  const auto list_as = [&](const std::string& tables) {
+    setenv("PAPERBOAT_BIN", stand_in::paperboat(listing, tables).c_str(), 1);
+  };
+  const std::string opencv = "[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\nrepo = \"" + remote.string() +
+                             "\"\ndescription = \"OpenCV toolkit\"\nblocks = [\"gray\", \"canny\"]\n";
+  list_as(opencv);
   {
     std::ofstream out(station_dir / "toolkit_requirements.toml");
     out << "toolkits = [\"opencv\"]\n";
@@ -674,6 +643,7 @@ description = "Quadratic and linear programs."
   CHECK(list[1].name == "opencv");
   CHECK_FALSE(list[1].installed);
   CHECK(list[1].required);
+  CHECK(nlohmann::json::parse(tk::toolkits_json(list))[1]["blocks"] == nlohmann::json{"gray", "canny"});
 
   std::vector<std::string> logs;
   auto logger = [&](std::string_view, std::string_view text) { logs.emplace_back(text); };
@@ -695,7 +665,7 @@ description = "Quadratic and linear programs."
   CHECK_FALSE(tk::list_toolkits(root, station_dir)[1].installed);
   CHECK_FALSE(logs.empty());
 
-  // A release from the registry's repo installs only at the commit toolkits.toml pins for its tag (#170)
+  // A release from the listed repo installs only at the commit the list pins for its tag (#170)
   {
     REQUIRE(std::system(("git -C '" + remote.string() + "' tag v0.1.0 && git -C '" + remote.string() + "' tag v0.2.0")
                             .c_str()) == 0);
@@ -703,21 +673,21 @@ description = "Quadratic and linear programs."
     std::string head;
     REQUIRE(tk::run_command({"git", "-C", remote.string(), "rev-parse", "HEAD"}, {}, {}, nullptr, &head) == 0);
     head = head.substr(0, 40);
-    const auto registry_pinning = [&](const std::string& pin) {
-      std::ofstream(registry / "toolkits.toml") << "[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\nrepo = \""
-                                                << url << "\"\n[toolkits.commits]\n\"v0.1.0\" = \"" << pin << "\"\n";
+    const auto pinning = [&](const std::string& pin) {
+      list_as("[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\nrepo = \"" + url +
+              "\"\n[toolkits.commits]\n\"v0.1.0\" = \"" + pin + "\"\n");
     };
     const tk::HostBuild host{.source_dir = {}, .build_dir = {}, .skip_rebuild = true};
-    registry_pinning(std::string(40, '0'));
+    pinning(std::string(40, '0'));
     const auto moved = tk::install_toolkit("opencv", "0.1.0", root, host, logger);
     CHECK_FALSE(moved.ok);
     CHECK_THAT(moved.message, ContainsSubstring("the tag moved"));
     CHECK_FALSE(fs::exists(root / "engine" / "toolkit" / "opencv"));
 
-    registry_pinning(head);
+    pinning(head);
     const auto unpinned = tk::install_toolkit("opencv", "0.2.0", root, host, logger);
     CHECK_FALSE(unpinned.ok);
-    CHECK_THAT(unpinned.message, ContainsSubstring("isn't pinned"));
+    CHECK_THAT(unpinned.message, ContainsSubstring("isn't in Paperboat's package index"));
     CHECK(tk::list_releases(tk::list_toolkits(root, station_dir)[1]) == std::vector<std::string>{"0.1.0"});
     const auto pinned = tk::install_toolkit("opencv", "", root, host, logger);  // the newest pinned release
     INFO(pinned.message);
@@ -732,8 +702,7 @@ description = "Quadratic and linear programs."
     CHECK_FALSE(fs::exists(root / "engine" / "toolkit" / "opencv"));
     CHECK(tk::install_toolkit("opencv", "dev", root, host, logger).ok);
     CHECK(tk::uninstall_toolkit("opencv", root, host, logger).ok);
-    std::ofstream(registry / "toolkits.toml") << "[[toolkits]]\nname = \"opencv\"\nkind = \"optional\"\nrepo = \""
-                                              << remote.string() << "\"\ndescription = \"OpenCV toolkit\"\n";
+    list_as(opencv);
   }
 
   // An explicit local folder installs without git or the manifest's suggested repo.
@@ -778,27 +747,29 @@ description = "Quadratic and linear programs."
   // A catalog entry without a source cannot install by itself: the user must pass one.
   const fs::path no_repo_root = tmp / "no-repo";
   fs::create_directories(no_repo_root / "engine" / "toolkit");
-  {
-    std::ofstream out(registry / "toolkits.toml");
-    out << "[[toolkits]]\nname = \"optimization\"\n";
-  }
+  list_as("[[toolkits]]\nname = \"optimization\"\n");
   const auto no_source = tk::install_toolkit("optimization", "dev", no_repo_root,
                                              {.source_dir = {}, .build_dir = {}, .skip_rebuild = true}, logger);
   CHECK_FALSE(no_source.ok);
   CHECK(no_source.message.find("no source") != std::string::npos);
 
-  // No registry found: the built-in toolkit alone, and an install says why, not just "unknown"
-  fs::remove(registry / "toolkits.toml");
-  CHECK(tk::toolkit_registry(root).empty());
-  CHECK(tk::list_toolkits(root, station_dir).size() == 1);
+  // No list from paperboat: the built-in toolkit and those installed here, and an install says why, not just "unknown"
+  setenv("PAPERBOAT_BIN", "/bin/false", 1);
+  CHECK(tk::list_toolkits(no_repo_root, station_dir).size() == 1);
+  const auto unlisted = tk::list_toolkits(root, station_dir);
+  REQUIRE(unlisted.size() == 2);
+  CHECK(unlisted[1].name == "opencv");
+  CHECK(unlisted[1].installed);
+  CHECK(unlisted[1].required);
   // ...and the built-in packages a station imports are never toolkits to install
   std::ofstream(station_dir / "descriptor.toml") << "import = [\"base\", \"signal\"]\n";
   CHECK(tk::load_toolkit_requirements(station_dir, tk::list_toolkits(root, station_dir)) ==
         std::vector<std::string>{"opencv"});
   CHECK(tk::install_toolkit("opencv", "dev", root, {.source_dir = {}, .build_dir = {}, .skip_rebuild = true}, logger)
-            .message == tk::kNoToolkitRegistry);
+            .message == tk::kNoToolkitList);
+  CHECK(tk::uninstall_toolkit("opencv", root, {.source_dir = {}, .build_dir = {}, .skip_rebuild = true}, logger).ok);
+  CHECK(tk::list_toolkits(root, station_dir).size() == 1);
 
-  unsetenv("PAPERBOAT_DATA_DIR");
   fs::remove_all(tmp, ec);
 }
 

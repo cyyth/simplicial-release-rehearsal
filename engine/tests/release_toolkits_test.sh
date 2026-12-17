@@ -1,6 +1,6 @@
 #!/bin/sh
 # Toolkit stations on a release install (#124, paperboat#392), in the release tarball's folder (scripts/pack.sh), with
-# Paperboat 0.5.0 or newer in the host: the paperboat CLI and paperboat-station on the PATH (or PAPERBOAT_BIN).
+# Paperboat 0.6.0 or newer in the host: the paperboat CLI and paperboat-station on the PATH (or PAPERBOAT_BIN).
 #
 # 1. In the host. The cart-pole example (it needs the control and optimization toolkits, which Paperboat's build image
 #    carries) starts as an example is: its module is built in the build image, it serves from paperboat-station, its
@@ -30,11 +30,11 @@ app=$here/simplicial/bin
 fail() { echo "FAIL: $*"; exit 1; }
 [ -f "$here/simplicial/share/doc/paperboat/LICENSE" ] && [ -d "$here/simplicial/share/doc/paperboat/sundials" ] || fail "the licences aren't in the release"
 
-# Paperboat in the host: 0.5.0 or newer, with its station host
+# Paperboat in the host: 0.6.0 or newer, with its station host
 paperboat=${PAPERBOAT_BIN:-$(command -v paperboat || true)}
-[ -n "$paperboat" ] && [ -x "$paperboat" ] || fail "no paperboat on the PATH: this test needs Paperboat 0.5.0 or newer in the host"
+[ -n "$paperboat" ] && [ -x "$paperboat" ] || fail "no paperboat on the PATH: this test needs Paperboat 0.6.0 or newer in the host"
 version=$("$paperboat" --version | sed -n '1s/.* //p')
-case $version in 0.[0-4].*) fail "Paperboat $version is older than 0.5.0" ;; esac
+case $version in 0.[0-5].*) fail "Paperboat $version is older than 0.6.0" ;; esac
 command -v paperboat-station > /dev/null || [ -x "$(dirname "$paperboat")/paperboat-station" ] || fail "no paperboat-station beside $paperboat"
 echo "Paperboat $version: $paperboat"
 
@@ -120,7 +120,7 @@ status=0
 timeout 300 "$app/simplicial-engine" start "$here/cart-pole-native" --port $native > "$here/start.log" 2>&1 || status=$?
 [ $status -ne 124 ] || fail "the native start didn't end within 300 s"
 [ $status -ne 0 ] || fail "the cart-pole started natively without its toolkits"
-# both named, in the registry's order (paperboat's toolkits.toml, #132)
+# both named
 grep "toolkits, not installed" "$here/start.log" | grep "optimization" | grep -q "control" || { cat "$here/start.log"; fail "the start didn't name the toolkits"; }
 [ ! -d "$here/cart-pole-native/build" ] || fail "the start ran CMake"
 [ ! -d "$here/cart-pole-native/build-wasm" ] || fail "the start built a module the image can't link"

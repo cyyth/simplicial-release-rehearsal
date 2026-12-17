@@ -1,8 +1,7 @@
 #pragma once
 
 // Optional external toolkits: listed by paperboat (`paperboat toolkit list --json`, its index's toolkit packages,
-// pb#256), else in the platform's toolkits.toml (toolkit_registry, kept for one release), and installed on demand into
-// engine/toolkit/<name>. Stations may declare required toolkits in
+// pb#256), and installed on demand into engine/toolkit/<name>. Stations may declare required toolkits in
 // toolkit_requirements.toml (or import/use them in descriptor.toml).
 
 #include <compare>
@@ -35,10 +34,10 @@ struct ToolkitEntry {
   std::string version;
   std::vector<std::string> versions;
   std::string default_version;
-  std::vector<std::string> blocks;  // block types it provides, from toolkits.toml
-  std::vector<std::string> needs;  // toolkits it requires built first, from toolkits.toml
+  std::vector<std::string> blocks;  // block types it provides, as the package index says
+  std::vector<std::string> needs;  // toolkits it requires built first, its package's dependencies
   std::vector<std::string> packages;  // the built-in entry's packages (base, board, …), as registered
-  std::map<std::string, std::string> commits;  // release tag -> its commit, from toolkits.toml's [toolkits.commits]
+  std::map<std::string, std::string> commits;  // release tag -> its commit, the package index's pins
   std::string plugin;  // an installed one's host plugin: "wasm" (lib/<name>.plugin.wasm), "native" (a library), or none
 };
 
@@ -123,12 +122,8 @@ bool toolkit_outdated(const ToolkitEntry& entry, const std::filesystem::path& re
 // installed share/paperboat.
 std::filesystem::path find_repo_root(const std::filesystem::path& hint = {});
 
-// The toolkit registry, the platform's toolkits.toml (simplicial#132): in $PAPERBOAT_DATA_DIR, else this
-// prefix's share/paperboat, else beside the paperboat CLI ($PAPERBOAT_BIN, else on PATH: its prefix's
-// share/paperboat or, a build, its own folder), else a paperboat checkout next to `repo_root`. Empty: none.
-std::filesystem::path toolkit_registry(const std::filesystem::path& repo_root = {});
-// What to say when there is none: where Simplicial looked and what to do.
-extern const char* const kNoToolkitRegistry;
+// What to say when paperboat gave no toolkit list: why, and what is listed all the same.
+extern const char* const kNoToolkitList;
 
 // Where toolkits are installed: <root>/engine/toolkit in a checkout (compiled into the engine), else
 // $PAPERBOAT_HOME/toolkits, where each is built as a plugin against the installed SDK (pb#354).
@@ -172,24 +167,19 @@ std::string plugin_build_tools_command(bool cmake, bool compiler, std::string_vi
 // The installed SDK next to this binary: <prefix>/lib*/cmake/Paperboat, or empty in a build tree (pb#177).
 std::filesystem::path sdk_dir();
 
-// Parse toolkits.toml text or file: its optional toolkits (base is the built-in one). Throws
-// DescriptorError on invalid TOML or missing fields.
-std::vector<ToolkitEntry> parse_toolkits_manifest(std::string_view toml_text);
-std::vector<ToolkitEntry> load_toolkits_manifest(const std::filesystem::path& manifest_path);
-
 // Toolkit names required by a station folder: its station.toml's `toolkits` (or `toolkit`), toolkit_requirements.toml
 // (`toolkits`, `required`) and descriptor.toml's imports and templates, those of the `known` external toolkits (any,
 // when `known` is empty). The one reader of a station's toolkits, as paperboat's `module toolkits` reads them.
 std::vector<std::string> load_toolkit_requirements(const std::filesystem::path& station_dir,
                                                    const std::vector<ToolkitEntry>& known = {});
 
-// All toolkits, paperboat's list or toolkits.toml (registry_entries), with `installed` and `required` populated;
-// the built-in one alone, said once on stderr, when there is no registry.
+// All toolkits, as paperboat lists them, with `installed` and `required` populated; the built-in one alone, said
+// once on stderr, when paperboat gave no list.
 std::vector<ToolkitEntry> list_toolkits(const std::filesystem::path& repo_root = {},
                                         const std::filesystem::path& station_dir = {}, bool fetch_versions = false);
 
-// For a long-lived server (the station's, the page server): paperboat's toolkit list is asked for on a thread and the
-// last answer (or toolkits.toml) used meanwhile, so a slow paperboat never holds a page or a start. Without it (a
+// For a long-lived server (the station's, the page server): after the first answer, paperboat's toolkit list is asked
+// for on a thread and the last answer used meanwhile, so a slow paperboat doesn't hold a page or a start. Without it (a
 // command), a listing waits for paperboat's answer, 10 s at most.
 void paperboat_in_background(bool on = true);
 // Ends the paperboat being asked for its toolkit list, if any: for a SIGINT/SIGTERM handler that stands in for the

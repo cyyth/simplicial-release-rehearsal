@@ -537,10 +537,10 @@ std::string pin_error(const ToolkitEntry& entry, std::string_view url, std::stri
   const auto pin = entry.commits.find(std::string(ref));
   if (pin == entry.commits.end())
     return "toolkit \"" + entry.name + "\" " + std::string(ref) +
-           " isn't pinned in toolkits.toml: update paperboat for newer " + "releases, or install it from --repo";
+           " isn't in Paperboat's package index (paperboat index update), " + "or install it from --repo";
   if (pin->second != commit)
     return "toolkit \"" + entry.name + "\" " + std::string(ref) + " is commit " + std::string(commit) +
-           ", but toolkits.toml pins " + pin->second + ": the tag moved, so it was not installed";
+           ", but the package index pins " + pin->second + ": the tag moved, so it was not installed";
   return {};
 }
 
@@ -552,9 +552,10 @@ fs::path install_root() {
   return fs::is_directory(share / "protocol") ? share : fs::path{};
 }
 
-const char* const kNoToolkitRegistry =
-    "no toolkit registry: Simplicial lists the optional toolkits from paperboat's toolkits.toml, not found here "
-    "(install paperboat, or set PAPERBOAT_DATA_DIR to the folder that holds it); only the built-in toolkits are listed";
+const char* const kNoToolkitList =
+    "no toolkit list from paperboat: Simplicial lists the optional toolkits Paperboat knows (paperboat toolkit list), "
+    "and paperboat gave none here (not installed, it failed, or it has not fetched its package index yet); only the "
+    "built-in toolkits are listed";
 
 // The paperboat CLIs, in the order they are tried: $PAPERBOAT_BIN, then each `paperboat` on PATH as a shell finds the
 // command (absolute entries only, never `.`, a project folder; an executable file).
@@ -578,28 +579,6 @@ static std::vector<fs::path> paperboat_clis() {
         out.push_back(f);
   }
   return out;
-}
-
-fs::path toolkit_registry(const fs::path& repo_root) {
-  std::error_code ec;
-  const auto in = [&](const fs::path& dir) { return !dir.empty() && fs::is_regular_file(dir / "toolkits.toml", ec); };
-  if (const char* d = std::getenv("PAPERBOAT_DATA_DIR"); d && *d)
-    return in(d) ? fs::path(d) / "toolkits.toml" : fs::path{};
-  // a paperboat CLI's registry: <prefix>/share/paperboat when installed, its own folder when built
-  const auto beside = [&](const fs::path& exe) -> fs::path {
-    const fs::path bin = fs::weakly_canonical(exe, ec).parent_path();
-    for (const fs::path& dir : {bin.parent_path() / "share" / "paperboat", bin})
-      if (in(dir)) return dir / "toolkits.toml";
-    return {};
-  };
-  if (const fs::path exe = platform::exe_path(); !exe.empty())
-    if (const fs::path dir = exe.parent_path().parent_path() / "share" / "paperboat"; in(dir))
-      return dir / "toolkits.toml";
-  for (const fs::path& cli : paperboat_clis())
-    if (auto p = beside(cli); !p.empty()) return p;
-  const fs::path root = repo_root.empty() ? find_repo_root() : repo_root;
-  if (!root.empty() && in(root.parent_path() / "paperboat")) return root.parent_path() / "paperboat" / "toolkits.toml";
-  return {};
 }
 
 // A toolkit's name is a package name, as paperboat's CLI checks it: it becomes a folder (toolkit_dir), so never `..`.
@@ -923,9 +902,9 @@ void paperboat_in_background(bool on) { g_in_background = on; }
 // The toolkits as paperboat lists them (pb#256): `paperboat toolkit list --json`, the toolkit packages of its indexes
 // with their needs, blocks and pinned commits. Simplicial never reads an index itself: paperboat's cache, signature
 // check and resolver are the one place. The answer is kept 5 s. A command waits for it (10 s at most); a long-lived
-// server (paperboat_in_background) asks on a thread and takes what there is meanwhile, so a slow paperboat never holds
-// a page or a start, except an install (`wait`). None, so toolkits.toml (kept for one release), when there is no
-// answer (yet), it failed or timed out, or there is no paperboat.
+// server (paperboat_in_background) waits only for the first, then asks on a thread and takes the last one meanwhile,
+// so a slow paperboat never holds a page or a start again, except an install (`wait`). None when paperboat gave no
+// answer: it failed or timed out, or there is none.
 static std::optional<std::vector<ToolkitEntry>> paperboat_entries(bool wait) {
   constexpr auto kFresh = std::chrono::seconds(5);
   struct State {
@@ -944,18 +923,18 @@ static std::optional<std::vector<ToolkitEntry>> paperboat_entries(bool wait) {
   std::unique_lock lock(st->mutex);
   if (key == st->key && std::chrono::steady_clock::now() - st->at < kFresh) return st->last;
   if (key != st->key) st->last.reset();  // another paperboat or home: never its answer
+  // nothing to take meanwhile: a start that saw no toolkits would build into CMake's error for one not installed
+  if (key != st->key) wait = true;
   if (!st->asking) {
     st->asking = true;
     const auto ask = [cli = clis.front(), key] {
       auto got = ask_paperboat(cli);  // ends by kPaperboatWait, its process killed if it hasn't
-      if (!got)
-        std::cerr
-            << "simplicial: no toolkit list from paperboat (it failed, or didn't answer in 10 s): toolkits.toml is used\n";
+      if (!got) std::cerr << "simplicial: no toolkit list from paperboat (it failed, or didn't answer in 10 s)\n";
       std::lock_guard l(st->mutex);
       st->asking = false;
       st->key = key;
       st->at = std::chrono::steady_clock::now();
-      st->last = std::move(got);
+      if (got) st->last = std::move(got);  // a failed ask leaves the last answer
       st->done.notify_all();
     };
     if (wait || !g_in_background) {
@@ -971,19 +950,27 @@ static std::optional<std::vector<ToolkitEntry>> paperboat_entries(bool wait) {
   return key == st->key ? st->last : std::nullopt;
 }
 
-// The registry's toolkits: paperboat's list, else toolkits.toml ($PAPERBOAT_DATA_DIR's always: a fixture, or a
-// checkout's), or none with `why` set when there is neither.
-// `wait`: an install or uninstall, which may wait (up to 10 s) for paperboat's answer; never the UI or a station's start.
-static std::vector<ToolkitEntry> registry_entries(const fs::path& root, std::string* why = nullptr, bool wait = false) {
-  const char* data = std::getenv("PAPERBOAT_DATA_DIR");
-  if (!(data && *data))
-    if (auto from_cli = paperboat_entries(wait)) return *from_cli;
-  const fs::path registry = toolkit_registry(root);
-  if (registry.empty()) {
-    if (why) *why = kNoToolkitRegistry;
-    return {};
-  }
-  return load_toolkits_manifest(registry);
+// The toolkits as paperboat lists them; none, with `why` set, when it gave no list or one of the built-in toolkit
+// alone (no package index fetched yet).
+// `wait`: an install or uninstall, which may wait (up to 10 s) for paperboat's answer.
+static std::vector<ToolkitEntry> registry_entries(std::string* why = nullptr, bool wait = false) {
+  auto from_cli = paperboat_entries(wait);
+  if (why && (!from_cli || from_cli->empty())) *why = kNoToolkitList;
+  return from_cli.value_or(std::vector<ToolkitEntry>{});
+}
+
+// The list, plus the toolkits installed here that it doesn't name (no list, or no package index fetched yet): they
+// are listed, needed by a station and removed all the same.
+static std::vector<ToolkitEntry> with_installed(std::vector<ToolkitEntry> entries, const fs::path& root) {
+  std::vector<std::string> names;
+  std::error_code ec;
+  for (const auto& d : fs::directory_iterator(toolkits_dir(root), ec))
+    if (const std::string name = d.path().filename().string();
+        valid_toolkit_name(name) && ready(d.path()) && !find_entry(entries, name))
+      names.push_back(name);
+  std::ranges::sort(names);
+  for (auto& name : names) entries.emplace_back().name = std::move(name);
+  return entries;
 }
 
 fs::path find_repo_root(const fs::path& hint) {
@@ -1117,61 +1104,6 @@ fs::path sdk_dir() {
   return {};
 }
 
-std::vector<ToolkitEntry> parse_toolkits_manifest(std::string_view toml_text) {
-  toml::table doc;
-  try {
-    doc = toml::parse(toml_text);
-  } catch (const toml::parse_error& err) {
-    throw DescriptorError("toolkits.toml: " + std::string(err.description()));
-  }
-  std::vector<ToolkitEntry> out;
-  const auto* arr = doc["toolkits"].as_array();
-  if (!arr) return out;
-  for (std::size_t i = 0; i < arr->size(); ++i) {
-    const auto* tbl = (*arr)[i].as_table();
-    if (!tbl) throw DescriptorError("toolkits[" + std::to_string(i) + "] must be a table");
-    ToolkitEntry e;
-    e.name = (*tbl)["name"].value_or(std::string{});
-    e.repo = (*tbl)["repo"].value_or(std::string{});
-    e.description = (*tbl)["description"].value_or(std::string{});
-    if (const auto* blocks = (*tbl)["blocks"].as_array()) {
-      for (const auto& b : *blocks) {
-        if (auto v = b.value<std::string>()) e.blocks.push_back(*v);
-      }
-    }
-    // Another optional toolkit this one links: installing this one installs that first.
-    if (const auto* needed = (*tbl)["needs"].as_array()) {
-      for (const auto& r : *needed) {
-        if (auto v = r.value<std::string>()) e.needs.push_back(*v);
-      }
-    }
-    if (const auto* commits = (*tbl)["commits"].as_table()) {
-      for (const auto& [tag, sha] : *commits) {
-        if (auto v = sha.value<std::string>()) e.commits.emplace(std::string(tag.str()), *v);
-      }
-    }
-    // `repo` is a suggested source only: a user may install the toolkit from any repository
-    // or local folder. The manifest is a catalog, not an installer.
-    if (e.name.empty()) {
-      throw DescriptorError("toolkits[" + std::to_string(i) + "]: needs name");
-    }
-    if (!valid_toolkit_name(e.name))
-      throw DescriptorError("toolkits[" + std::to_string(i) + "]: '" + e.name +
-                            "' isn't a toolkit name (a-z, 0-9 and -)");
-    if ((*tbl)["kind"].value_or(std::string{"optional"}) == "base") continue;  // built in: list_toolkits' first entry
-    out.push_back(std::move(e));
-  }
-  return out;
-}
-
-std::vector<ToolkitEntry> load_toolkits_manifest(const fs::path& manifest_path) {
-  std::ifstream in(manifest_path);
-  if (!in) throw DescriptorError("cannot open " + manifest_path.string());
-  std::stringstream buffer;
-  buffer << in.rdbuf();
-  return parse_toolkits_manifest(buffer.str());
-}
-
 std::vector<std::string> load_toolkit_requirements(const fs::path& station_dir,
                                                    const std::vector<ToolkitEntry>& known) {
   if (station_dir.empty()) return {};
@@ -1271,7 +1203,7 @@ std::vector<ToolkitEntry> list_toolkits(const fs::path& repo_root, const fs::pat
 
   const fs::path root = repo_root.empty() ? find_repo_root(station_dir) : repo_root;
   std::string why;
-  auto entries = root.empty() ? std::vector<ToolkitEntry>{} : registry_entries(root, &why);
+  auto entries = root.empty() ? std::vector<ToolkitEntry>{} : with_installed(registry_entries(&why), root);
   if (!why.empty()) {
     static std::once_flag said;
     std::call_once(said, [&] { std::cerr << "simplicial: " << why << '\n'; });
@@ -1295,7 +1227,7 @@ std::vector<ToolkitEntry> list_toolkits(const fs::path& repo_root, const fs::pat
       }
     }
     if (fetch_versions) {
-      e.versions = list_releases(e);
+      if (!resolve_repo_url(e, {}).empty()) e.versions = list_releases(e);
       e.default_version = !e.versions.empty() ? e.versions.front() : "dev";
     }
   }
@@ -1751,7 +1683,7 @@ ToolkitResult install_toolkit(std::string_view name, std::string_view requested_
   const InstallFileLock across(toolkits_dir(root), log);
   if (across.timed_out()) return {false, kInstallBusy};
   std::string why;
-  const auto entries = registry_entries(root, &why, true);
+  const auto entries = registry_entries(&why, true);
   const ToolkitEntry* entry = find_entry(entries, name);
   if (!entry) return {false, why.empty() ? "unknown toolkit \"" + std::string(name) + "\"" : why};
   if (entry->builtin) return {false, "cannot install built-in toolkit"};
@@ -1907,7 +1839,7 @@ ToolkitResult uninstall_toolkit(std::string_view name, const fs::path& repo_root
   const InstallFileLock across(toolkits_dir(root), log);
   if (across.timed_out()) return {false, kInstallBusy};
   std::string why;
-  const auto entries = registry_entries(root, &why, true);
+  const auto entries = with_installed(registry_entries(&why, true), root);
   const ToolkitEntry* entry = find_entry(entries, name);
   if (!entry) return {false, why.empty() ? "unknown toolkit \"" + std::string(name) + "\"" : why};
   if (entry->builtin) return {false, "cannot uninstall built-in toolkit"};
@@ -1943,7 +1875,7 @@ ToolkitResult uninstall_toolkit(std::string_view name, const fs::path& repo_root
 std::vector<std::string> list_toolkit_versions(std::string_view name, const fs::path& repo_root) {
   const fs::path root = repo_root.empty() ? find_repo_root() : repo_root;
   if (root.empty()) return {};
-  const auto entries = registry_entries(root, nullptr, true);
+  const auto entries = registry_entries(nullptr, true);
   const ToolkitEntry* entry = find_entry(entries, name);
   if (!entry) return {};
 

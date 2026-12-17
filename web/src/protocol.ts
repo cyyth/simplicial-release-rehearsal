@@ -325,7 +325,7 @@ export type ToolkitChange = {
   version: string;
 };
 
-/** One optional external toolkit from toolkits.toml and its status on this machine. */
+/** One optional external toolkit, as Paperboat lists it, and its status on this machine. */
 export type ToolkitStatus = {
   name: string;
   repo: string;
@@ -346,7 +346,7 @@ export type ToolkitStatus = {
   builtin?: boolean;
   /** On the built-in entry: the packages that ship with the engine, which the block library shelves as built in. */
   packages?: string[];
-  /** Block types this toolkit provides (from toolkits.toml), so a flow with missing blocks can name the toolkit to install. */
+  /** Block types this toolkit provides (from the package index), so a flow with missing blocks can name the toolkit to install. */
   blocks?: string[];
   /** Set while an operation is running for this toolkit. */
   busy?: "installing" | "updating" | "uninstalling";

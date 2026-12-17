@@ -1,4 +1,4 @@
-// Installer coverage for toolkit installation, across every entry in the toolkit registry (paperboat's toolkits.toml).
+// Installer coverage for toolkit installation, across fixtures named as the optional toolkits paperboat lists.
 //
 // Installing a toolkit is the one path that clones or copies into the tree, writes a marker,
 // keeps a backup, and then rebuilds the host; it runs once per toolkit and, when it fails,
@@ -36,6 +36,7 @@
 
 #include "paperboat/toolkit/installer.hpp"
 #include "paperboat/toolkit/platform.hpp"
+#include "stand_in_paperboat.hpp"
 
 namespace fs = std::filesystem;
 using paperboat::toolkit::HostBuild;
@@ -43,8 +44,6 @@ using paperboat::toolkit::ToolkitEntry;
 using paperboat::toolkit::install_toolkit;
 using paperboat::toolkit::list_toolkit_versions;
 using paperboat::toolkit::list_toolkits;
-using paperboat::toolkit::load_toolkits_manifest;
-using paperboat::toolkit::toolkit_registry;
 using paperboat::toolkit::uninstall_toolkit;
 
 namespace {
@@ -59,27 +58,18 @@ void write_file(const fs::path& path, std::string_view text) {
   REQUIRE(out.good());
 }
 
-// The registry the tests use: $PAPERBOAT_DATA_DIR (CI checks out paperboat's), a paperboat checkout beside this one,
-// or the installed paperboat's.
+// The optional toolkits by name, each with a few blocks: what the fixtures are made from.
 std::vector<ToolkitEntry> registry() {
-  const fs::path path = toolkit_registry(kRepoRoot);
-  INFO("no toolkit registry: set PAPERBOAT_DATA_DIR to a paperboat checkout, or install paperboat");
-  REQUIRE_FALSE(path.empty());
-  return load_toolkits_manifest(path);
+  const auto entry = [](std::string name, std::vector<std::string> blocks) {
+    ToolkitEntry e;
+    e.description = "The " + name + " toolkit.";
+    e.name = std::move(name);
+    e.blocks = std::move(blocks);
+    return e;
+  };
+  return {entry("control", {"pid", "lqr"}), entry("meshop", {"slice", "offset"}), entry("opencv", {"gray", "canny"}),
+          entry("optimization", {"qp", "lp"})};
 }
-
-// A fixture's registry for one test: $PAPERBOAT_DATA_DIR at `dir`, put back after.
-struct DataDir {
-  std::string old;
-  bool had;
-  explicit DataDir(const fs::path& dir) {
-    const char* v = std::getenv("PAPERBOAT_DATA_DIR");
-    had = v != nullptr;
-    if (had) old = v;
-    setenv("PAPERBOAT_DATA_DIR", dir.c_str(), 1);
-  }
-  ~DataDir() { had ? setenv("PAPERBOAT_DATA_DIR", old.c_str(), 1) : unsetenv("PAPERBOAT_DATA_DIR"); }
-};
 
 std::string read_file(const fs::path& path) {
   std::ifstream in(path);
@@ -93,6 +83,7 @@ struct Fixture {
   fs::path station;  // the station asking for the toolkit
   fs::path source;   // the local toolkit folder the catalog points at
   fs::path target;   // root/engine/toolkit/<name>, where the install lands
+  std::string tables;  // the catalog, for the stand-in paperboat to list
 };
 
 Fixture make_fixture(const fs::path& tmp, const ToolkitEntry& entry) {
@@ -110,7 +101,7 @@ Fixture make_fixture(const fs::path& tmp, const ToolkitEntry& entry) {
     manifest << (i ? ", " : "") << "\"" << entry.blocks[i] << "\"";
   }
   manifest << "]\n";
-  write_file(f.root / "toolkits.toml", manifest.str());
+  f.tables = manifest.str();
 
   // The station requires the toolkit: list_toolkits reports `required` from this file.
   write_file(f.station / "toolkit_requirements.toml", "toolkits = [\"" + entry.name + "\"]\n");
@@ -164,7 +155,7 @@ TEST_CASE("every toolkit in the registry installs, lists and uninstalls") {
     DYNAMIC_SECTION("toolkit " << entry.name) {
       REQUIRE_FALSE(entry.blocks.empty());
       const Fixture fixture = make_fixture(tmp, entry);
-      const DataDir data(fixture.root);
+      const stand_in::UsePaperboat listing(stand_in::paperboat(tmp / "listing", fixture.tables));
 
       std::vector<std::string> log;
       const auto logger = [&](std::string_view level, std::string_view text) {
@@ -238,12 +229,12 @@ TEST_CASE("a toolkit installs what it requires first, and cannot be uninstalled 
     write_file(source / "CMakeLists.txt", "add_library(paperboat_fixture_" + name + " INTERFACE)\n");
   }
   // `app` links `lib`, as the control toolkit links the optimization one: one press installs both.
-  write_file(root / "toolkits.toml", "[[toolkits]]\nname = \"lib\"\nkind = \"optional\"\nrepo = \"" +
-                                         (tmp / "source-lib").generic_string() +
-                                         "\"\n"
-                                         "[[toolkits]]\nname = \"app\"\nkind = \"optional\"\nrepo = \"" +
-                                         (tmp / "source-app").generic_string() + "\"\nneeds = [\"lib\"]\n");
-  const DataDir data(root);
+  const std::string tables = "[[toolkits]]\nname = \"lib\"\nkind = \"optional\"\nrepo = \"" +
+                             (tmp / "source-lib").generic_string() +
+                             "\"\n"
+                             "[[toolkits]]\nname = \"app\"\nkind = \"optional\"\nrepo = \"" +
+                             (tmp / "source-app").generic_string() + "\"\nneeds = [\"lib\"]\n";
+  const stand_in::UsePaperboat listing(stand_in::paperboat(tmp / "listing", tables));
 
   std::vector<std::string> log;
   const auto logger = [&](std::string_view level, std::string_view text) {
@@ -292,17 +283,16 @@ TEST_CASE("a toolkit's links never carry what they point at outside it (paperboa
       {"relative", fs::path("..") / "home" / ".ssh" / "id_ed25519"},
       {"folder", secret.parent_path()},
       {"inner", "toolkit.toml"}};
-  std::string registry;
+  std::string tables;
   for (const auto& [name, target] : cases) {
     const fs::path source = tmp / ("source-" + name);
     write_file(source / "toolkit.toml", "name = \"" + name + "\"\noptional = true\n");
     write_file(source / "CMakeLists.txt", "add_library(paperboat_fixture_" + name + " INTERFACE)\n");
     fs::create_symlink(target, source / "key");
-    registry +=
+    tables +=
         "[[toolkits]]\nname = \"" + name + "\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n";
   }
-  write_file(root / "toolkits.toml", registry);
-  const DataDir data(root);
+  const stand_in::UsePaperboat listing(stand_in::paperboat(tmp / "listing", tables));
   for (const auto& [name, target] : cases) {
     INFO(name);
     const auto r = install_toolkit(name, "local", root, no_rebuild(), logger);
@@ -336,9 +326,9 @@ TEST_CASE("an update refused for a link out leaves the installed toolkit as it w
   write_file(source / "toolkit.toml", "name = \"upd\"\noptional = true\n");
   write_file(source / "CMakeLists.txt", "add_library(paperboat_fixture_upd INTERFACE)\n");
   write_file(source / "first.txt", "the installed version\n");
-  write_file(root / "toolkits.toml",
-             "[[toolkits]]\nname = \"upd\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n");
-  const DataDir data(root);
+  const stand_in::UsePaperboat listing(stand_in::paperboat(
+      tmp / "listing",
+      "[[toolkits]]\nname = \"upd\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n"));
   const auto logger = [](std::string_view, std::string_view) {};
   const fs::path installed = root / "engine" / "toolkit" / "upd";
   REQUIRE(install_toolkit("upd", "local", root, no_rebuild(), logger).ok);
@@ -385,7 +375,7 @@ TEST_CASE("installing a toolkit rebuilds the host, and a broken host build fails
   fs::remove_all(tmp, ec);
 
   const Fixture fixture = make_fixture(tmp, entry);
-  const DataDir data(fixture.root);
+  const stand_in::UsePaperboat listing(stand_in::paperboat(tmp / "listing", fixture.tables));
   const fs::path toolkit_file = fixture.target / "toolkit.toml";
   const fs::path host_src = tmp / "host-src";
   const fs::path host_build = tmp / "host-build";
@@ -427,45 +417,11 @@ TEST_CASE("installing a toolkit rebuilds the host, and a broken host build fails
   fs::remove_all(tmp, ec);
 }
 
-TEST_CASE(
-    "the registry beside the paperboat on PATH: an absolute entry's executable, never `.` or a plain file (#132)") {
-  const fs::path tmp = fs::temp_directory_path() / "paperboat_registry_on_path";
-  std::error_code ec;
-  fs::remove_all(tmp, ec);
-  const auto command = [&](const fs::path& dir, bool executable) {
-    write_file(dir / "paperboat", "#!/bin/sh\n");
-    if (executable) fs::permissions(dir / "paperboat", fs::perms::owner_all, fs::perm_options::replace);
-    write_file(dir / "toolkits.toml", "toolkits = []\n");  // a build folder's layout: the registry beside it
-  };
-  command(tmp / "dot", true);
-  command(tmp / "plain", false);
-  command(tmp / "prefix" / "bin", false);
-  fs::permissions(tmp / "prefix" / "bin" / "paperboat", fs::perms::owner_all, fs::perm_options::replace);
-  fs::remove(tmp / "prefix" / "bin" / "toolkits.toml");
-  write_file(tmp / "prefix" / "share" / "paperboat" / "toolkits.toml", "toolkits = []\n");
-
-  std::map<std::string, std::optional<std::string>> saved;
-  for (const char* v : {"PAPERBOAT_DATA_DIR", "PAPERBOAT_BIN", "PATH"}) {
-    const char* old = std::getenv(v);
-    saved[v] = old ? std::optional<std::string>(old) : std::nullopt;
-    unsetenv(v);
-  }
-  const fs::path cwd = fs::current_path();
-  fs::current_path(tmp / "dot");
-  setenv("PATH", (".:" + (tmp / "plain").string() + ":" + (tmp / "prefix" / "bin").string()).c_str(), 1);
-  const fs::path found = toolkit_registry(tmp / "root");  // no paperboat checkout beside this root
-  fs::current_path(cwd);
-  for (const auto& [v, old] : saved) old ? setenv(v.c_str(), old->c_str(), 1) : unsetenv(v.c_str());
-  CHECK(found == fs::weakly_canonical(tmp / "prefix" / "share" / "paperboat" / "toolkits.toml"));
-  fs::remove_all(tmp, ec);
-}
-
-TEST_CASE("the toolkits paperboat lists from its index, else toolkits.toml for an older paperboat (pb#256)") {
+TEST_CASE("the toolkits paperboat lists from its index, none when it gives no list (pb#256)") {
   const fs::path tmp = fs::temp_directory_path() / "paperboat_registry_from_cli";
   std::error_code ec;
   fs::remove_all(tmp, ec);
-  // a stand-in paperboat: `toolkit list --json` runs `body` (a warning on stderr too, as an index's may), in a build
-  // folder's layout with a toolkits.toml beside it
+  // a stand-in paperboat: `toolkit list --json` runs `body` (a warning on stderr too, as an index's may)
   const auto stand_in = [&](const std::string& name, const std::string& body) {
     const fs::path dir = tmp / name;
     write_file(
@@ -473,16 +429,14 @@ TEST_CASE("the toolkits paperboat lists from its index, else toolkits.toml for a
         "#!/bin/sh\n[ \"$1 $2 $3\" = \"toolkit list --json\" ] || exit 2\necho 'paperboat: index x: a warning' >&2\n" +
             body + "\n");
     fs::permissions(dir / "paperboat", fs::perms::owner_all, fs::perm_options::replace);
-    write_file(dir / "toolkits.toml", "[[toolkits]]\nname = \"fromfile\"\nkind = \"optional\"\nrepo = \"r\"\n");
     setenv("PAPERBOAT_BIN", (dir / "paperboat").c_str(), 1);
   };
   const auto prints = [](const std::string& list) { return "cat <<'EOF'\n" + list + "\nEOF"; };
   std::map<std::string, std::optional<std::string>> saved;
-  for (const char* v : {"PAPERBOAT_DATA_DIR", "PAPERBOAT_BIN", "PATH"}) {
+  for (const char* v : {"PAPERBOAT_BIN", "PATH"}) {
     const char* old = std::getenv(v);
     saved[v] = old ? std::optional<std::string>(old) : std::nullopt;
   }
-  unsetenv("PAPERBOAT_DATA_DIR");
   setenv("PATH", "/usr/bin:/bin", 1);
   const fs::path root = tmp / "root";
   const auto names = [&] {
@@ -506,51 +460,49 @@ TEST_CASE("the toolkits paperboat lists from its index, else toolkits.toml for a
   CHECK(control->repo == "https://example.org/control.git");
   CHECK(names() == std::vector<std::string>{"control"});  // base is the built-in entry; a name that isn't one, skipped
 
-  // an older paperboat (no pins in its list), one that fails, or a reply past 8 MB: the toolkits.toml beside it
+  // an older paperboat (no pins in its list), one that fails, or a reply past 8 MB: none
+  const std::vector<std::string> none;
   stand_in("old", prints(R"([{"name":"control","kind":"optional","repo":"r","description":"","installed":false}])"));
-  CHECK(names() == std::vector<std::string>{"fromfile"});
+  CHECK(names() == none);
   stand_in("broken", prints("not json"));
-  CHECK(names() == std::vector<std::string>{"fromfile"});
+  CHECK(names() == none);
   stand_in(
       "huge",
       "printf '[{\"name\":\"control\",\"commits\":{},\"description\":\"'; head -c 9000000 /dev/zero | tr '\\0' x; printf '\"}]'");
-  CHECK(names() == std::vector<std::string>{"fromfile"});
+  CHECK(names() == none);
 
   // a command (this process, not a server) waits for paperboat: a working one's answer is used at once, a hung one's
   // after 10 s at most, its process killed
   stand_in("hung", "sleep 61; " + prints("[]"));
   auto t0 = std::chrono::steady_clock::now();
-  CHECK(names() == std::vector<std::string>{"fromfile"});
+  CHECK(names() == none);
   CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(12));
   CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::seconds(9));
   CHECK(std::system("for i in $(seq 20); do pgrep -f '[s]leep 61' > /dev/null || exit 0; sleep 0.1; done; exit 1") ==
         0);  // killed, its process group with it
 
-  // a long-lived server never waits: the last answer (or toolkits.toml) meanwhile, the new one on a thread; an install
-  // still waits, 10 s at most
+  // a long-lived server waits for paperboat's first answer only: after that it takes the last one and asks on a
+  // thread; an install still waits, 10 s at most
   paperboat::toolkit::paperboat_in_background(true);
-  stand_in("hung2", "sleep 62; " + prints("[]"));
+  const std::string only_control = prints(R"([{"name":"control","kind":"optional","repo":"r","commits":{}}])");
+  stand_in("served", only_control);
+  CHECK(names() == std::vector<std::string>{"control"});
+  stand_in("served", "sleep 62; " + prints("[]"));  // the same paperboat, hung from now on
+  std::this_thread::sleep_for(std::chrono::milliseconds(5100));  // past the time an answer is kept
   t0 = std::chrono::steady_clock::now();
-  CHECK(names() == std::vector<std::string>{"fromfile"});
+  CHECK(names() == std::vector<std::string>{"control"});
   CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
   list_toolkit_versions("none", root);
+  CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::seconds(9));
   CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(12));
-  stand_in("new3", prints(R"([{"name":"control","kind":"optional","repo":"r","commits":{}}])"));
-  CHECK(names() == std::vector<std::string>{"fromfile"});  // asked now, on its thread
-  for (int i = 0; i < 100 && names() != std::vector<std::string>{"control"}; ++i)
+  CHECK(names() == std::vector<std::string>{"control"});  // a failed ask leaves the last answer
+  stand_in("served", prints(R"([{"name":"meshop","kind":"optional","repo":"r","commits":{}}])"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(5100));
+  CHECK(names() == std::vector<std::string>{"control"});  // asked now, on its thread
+  for (int i = 0; i < 100 && names() != std::vector<std::string>{"meshop"}; ++i)
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  CHECK(names() == std::vector<std::string>{"control"});
+  CHECK(names() == std::vector<std::string>{"meshop"});
   paperboat::toolkit::paperboat_in_background(false);
-
-  // $PAPERBOAT_DATA_DIR names the registry outright (a fixture, CI's checkout): paperboat isn't asked
-  stand_in("new2", prints(R"([{"name":"control","kind":"optional","repo":"r","commits":{}}])"));
-  write_file(tmp / "data" / "toolkits.toml", "[[toolkits]]\nname = \"fromdata\"\nkind = \"optional\"\nrepo = \"r\"\n");
-  setenv("PAPERBOAT_DATA_DIR", (tmp / "data").c_str(), 1);
-  CHECK(names() == std::vector<std::string>{"fromdata"});
-  // nor a toolkits.toml name that isn't one
-  write_file(tmp / "data" / "toolkits.toml",
-             "[[toolkits]]\nname = \"../../evil\"\nkind = \"optional\"\nrepo = \"r\"\n");
-  CHECK_THROWS(load_toolkits_manifest(tmp / "data" / "toolkits.toml"));
 
   for (const auto& [v, old] : saved) old ? setenv(v.c_str(), old->c_str(), 1) : unsetenv(v.c_str());
   fs::remove_all(tmp, ec);
@@ -615,9 +567,9 @@ TEST_CASE(
   const fs::path source = tmp / "source-solo";
   write_file(source / "toolkit.toml", "name = \"solo\"\noptional = true\nregister = [\"register_solo\"]\n");
   write_file(source / "CMakeLists.txt", "add_library(paperboat_fixture_solo INTERFACE)\n");
-  write_file(release / "toolkits.toml",
-             "[[toolkits]]\nname = \"solo\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n");
-  const DataDir data(release);
+  const stand_in::UsePaperboat listing(stand_in::paperboat(
+      tmp / "listing",
+      "[[toolkits]]\nname = \"solo\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n"));
   const fs::path bin = tmp / "bin";
   fs::create_directories(bin);
   const auto tool = [&](const char* name) {
@@ -692,9 +644,9 @@ TEST_CASE("installs run one at a time: a second waits for the first (#178)") {
   const fs::path source = tmp / "source-solo";
   write_file(source / "toolkit.toml", "name = \"solo\"\noptional = true\nregister = [\"register_solo\"]\n");
   write_file(source / "CMakeLists.txt", "add_library(paperboat_fixture_solo INTERFACE)\n");
-  write_file(root / "toolkits.toml",
-             "[[toolkits]]\nname = \"solo\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n");
-  const DataDir data(root);
+  const stand_in::UsePaperboat listing(stand_in::paperboat(
+      tmp / "listing",
+      "[[toolkits]]\nname = \"solo\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n"));
 
   // the first install holds in its log until it is let go; the second, in another thread meanwhile, must not start
   std::mutex mutex;
@@ -744,9 +696,9 @@ TEST_CASE("an install waits for one in another process: the toolkits folder's lo
   const fs::path source = tmp / "source-solo";
   write_file(source / "toolkit.toml", "name = \"solo\"\noptional = true\nregister = [\"register_solo\"]\n");
   write_file(source / "CMakeLists.txt", "add_library(paperboat_fixture_solo INTERFACE)\n");
-  write_file(root / "toolkits.toml",
-             "[[toolkits]]\nname = \"solo\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n");
-  const DataDir data(root);
+  const stand_in::UsePaperboat listing(stand_in::paperboat(
+      tmp / "listing",
+      "[[toolkits]]\nname = \"solo\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n"));
 
   // another process's install, as the lock file sees it: an flock on its own open of the file
   fs::create_directories(root / "engine" / "toolkit");

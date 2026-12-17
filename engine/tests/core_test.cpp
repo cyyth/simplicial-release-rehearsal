@@ -30,6 +30,7 @@
 #include "paperboat/core/process.hpp"
 #include "rig.hpp"
 #include "received.hpp"
+#include "stand_in_paperboat.hpp"
 
 namespace core = paperboat::core;
 namespace tk = paperboat::toolkit;
@@ -308,8 +309,6 @@ TEST_CASE("a host that gives an older engine's schema keys gets messages with on
     std::ofstream(f) << text;
   };
   write(root / "commands.toml", "");
-  write(root / "toolkits.toml",
-        "[[toolkits]]\nname = \"abc\"\nkind = \"optional\"\nrepo = \"" + (root / "no-repo").generic_string() + "\"\n");
   write(root / "engine" / "toolkit" / "abc" / "toolkit.toml", "name = \"abc\"\n");
   write(root / "engine" / "toolkit" / "abc" / "lib" / "abc.plugin.wasm", "");
   struct Env {  // the environment as it was, and no schema keys, however the test ends
@@ -326,7 +325,9 @@ TEST_CASE("a host that gives an older engine's schema keys gets messages with on
     }
   } env;
   env.set("PAPERBOAT_ROOT", root.string());
-  env.set("PAPERBOAT_DATA_DIR", root.string());
+  env.set("PAPERBOAT_BIN", stand_in::paperboat(root, "[[toolkits]]\nname = \"abc\"\nkind = \"optional\"\nrepo = \"" +
+                                                         (root / "no-repo").generic_string() + "\"\n")
+                               .string());
 
   const auto catalog = tk::load_descriptor("domain = \"rig\"\n", rig::registry());
   const core::Station station{.engine = "test", .catalog = &catalog};

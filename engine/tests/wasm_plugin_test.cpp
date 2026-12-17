@@ -26,6 +26,7 @@
 #include "paperboat/toolkit/plugin.hpp"
 #include "paperboat/toolkit/plugin_wire.hpp"
 #include "paperboat/toolkit/wasm_plugin.hpp"
+#include "stand_in_paperboat.hpp"
 
 #if defined(PAPERBOAT_HAS_WASMTIME)
 #include <csignal>
@@ -471,11 +472,12 @@ TEST_CASE("a toolkit installs with its WebAssembly plugin, with no compiler, and
   const fs::path source = tmp / "source-abitest";
   write_file(source / "toolkit.toml", "name = \"abitest\"\noptional = true\nregister = [\"register_abitest\"]\n");
   write_file(source / "CMakeLists.txt", "add_library(paperboat_fixture_abitest INTERFACE)\n");
-  write_file(release / "toolkits.toml",
-             "[[toolkits]]\nname = \"abitest\"\nkind = \"optional\"\nrepo = \"" + source.generic_string() + "\"\n");
   fs::create_directories(tmp / "bin");
   Env env;
-  env.set("PAPERBOAT_DATA_DIR", release.string());
+  env.set("PAPERBOAT_BIN",
+          stand_in::paperboat(tmp / "listing", "[[toolkits]]\nname = \"abitest\"\nkind = \"optional\"\nrepo = \"" +
+                                                   source.generic_string() + "\"\n")
+              .string());
   env.set("PAPERBOAT_HOME", (tmp / "home").string());
   env.set("PATH", (tmp / "bin").string());
   env.set("CXX", std::nullopt);

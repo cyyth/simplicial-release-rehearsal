@@ -920,7 +920,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     running,
     example ? READ_ONLY : "",
   );
-  // Screenshot and annotate (Alt S, the kit's): Save writes into the hub's or folder's screenshots/; none in an example
+  // Screenshot and annotate (the kit's): Save writes into the hub's or folder's screenshots/; none in an example
   const shotRoot = ws ? rootOf(ws) : null;
   // Save results… (simplicial#466): the run notch's ⋯, Run › Save results… (Ctrl Alt S) and a Scope's Export open it;
   // the engine writes the file into the window's folder or hub from the run's results as it kept them

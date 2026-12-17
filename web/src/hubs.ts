@@ -163,7 +163,7 @@ export const writePss = async (r: Root, path: string, file: SubsystemFile) =>
   void (await ask(`/__paperboat/hub/file${q(r, path)}`, { ...page(), body: JSON.stringify(file, null, 2) }));
 export const writeFlow = async (r: Root, path: string, flow: StationFlow) =>
   void (await ask(`/__paperboat/hub/file${q(r, path)}`, { ...page(), body: JSON.stringify(flow, null, 2) }));
-/** Screenshot and annotate's Save (the kit's, Alt S): an image or the scene into screenshots/, by the route a flow is
+/** Screenshot and annotate's Save (the kit's): an image or the scene into screenshots/, by the route a flow is
  *  written by (hub_routes.cpp takes only screenshots/<name>.webp, .png or .scene.toml there). */
 export const writeShot = async (r: Root, path: string, data: Blob) =>
   void (await ask(`/__paperboat/hub/file${q(r, path)}`, {

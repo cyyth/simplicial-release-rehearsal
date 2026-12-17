@@ -46,7 +46,7 @@ namespace {
 // POST /__paperboat/example/copy?id=<id>&to=<folder> (`paperboat example copy <id> --to <folder> --open`, paperboat#75).
 // An example of a package you don't have (paperboat#296): the list has it too (`--index`), open answers 409 with
 // {error, install}, and POST /__paperboat/package/plan?package=<name> says what installing it would add.
-// Screenshot and annotate's Save (the kit's, Alt S): screenshots/<name>.webp, .png or .scene.toml in the hub or
+// Screenshot and annotate's Save (the kit's): screenshots/<name>.webp, .png or .scene.toml in the hub or
 // folder this window has open, and bytes that are that kind of file, at most kShotMax. The route writes them as it writes a flow, but never
 // through a link (screenshots/x.png -> ../flow.psf would put an image over a flow).
 constexpr std::size_t kShotMax = std::size_t{32} << 20;  // a 4K window as PNG is well under it

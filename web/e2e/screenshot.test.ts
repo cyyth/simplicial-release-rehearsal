@@ -1,4 +1,4 @@
-// End to end: Screenshot and annotate (the kit's, Alt S) saving into the open folder. The page tells the kit what is in
+// End to end: Screenshot and annotate (the kit's) saving into the open folder. The page tells the kit what is in
 // it (App.tsx, `existing`): the name Save offers is one no file has, and a typed one that is there asks before it is
 // replaced (paperboat-ui#441). The tab's capture, which a headless browser hasn't got, is a canvas's.
 import assert from "node:assert/strict";
@@ -46,7 +46,8 @@ test("a screenshot: Save offers a free name, and asks before it replaces a file 
     await cmd("Page.addScriptToEvaluateOnNewDocument", { source: CAPTURE });
     await cmd("Page.navigate", { url: app.url("one.psf") });
     await until("the flow", `document.querySelector(".pg-flow .sum")?.textContent.startsWith("one.psf")`, 40000);
-    await key("s", "KeyS", 83, 1);
+    await click(".menubar .menu-title", "View");
+    await click(".menu .menu-item", "Screenshot and annotate");
     await until("the capture's choices", `document.querySelector('[role="dialog"][aria-label="Screenshot"]')`);
     await click(".shot-ask .key", "Capture");
     const editor = `document.querySelector('[role="dialog"][aria-label="Screenshot and annotate"]')`;

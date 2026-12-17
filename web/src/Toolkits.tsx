@@ -56,7 +56,6 @@ export function Toolkits({
           hint: "Toolkits build against this engine and install beside it; Simplicial updates with paperboat app update simplicial.",
         }}
         environment={{
-          title: "toolkits",
           packages: items
             .filter((t) => t.installed || busyOf(t))
             .map((t) => ({
@@ -66,7 +65,7 @@ export function Toolkits({
               keep: t.required ? "This station needs it: it can't be removed" : undefined,
               update: newerRelease(versionOf(t), t.versions),
             })),
-          empty: "No optional toolkits installed. Add one from the registry.",
+          empty: "No optional toolkits installed.",
           remove: connected
             ? (name) => {
                 setAsked((a) => ({ ...a, [name]: "uninstalling" }));
@@ -87,9 +86,7 @@ export function Toolkits({
           ],
         }}
         registry={{
-          title: "Package index",
           pickVersion: true,
-          itemsLabel: `${items.length} ${items.length === 1 ? "toolkit" : "toolkits"}`,
           // the list is paperboat's (#132), from its index, which has toolkits: none listed is none found
           error:
             connected && items.length === 0

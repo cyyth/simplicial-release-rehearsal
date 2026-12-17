@@ -54,6 +54,31 @@ void unset_env(const char* name) {
 
 }  // namespace
 
+TEST_CASE("a run record keeps the mode of the record.json it writes over, and never replaces a read-only one (#608)") {
+  const fs::path dir = fresh_dir("paperboat_record_mode_test");
+  const fs::path path = dir / "record.json";
+  const auto run = [&] {
+    core::RunRecord record({.dir = dir, .tool_version = "test-1.0", .command = "", .station_version = ""}, "rig",
+                           json::object());
+    record.add({{"type", "run.started"}, {"run", "run-1"}});
+    record.add({{"type", "run.finished"}, {"run", "run-1"}, {"status", "done"}});
+  };
+  const fs::perms mine = fs::perms::owner_read | fs::perms::owner_write;
+  run();
+  fs::permissions(path, mine);
+  run();
+  CHECK((fs::status(path).permissions() == mine));
+
+  std::ofstream(path, std::ios::trunc) << "an earlier run";
+  fs::permissions(path, fs::perms::owner_read);
+  CHECK_THROWS_WITH(run(), Catch::Matchers::ContainsSubstring("record.json is read-only"));
+  CHECK((fs::status(path).permissions() == fs::perms::owner_read));
+  std::ifstream in(path);
+  CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "an earlier run");
+  fs::permissions(path, mine);
+  fs::remove_all(dir);
+}
+
 TEST_CASE("a run record keeps the request, every signal and the Station's motion (#277)") {
   const fs::path dir = fresh_dir("paperboat_record_test");
   const json request = {

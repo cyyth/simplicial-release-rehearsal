@@ -9,6 +9,7 @@ Unpacks and verifies file hashes.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -109,6 +110,16 @@ MAX_UNPACK_BYTES = 8 << 30
 def progress(done: int, total: int, nbytes: int) -> None:
     """One NDJSON progress line on stderr; `paperboat pack|unpack --json-stream` forwards it."""
     print(json.dumps({"files": done, "total": total, "bytes": nbytes}), file=sys.stderr, flush=True)
+
+
+def read_only(path: Path) -> bool:
+    """A file that may not be written over: no write bit at all (to the administrator too), or not this user's."""
+    return path.is_file() and (not path.stat().st_mode & 0o222 or not os.access(path, os.W_OK))
+
+
+def refused_read_only(path: str) -> dict:
+    # simplicial.msg.file-read-only's words (web/src/messages.ts)
+    return {"ok": False, "error": f"{path} is read-only: pick another name, or make it writable first"}
 
 
 def sha256_file(path: Path) -> str:
@@ -513,6 +524,8 @@ def write_package(sources: dict[str, Path], out_path: Path, name, version, langu
     if native:  # no module: why it runs natively
         pkg_meta["native"] = native
 
+    if read_only(out_path):
+        return refused_read_only(out_path.name)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("PACKAGE.json", json.dumps(pkg_meta, indent=2))
@@ -613,6 +626,14 @@ def cmd_unpack(pkg_path: Path, dest_dir: Path, verify: bool) -> dict:
 
             write_module_about(stage, module)
             (stage / STAMP).write_text(json.dumps({"sha256": digest, "name": name, "version": version}))
+            # a file written over keeps its mode, and a read-only one that would change stops the unpack
+            for f in stage.rglob("*"):
+                was = dest_dir / f.relative_to(stage)
+                if f.name != STAMP and f.is_file() and was.is_file():
+                    if read_only(was) and not filecmp.cmp(f, was, shallow=False):
+                        return refused_read_only(f.relative_to(stage).as_posix())
+                    with contextlib.suppress(OSError):  # a disk without modes
+                        shutil.copymode(was, f)
             old = None
             kept = False
             if dest_dir.exists():  # a folder can't be renamed over another (Windows, or not empty): move it aside first

@@ -736,6 +736,74 @@ TEST_CASE("StationManager pack_station and unpack_station roundtrip excludes bui
   fs::remove_all(unpack_dir.string() + "_capped", ec);
 }
 
+// A station's files are the user's: a .pst packed or unpacked over one keeps its mode, and never replaces a read-only
+// one (#608)
+TEST_CASE("pack and unpack keep a file's mode and refuse a read-only one (#608)") {
+  const fs::path root = fs::temp_directory_path() / ("pb_pack_modes_" + std::to_string(::getpid()));
+  const fs::path src = root / "src", pkg = root / "a.pst", out = root / "out";
+  fs::remove_all(root);
+  fs::create_directories(src);
+  std::ofstream(src / "station.toml")
+      << "[station]\nformat = 0\nname = \"cart-pole\"\nversion = \"0.1.0\"\n"
+         "language = \"python\"\nrun = \"server.py\"\ndescriptor = \"descriptor.toml\"\n";
+  std::ofstream(src / "descriptor.toml") << "domain = \"cart-pole\"\nimport = [\"math\"]\n";
+  std::ofstream(src / "server.py") << "# one\n";
+  const auto pack = [&] { return core::StationManager::pack_station(src, pkg, /*fast=*/true); };
+  const auto unpack = [&] { return core::StationManager::unpack_station(pkg, out, /*verify=*/true); };
+  const auto text = [](const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  const auto mode = [](const fs::path& file) { return fs::status(file).permissions(); };
+  const fs::perms mine = fs::perms::owner_read | fs::perms::owner_write;
+  const fs::perms program = mine | fs::perms::owner_exec;
+  const fs::perms locked = fs::perms::owner_read;
+
+  REQUIRE(pack().ok);
+  REQUIRE(unpack().ok);
+  fs::permissions(out / "server.py", program);
+  fs::permissions(out / "descriptor.toml", mine);
+  std::ofstream(src / "server.py") << "# two\n";
+  fs::permissions(pkg, mine);
+  REQUIRE(pack().ok);
+  CHECK((mode(pkg) == mine));
+  REQUIRE(unpack().ok);
+  CHECK(text(out / "server.py") == "# two\n");
+  CHECK((mode(out / "server.py") == program));
+  CHECK((mode(out / "descriptor.toml") == mine));
+
+  // a read-only file the package would change: nothing is unpacked
+  fs::permissions(out / "server.py", locked);
+  std::ofstream(src / "server.py") << "# three\n";
+  REQUIRE(pack().ok);
+  const auto refused = unpack();
+  CHECK_FALSE(refused.ok);
+  REQUIRE(refused.errors.size() == 1);
+  CHECK(refused.errors.front() == "server.py is read-only: pick another name, or make it writable first");
+  CHECK(text(out / "server.py") == "# two\n");
+  CHECK((mode(out / "server.py") == locked));
+  for (const auto& e : fs::directory_iterator(root))  // no stage or old folder left beside it
+    CHECK_FALSE(e.path().filename().string().starts_with(".out."));
+
+  // one it leaves as it is may stay read-only
+  fs::permissions(out / "server.py", mine);
+  fs::permissions(out / "descriptor.toml", locked);
+  REQUIRE(unpack().ok);
+  CHECK(text(out / "server.py") == "# three\n");
+  CHECK((mode(out / "descriptor.toml") == locked));
+
+  // a read-only .pst isn't packed over
+  const std::string before = text(pkg);
+  fs::permissions(pkg, locked);
+  std::ofstream(src / "server.py") << "# four\n";
+  const auto kept = pack();
+  CHECK_FALSE(kept.ok);
+  REQUIRE(kept.errors.size() == 1);
+  CHECK(kept.errors.front() == "a.pst is read-only: pick another name, or make it writable first");
+  CHECK(text(pkg) == before);
+  fs::remove_all(root);
+}
+
 namespace {
 // Runs package_station.py's Python with `code` (sys.argv[1:] = args): its stdout.
 std::string packer_python(const std::string& code, const std::vector<std::string>& args) {

@@ -284,6 +284,32 @@ TEST_CASE("the spool keeps the last runs, and --results gets the zip form (#465)
   fs::remove_all(target.parent_path().parent_path());
 }
 
+TEST_CASE("a results file asked by --results keeps the mode of the one it replaces, and never a read-only one (#608)") {
+  const fs::path dir = fresh_dir("paperboat_results_mode");
+  const fs::path target = dir / "rig.pbr";
+  write(target, "an earlier run");
+  const auto run = [&] {
+    core::RunResults results({.run = "run-1", .engine = "rig", .target = target, .spool = dir / "spool"});
+    results.add({{"type", "run.finished"}, {"run", "run-1"}, {"status", "done"}});
+    return results.error();
+  };
+  const fs::perms mine = fs::perms::owner_read | fs::perms::owner_write;
+  fs::permissions(target, mine);
+  CHECK(run() == "");
+  CHECK((fs::status(target).permissions() == mine));
+  CHECK(pbr::Results::open(target).container.form == "zip");
+
+  write(target, "an earlier run");
+  fs::permissions(target, fs::perms::owner_read);
+  CHECK_THAT(run(), ContainsSubstring("rig.pbr is read-only"));
+  CHECK((fs::status(target).permissions() == fs::perms::owner_read));
+  std::ifstream in(target);
+  CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "an earlier run");
+  CHECK_FALSE(fs::exists(dir / ".rig.pbr.zipping"));
+  fs::permissions(target, mine);
+  fs::remove_all(dir);
+}
+
 TEST_CASE("a run that never finishes leaves a readable folder, stopped where it stopped (#465)") {
   const fs::path spool = fresh_dir("paperboat_results_crash");
   fs::path folder;

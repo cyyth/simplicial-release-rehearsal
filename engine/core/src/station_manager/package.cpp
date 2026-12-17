@@ -6,6 +6,17 @@ namespace paperboat::core {
 
 using namespace station_manager_detail;
 
+namespace {
+
+// The packer's own words when it gave a reason, else `what` and all it wrote.
+std::string packer_failure(const std::string& what, const ProcessResult& r) {
+  const json said = json::parse(r.stdout_text, nullptr, false);
+  if (said.is_object() && said.contains("error") && said["error"].is_string()) return said["error"].get<std::string>();
+  return what + output_of(r);
+}
+
+}  // namespace
+
 PackResult StationManager::pack_station(const fs::path& path, const fs::path& out_path, bool /*fast*/,
                                         const PackProgress& progress, bool bundle_deps, const PackMessage& message) {
   PackResult res;
@@ -46,7 +57,7 @@ PackResult StationManager::pack_station(const fs::path& path, const fs::path& ou
   auto pack_proc = run_packer(pack_args, repo_root, py_env.env, progress, message);
 
   if (!pack_proc.ok()) {
-    res.errors.push_back("packing script failed: " + output_of(pack_proc));
+    res.errors.push_back(packer_failure("packing script failed: ", pack_proc));
     return res;
   }
 
@@ -97,7 +108,7 @@ UnpackResult StationManager::unpack_station(const fs::path& archive_in, const fs
 
   auto unpack_proc = run_packer(args, repo_root, py_env.env, progress);
   if (!unpack_proc.ok()) {
-    res.errors.push_back("unpack failed: " + output_of(unpack_proc));
+    res.errors.push_back(packer_failure("unpack failed: ", unpack_proc));
     return res;
   }
 

@@ -4,9 +4,32 @@
 #include <cerrno>
 #include <cstdio>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace paperboat::core {
 
 namespace fs = std::filesystem;
+
+bool read_only(const fs::path& file) {
+  std::error_code ec;
+  const fs::file_status status = fs::status(file, ec);
+  if (!fs::is_regular_file(status)) return false;
+  constexpr auto kWrite = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+  if ((status.permissions() & kWrite) == fs::perms::none) return true;
+#ifndef _WIN32
+  // another's file, an ACL, an immutable one. A read-only disk is EROFS: the write says that itself.
+  if (::access(file.c_str(), W_OK) != 0 && (errno == EACCES || errno == EPERM)) return true;
+#endif
+  return false;
+}
+
+void keep_mode(const fs::path& file, const fs::path& made) {
+  std::error_code ec;
+  const fs::file_status status = fs::status(file, ec);
+  if (fs::is_regular_file(status)) fs::permissions(made, status.permissions(), ec);
+}
 
 std::error_code why_not_written(const fs::path& folder, std::uintmax_t bytes) {
   const auto said = [] { return std::error_code(errno, std::generic_category()); };

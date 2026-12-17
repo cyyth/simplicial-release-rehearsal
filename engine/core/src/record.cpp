@@ -1,4 +1,5 @@
 #include "paperboat/core/record.hpp"
+#include "paperboat/core/write_failure.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -215,9 +216,12 @@ void RunRecord::write() {
   std::filesystem::create_directories(meta_.dir, ec);
   if (ec) throw RecordError("cannot create record directory \"" + meta_.dir.string() + "\": " + ec.message());
 
+  if (read_only(path_)) throw RecordError(words("simplicial.msg.file-read-only", {{"name", path_.string()}}));
   const std::filesystem::path tmp = path_.string() + ".tmp";
+  std::filesystem::remove(tmp, ec);  // one a crash left, whatever its mode
   std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
   if (!out) throw RecordError("cannot write run record \"" + tmp.string() + "\"");
+  keep_mode(path_, tmp);
   out << document().dump(2) << '\n';
   out.close();
   if (!out) throw RecordError("cannot write run record \"" + tmp.string() + "\"");

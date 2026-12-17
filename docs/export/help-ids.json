@@ -564,7 +564,7 @@
       "title": "{name} already exists"
     },
     {
-      "id": "simplicial.msg.results-read-only",
+      "id": "simplicial.msg.file-read-only",
       "kind": "message",
       "title": "{name} is read-only: pick another name, or make it writable first"
     },

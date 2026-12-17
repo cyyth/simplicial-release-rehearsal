@@ -879,14 +879,14 @@
       "fix": "Replace the file when asked, or give another name."
     },
     {
-      "id": "simplicial.msg.results-read-only",
+      "id": "simplicial.msg.file-read-only",
       "level": "error",
       "from": "server",
       "title": "{name} is read-only: pick another name, or make it writable first",
       "params": {
         "name": "the file's name"
       },
-      "meaning": "A read-only file is never written over, even when Replace is chosen.",
+      "meaning": "A read-only file is never written over: not by Save or Save as, and not by Save results even when Replace is chosen.",
       "fix": "Give another name, or make the file writable (its permissions) and save again."
     },
     {

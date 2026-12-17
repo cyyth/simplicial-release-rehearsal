@@ -181,7 +181,6 @@ TEST_CASE("run.speed: the session refuses what isn't a speed, ignores one betwee
     CHECK_THAT(last()["text"].get<std::string>(), ContainsSubstring("run.speed: speed must be"));
   }
 
-  const auto start = Clock::now();
   session.on_message(R"({"type": "graph.run", "graph": )" + rig::catalog().graph + "}");
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
   const auto refused = count();
@@ -192,12 +191,14 @@ TEST_CASE("run.speed: the session refuses what isn't a speed, ignores one betwee
     if (at(i)["type"] == "log") refusal = at(i);
   CHECK(refusal["level"] == "error");
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  // Timed from here, not from graph.run: building the graph takes seconds on a slow runner (#619). At 1× the run
+  // would still take nearly its whole 10 s.
+  const auto maxed = Clock::now();
   session.on_message(R"({"type": "run.speed", "speed": 0})");  // max: the 10 s run ends early
-  for (int i = 0; i < 500 && last()["type"] != "run.finished"; ++i)
+  while (last()["type"] != "run.finished" && since(maxed) < 7)
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   REQUIRE(last()["type"] == "run.finished");
   CHECK(last()["status"] == "done");
-  CHECK(since(start) < 4);
 
   std::vector<json> answers;
   {

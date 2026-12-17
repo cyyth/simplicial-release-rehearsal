@@ -1,6 +1,7 @@
 // A run's results (results.hpp, simplicial#465): its samples, messages and what made it, written as they come into a
 // results file (paperboat::pbr) in the folder form in the engine's cache, and zipped where --results asks.
 #include "paperboat/core/results.hpp"
+#include "paperboat/core/write_failure.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -789,7 +790,10 @@ struct RunResults::State {
       std::error_code ec;
       fs::create_directories(start.target.parent_path(), ec);
       const fs::path zipping = start.target.parent_path() / ("." + start.target.filename().string() + ".zipping");
+      if (read_only(start.target)) throw say("simplicial.msg.file-read-only", {{"name", start.target.string()}});
+      fs::remove(zipping, ec);  // one a crash left, whatever its mode
       pbr::zip_folder(done_folder, zipping);
+      keep_mode(start.target, zipping);
       fs::remove(start.target, ec);  // Windows renames onto no file
       fs::rename(zipping, start.target);
     }

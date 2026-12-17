@@ -786,12 +786,46 @@ TEST_CASE("Save results asks before it replaces a file, refuses a read-only one 
     std::ofstream(file, std::ios::binary | std::ios::trunc) << "an earlier run";
   }
   fs::permissions(file, fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read);
-  CHECK(said(save("runs%2Fa.pbr"), 403, "simplicial.msg.results-read-only"));
-  CHECK(said(save("runs%2Fa.pbr", R"(,"replace":true)"), 403, "simplicial.msg.results-read-only"));
+  CHECK(said(save("runs%2Fa.pbr"), 403, "simplicial.msg.file-read-only"));
+  CHECK(said(save("runs%2Fa.pbr", R"(,"replace":true)"), 403, "simplicial.msg.file-read-only"));
   CHECK(text(file) == "an earlier run");
   // the same through the subset path (some monitors): it asks first too
-  CHECK(said(save("runs%2Fa.pbr", R"(,"monitors":["scope"])"), 403, "simplicial.msg.results-read-only"));
+  CHECK(said(save("runs%2Fa.pbr", R"(,"monitors":["scope"])"), 403, "simplicial.msg.file-read-only"));
   fs::permissions(file, fs::perms::owner_write, fs::perm_options::add);
+
+  // a results file written over keeps the mode it had (#608)
+  const fs::perms mine = fs::perms::owner_read | fs::perms::owner_write;
+  fs::permissions(file, mine);
+  CHECK(save("runs%2Fa.pbr", R"(,"replace":true)").starts_with("HTTP/1.1 200"));
+  CHECK((fs::status(file).permissions() == mine));
+
+  // Save and Save as, a flow, a subsystem file and a screenshot, by one route (#608): a new one gets the mode a new
+  // file gets, one written over keeps its mode, and a read-only one is refused and left as it was
+  const auto post = [&](const std::string& path, const std::string& body) {
+    return answer_of(port, "POST", "/__paperboat/hub/file?folder=" + (root / "ws").string() + "&path=" + path, body);
+  };
+  std::ofstream(root / "usual") << "as any new file";
+  const fs::perms usual = fs::status(root / "usual").permissions();
+  for (const std::string name : {"f.psf", "f.pss", "screenshots/f.scene.toml"}) {
+    INFO(name);
+    const fs::path at = root / "ws" / name;
+    CHECK(post(name, "one").starts_with("HTTP/1.1 200"));
+    CHECK((fs::status(at).permissions() == usual));
+    for (const fs::perms kept : {mine, mine | fs::perms::owner_exec | fs::perms::group_exec}) {
+      fs::permissions(at, kept);
+      CHECK(post(name, "two").starts_with("HTTP/1.1 200"));
+      CHECK(text(at) == "two");
+      CHECK((fs::status(at).permissions() == kept));
+    }
+    const fs::perms locked = fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read;
+    fs::permissions(at, locked);
+    const std::string refused = post(name, "three");
+    CHECK(said(refused, 403, "simplicial.msg.file-read-only"));
+    CHECK(refused.find(at.filename().string() + " is read-only") != std::string::npos);
+    CHECK(text(at) == "two");
+    CHECK((fs::status(at).permissions() == locked));
+    CHECK_FALSE(fs::exists(at.string() + ".saving"));
+  }
 
   // a backslash is no folder mark: nothing is written under a name that has one
   CHECK(save("runs%5Cb.pbr").starts_with("HTTP/1.1 400"));

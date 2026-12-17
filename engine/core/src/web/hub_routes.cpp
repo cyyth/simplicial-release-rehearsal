@@ -190,13 +190,15 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
     return refuse(403, say("simplicial.msg.not-this-folder"));
   if (examples::inside(*file))  // read-only (paperboat#75): the banner's Copy makes one to change
     return refuse(403, say("simplicial.msg.example-read-only", {{"name", file->filename().string()}}));
-  // to a temp file, then renamed: a sync client never sees half a file
   const std::string name = file->filename().string();
+  if (read_only(*file)) return refuse(403, say("simplicial.msg.file-read-only", {{"name", name}}));
+  // to a temp file, then renamed: a sync client never sees half a file
   if (const std::error_code made = make_folders(file->parent_path())) return refuse(500, cant_write(name, made));
   const fs::path tmp = file->string() + ".saving";
   fs::remove(tmp, ec);  // a link left at the temporary name goes, never written through
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    keep_mode(*file, tmp);  // before the bytes go in: what only its owner reads is never open to others
     out << request->body;
     out.close();  // what it still held goes to the disk: a full one is known only now, before the file is replaced
     if (!out) {
@@ -277,10 +279,7 @@ ix::HttpResponsePtr results_save(const Ask& a) {
   const auto taken = [&]() -> ix::HttpResponsePtr {
     std::error_code why;
     if (!fs::exists(fs::symlink_status(*file, why))) return nullptr;
-    const fs::file_status status = fs::status(*file, why);
-    constexpr auto kWrite = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
-    if (fs::is_regular_file(status) && (status.permissions() & kWrite) == fs::perms::none)
-      return refuse(403, say("simplicial.msg.results-read-only", {{"name", rel}}));
+    if (read_only(*file)) return refuse(403, say("simplicial.msg.file-read-only", {{"name", rel}}));
     if (!replace) return refuse(409, say("simplicial.msg.results-exists", {{"name", rel}}));
     return nullptr;
   };
@@ -319,6 +318,7 @@ ix::HttpResponsePtr results_save(const Ask& a) {
       fs::remove(writing, ec);
       return refusal;
     }
+    keep_mode(*file, writing);
     fs::rename(writing, *file);
   } catch (const std::exception& e) {
     // never the library's words: they name the temporary file, which is no place of the user's

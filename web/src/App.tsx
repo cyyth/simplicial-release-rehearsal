@@ -884,18 +884,19 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
 
   // the hub's files (the well's Files key: the kit's flyout over the bay) and its other apps (Switch app…, Alt A),
   // paperboat-ui#129: hubFiles.tsx
-  const { fly, showFiles, openSwitcher, chosenFiles, makeFrom, appLabels, flyout, switcherDialog } = useHubFiles({
-    ws,
-    recent,
-    mode: shared.open,
-    guard,
-    settled,
-    openIn,
-    example,
-    active: file?.path,
-    notes,
-    failed,
-  });
+  const { fly, showFiles, openSwitcher, chosenFiles, makeFrom, appLabels, flyout, previewWindow, switcherDialog } =
+    useHubFiles({
+      ws,
+      recent,
+      shared,
+      guard,
+      settled,
+      openIn,
+      example,
+      active: file?.path,
+      notes,
+      failed,
+    });
 
   const picked = nodes.some((n) => n.selected && !(isBlock(n) && n.data.def.linked));
   // the File menu is the kit's (the same in every app); the rest is Simplicial's own
@@ -1271,6 +1272,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
             <div className="main">
               <div className="pages bay">
                 {flyout}
+                {previewWindow}
                 {opened && (
                   <div style={{ display: "contents" }} data-help={HELP["example-banner"]}>
                     <ExampleBanner

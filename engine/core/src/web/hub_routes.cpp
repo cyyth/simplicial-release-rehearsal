@@ -157,6 +157,28 @@ ix::HttpResponsePtr hub_open(const Ask& a) {
   return respond(200, "application/json", json{{"url", url + "?open=" + open}}.dump());
 }
 
+// A preview never changes recent files. Only the page can read a visible file of its open workspace.
+ix::HttpResponsePtr hub_preview(const Ask& a) {
+  if (a.request->method != "GET" || !from_page(a.request)) return not_from_page();
+  if (const fs::path open = opened_root(); open.empty() || canonical_or_normal(a.root) != open)
+    return refuse(403, say("simplicial.msg.not-this-folder"));
+  const auto file = hubs::inside(a.root, query(a.request->uri, "path"));
+  std::error_code ec;
+  if (!file || !fs::is_regular_file(*file, ec) ||
+      !hubs::inside(a.root, file->lexically_relative(canonical_or_normal(a.root)).generic_string()))
+    return refuse(404, say("simplicial.msg.not-found"));
+  // The kit reads at most 20 MiB for a picture. One extra byte tells it the file is too big.
+  std::ifstream in(*file, std::ios::binary);
+  if (!in) return refuse(404, say("simplicial.msg.not-found"));
+  constexpr std::uintmax_t limit = 20 * 1024 * 1024 + 1;
+  const auto size = fs::file_size(*file, ec);
+  if (ec) return refuse(404, say("simplicial.msg.not-found"));
+  std::string bytes(std::min(size, limit), '\0');
+  if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())))
+    return refuse(404, say("simplicial.msg.not-found"));
+  return respond(200, "application/octet-stream", bytes);
+}
+
 // GET or POST /__paperboat/hub/file?hub=|folder=&path=: a flow or subsystem file to read or write, or a screenshot to
 // write
 ix::HttpResponsePtr hub_file(const Ask& a) {
@@ -358,6 +380,7 @@ std::vector<Route> hub_routes() {
       {"/__paperboat/hub/files", exact, in_root, hub_files},
       {"/__paperboat/hub/malachite", exact, in_root, hub_malachite},
       {"/__paperboat/hub/open", exact, in_root, hub_open},
+      {"/__paperboat/hub/preview", exact, in_root, hub_preview},
       {"/__paperboat/hub/file", exact, in_root, hub_file},
       {"/__paperboat/results/save", exact, in_root, results_save},
       {"/__paperboat/hub", prefix, in_root, not_found},

@@ -1,6 +1,6 @@
 // End to end (paperboat-ui#129, #223): the well's Files key opens the hub tree over the bay (Simplicial has no Files
 // panel), the run notch moves past it, Esc closes it; Ctrl Shift E opens it again, and a file another app opens (a .md,
-// apps.toml `opens`) morphs the window into that app at the file. The real engine and page in a headless Chromium,
+// apps.toml `opens`) previews or morphs the window into that app at the file. The real engine and page in a headless Chromium,
 // driven over CDP; a stand-in CLI and a stand-in Malachite page. `npm run e2e` (SIMPLICIAL_BUILD=<engine build folder>).
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,10 +9,12 @@ import path from "node:path";
 import { test } from "node:test";
 import { missing, sleep, startApp, tempDir, testEnv } from "./harness.ts";
 
-test("the Files key opens the hub tree over the bay, past the run notch; a .md in it morphs into its app", {
-  skip: missing,
-  timeout: 180_000,
-}, async () => {
+for (const mode of ["preview", "app"] as const) {
+  test(`Files opens over the bay and routes Markdown in ${mode} mode`, { skip: missing, timeout: 180_000 }, () =>
+    checkFiles(mode),
+  );
+}
+async function checkFiles(mode: "preview" | "app") {
   const tmp = tempDir("hub");
   const folder = path.join(tmp, "lab"),
     cli = path.join(tmp, "paperboat");
@@ -31,6 +33,7 @@ test("the Files key opens the hub tree over the bay, past the run notch; a .md i
     cli,
     `#!/bin/sh
 case "$1 $2" in
+  "settings --json") echo '${JSON.stringify(mode === "app" ? { version: 1, otherFiles: mode } : {})}' ;;
   "app list") echo '[{"name":"malachite","label":"Malachite","installed":{},"opens":["md"]},{"name":"simplicial","label":"Simplicial","installed":{},"opens":["psf","pst"]}]' ;;
   "session list") echo '[]' ;;
   "app open") echo '{"url":"${there}"}' ;;
@@ -51,6 +54,14 @@ esac
       40000,
     );
 
+    await key(",", "Comma", 188, 2);
+    const choice = mode === "app" ? "Straight to the app" : "Preview first";
+    await until(
+      "the active file choice",
+      `[...document.querySelectorAll('[role=radio][aria-checked=true]')].some(r => r.textContent.includes("${choice}"))`,
+    );
+    await key("Escape", "Escape", 27);
+    await until("Settings closed", `!document.querySelector("[role=dialog]")`);
     // the well's Files key: the tree over the bay, the hub's files in it, the focus on its open file
     await mouse(`document.querySelector(".ws-files")`);
     await until("the hub tree", `document.querySelector(".pages.bay > .hub-fly .files-tree")`);
@@ -120,6 +131,22 @@ esac
       `[...document.querySelectorAll(".hub-fly .file-row")].some((r) => r.textContent.includes("step.md"))`,
     );
     await mouse(`[...document.querySelectorAll(".hub-fly .file-row")].find((r) => r.textContent.includes("step.md"))`);
+    if (mode === "preview") {
+      await until(
+        "preview over the open tree",
+        `document.querySelector(".hub-fly") && document.querySelector(".pb-preview")?.textContent.includes("Step")`,
+      );
+      await key("Escape", "Escape", 27);
+      await until(
+        "Escape closes only the preview",
+        `!document.querySelector(".pb-preview") && !!document.querySelector(".hub-fly")`,
+      );
+      await mouse(
+        `[...document.querySelectorAll(".hub-fly .file-row")].find((r) => r.textContent.includes("step.md"))`,
+      );
+      await until("explicit open", `!!document.querySelector(".pb-preview .pb-open-in")`);
+      await mouse(`document.querySelector(".pb-preview .pb-open-in")`);
+    }
     await until(
       "Malachite's page",
       `location.href.startsWith(${JSON.stringify(`${there}/?open=notes%2Fstep.md&morph=malachite&back=`)})`,
@@ -132,4 +159,4 @@ esac
     await app.stop();
     malachite.close();
   }
-});
+}

@@ -704,6 +704,14 @@ TEST_CASE("the page server writes a file only in the folder or hub the window ha
   std::ifstream kept(root / "other" / "kept.psf");
   CHECK(std::string(std::istreambuf_iterator<char>(kept), {}) == "{\"kept\": true}");
 
+  std::ofstream(root / "ws" / "note.md") << "# Read me";
+  const auto preview = "/__paperboat/hub/preview?" + ws + "&path=";
+  CHECK(answer_of(port, "GET", preview + "note.md").ends_with("# Read me"));
+  CHECK(answer_of(port, "POST", preview + "note.md", "changed").starts_with("HTTP/1.1 405"));
+  CHECK(answer_of(port, "GET", preview + "out%2Fkept.psf").starts_with("HTTP/1.1 404"));
+  CHECK(refused(
+      answer_of(port, "GET", "/__paperboat/hub/preview?folder=" + (root / "other").string() + "&path=kept.psf")));
+
   // a read is as before: a flow in another folder still reads
   CHECK(answer_of(port, "GET", "/__paperboat/hub/file?folder=" + (root / "other").string() + "&path=kept.psf")
             .starts_with("HTTP/1.1 200"));

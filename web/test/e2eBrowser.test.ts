@@ -21,6 +21,16 @@ test("the e2e find Chrome on macOS, in /Applications or ~/Applications, with not
 
 test("CHROME, then a chromium on PATH, come before macOS's apps; Linux never looks for them", () => {
   assert.deepEqual(findBrowser(mac([CHROME], { PATH: "/usr/bin", CHROME: "/opt/chrome" })), ["/opt/chrome", []]);
-  assert.deepEqual(findBrowser(mac([CHROME, "/opt/bin/chromium"], { PATH: "/opt/bin" })), ["chromium", []]);
+  assert.deepEqual(findBrowser(mac([CHROME, "/opt/bin/chromium"], { PATH: "/opt/bin" })), ["/opt/bin/chromium", []]);
   assert.equal(findBrowser({ ...mac([CHROME]), platform: "linux" }), null);
+});
+
+test("Playwright gets the full executable path on Linux with or without a CHROME command", () => {
+  const linux: Machine = {
+    ...mac(["/opt/bin/chromium", "/usr/bin/chromium", "/usr/bin/google-chrome"], { PATH: "/opt/bin:/usr/bin" }),
+    platform: "linux",
+  };
+  assert.deepEqual(findBrowser(linux), ["/opt/bin/chromium", []]);
+  linux.env.CHROME = "google-chrome";
+  assert.deepEqual(findBrowser(linux), ["/usr/bin/google-chrome", []]);
 });

@@ -29,11 +29,24 @@ const macApps = (home: string) =>
 /** The browser's command, and whether it is the Flatpak (its sandbox sees only the folders it is given): CHROME=<binary>,
  *  else chromium, chromium-browser or google-chrome on PATH, else macOS's apps, else the Flatpak org.chromium.Chromium. */
 export function findBrowser(m: Machine = here()): [string, string[]] | null {
-  if (m.env.CHROME) return [m.env.CHROME, []];
-  const onPath = (b: string) => (m.env.PATH ?? "").split(path.delimiter).some((d) => d && m.exists(path.join(d, b)));
-  for (const b of ["chromium", "chromium-browser", "google-chrome"]) if (onPath(b)) return [b, []];
+  // Playwright needs the executable path even when spawn could look up a command by name.
+  const onPath = (name: string) => {
+    for (const dir of (m.env.PATH ?? "").split(path.delimiter)) {
+      if (!dir) continue;
+      const file = path.resolve(dir, name);
+      if (m.exists(file)) return file;
+    }
+    return null;
+  };
+  const override = m.env.CHROME;
+  if (override) return [path.basename(override) === override ? (onPath(override) ?? override) : override, []];
+  for (const name of ["chromium", "chromium-browser", "google-chrome"]) {
+    const file = onPath(name);
+    if (file) return [file, []];
+  }
   if (m.platform === "darwin") for (const app of macApps(m.home)) if (m.exists(app)) return [app, []];
-  if (onPath("flatpak") && spawnSync("flatpak", ["info", "org.chromium.Chromium"], { stdio: "ignore" }).status === 0)
-    return ["flatpak", ["run", "org.chromium.Chromium"]];
+  const flatpak = onPath("flatpak");
+  if (flatpak && spawnSync(flatpak, ["info", "org.chromium.Chromium"], { stdio: "ignore" }).status === 0)
+    return [flatpak, ["run", "org.chromium.Chromium"]];
   return null;
 }

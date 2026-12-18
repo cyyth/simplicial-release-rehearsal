@@ -71,7 +71,12 @@ export function SettingsWindow({
   const cmd = (id: string) => commands.find((c) => c.id === id);
   const hub = workspace?.kind === "hub" ? workspace : null;
   const pages: SettingsPage[] = [
-    { id: "general", label: "General", icon: "settings-gear", body: <GeneralSettings settings={settings} set={set} /> },
+    {
+      id: "general",
+      label: "General",
+      icon: "settings-gear",
+      body: <GeneralSettings settings={settings} set={set} preview />,
+    },
     {
       id: "simplicial",
       label: "Simplicial",

@@ -54,6 +54,14 @@ esac
       40000,
     );
 
+    await key(",", "Comma", 188, 2);
+    const choice = mode === "app" ? "Straight to the app" : "Preview first";
+    await until(
+      "the active file choice",
+      `[...document.querySelectorAll('[role=radio][aria-checked=true]')].some(r => r.textContent.includes("${choice}"))`,
+    );
+    await key("Escape", "Escape", 27);
+    await until("Settings closed", `!document.querySelector("[role=dialog]")`);
     // the well's Files key: the tree over the bay, the hub's files in it, the focus on its open file
     await mouse(`document.querySelector(".ws-files")`);
     await until("the hub tree", `document.querySelector(".pages.bay > .hub-fly .files-tree")`);

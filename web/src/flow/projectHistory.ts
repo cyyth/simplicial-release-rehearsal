@@ -2,9 +2,11 @@ import { commandKey, dialogOpen } from "@paperboatlab/ui";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Graph, Variables } from "../protocol.ts";
 import type { FlowNode, Wire } from "./flowModel.ts";
+import { ordinaryGraph, type GraphSource } from "./liveGraph.ts";
+import { collapseLinks } from "./pssLinks.ts";
 
 type View = { nodes: FlowNode[]; edges: Wire[]; variables: Variables };
-type Snapshot = View & { key: string };
+type Snapshot = View & { key: string; source: GraphSource };
 type History = { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () => void };
 
 // Canvas-only snapshots can resurrect bindings without their definitions.
@@ -13,17 +15,19 @@ type History = { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () 
 export function useProjectHistory(
   view: View,
   flow: Graph,
+  original: Graph | undefined,
   restore: (view: View) => void,
   ready: boolean,
   locked: boolean,
   live: History | null,
-): History {
+): History & { source?: GraphSource } {
   const past = useRef<Snapshot[]>([]);
   const future = useRef<Snapshot[]>([]);
   const current = useRef<Snapshot | null>(null);
   const [, refresh] = useState(0);
   const { nodes, edges, variables } = view;
   const local = ready && !live;
+  const source = local ? current.current?.source : undefined;
   useLayoutEffect(() => {
     if (!local) {
       past.current = [];
@@ -35,6 +39,18 @@ export function useProjectHistory(
     // Positions, bindings and wire bends count. Measurements and selection don't.
     const key = JSON.stringify([flow, variables]);
     if (key === current.current?.key) return;
+    // Keep extensions and original order with their gesture. A deletion
+    // drops the record here, so a later reuse of the ID starts fresh.
+    const graph = collapseLinks(flow);
+    let next = { view: graph, file: original ?? graph };
+    if (source) {
+      try {
+        next = { view: graph, file: ordinaryGraph(source, graph) };
+      } catch {
+        // Keep the last usable source. Save will report a projection error.
+        next = source;
+      }
+    }
     if (current.current) {
       past.current = [...past.current.slice(-199), current.current];
       future.current = [];
@@ -42,11 +58,12 @@ export function useProjectHistory(
     }
     current.current = {
       key,
+      source: next,
       variables,
       nodes: nodes.map(({ selected: _s, dragging: _d, measured: _m, ...n }) => n),
       edges: edges.map(({ selected: _s, ...e }) => e),
     };
-  }, [local, nodes, edges, variables, flow]);
+  }, [local, nodes, edges, variables, flow, original, source]);
 
   function step(redo: boolean) {
     if (!local || locked || !current.current) return;
@@ -80,5 +97,5 @@ export function useProjectHistory(
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
   }, [history, locked]);
-  return history;
+  return { ...history, source };
 }

@@ -660,9 +660,8 @@ function gate() {
   return { promise, resolve };
 }
 
-// Delay only delivery to the author. Subsequent edits happen after the file
-// has been replaced on the server.
-async function duringSave(p: Page, edit: () => Promise<void>) {
+// Hold delivery after the real server has replaced the file or refused it.
+async function duringSave(p: Page, edit: () => Promise<void>, receipt: "success" | "refused" | "lost" = "success") {
   const held = gate();
   const release = gate();
   await p.route(
@@ -671,11 +670,15 @@ async function duringSave(p: Page, edit: () => Promise<void>) {
       const response = await route.fetch();
       held.resolve();
       await release.promise;
+      if (receipt === "lost") return route.abort();
       await route.fulfill({ response });
     },
     { times: 1 },
   );
-  const reply = fileReply(p);
+  const reply =
+    receipt === "lost"
+      ? p.waitForEvent("requestfailed", (r) => r.method() === "POST" && r.url().includes("/hub/file?"))
+      : fileReply(p);
   await p.keyboard.press("Control+s");
   try {
     await held.promise;
@@ -685,9 +688,9 @@ async function duringSave(p: Page, edit: () => Promise<void>) {
     release.resolve();
   }
   const response = await reply;
-  assert.equal(response.status(), 200);
+  if ("status" in response) assert.equal(response.status(), receipt === "refused" ? 403 : 200);
   await p.waitForTimeout(400);
-  return JSON.parse(response.request().postDataJSON().text);
+  return JSON.parse(("status" in response ? response.request() : response).postDataJSON().text);
 }
 
 test("late Save keeps the newer value dirty through a rename and live join", { skip: missing }, async (t) => {
@@ -779,6 +782,286 @@ test("ordinary Save refuses a removed variable still in use and Undo restores th
   assert.deepEqual(JSON.parse(auto).project, draft);
   await a.keyboard.press("Control+z");
   await save(a, disk, annotated("changed"));
+});
+
+const autosave = (p: Page): Promise<StationFlow | undefined> =>
+  p.evaluate(() => JSON.parse(localStorage.getItem("simplicial.autosave:scratchpad") ?? "null")?.project);
+
+async function restoreDraft(p: Page, expected: StationFlow) {
+  await p.reload();
+  await button(p, "Restore").click();
+  await node(p, "x").waitFor();
+  await p.locator(".pg-flow .dirty").waitFor();
+  await p.waitForTimeout(300);
+  assert.deepEqual(await autosave(p), expected);
+}
+
+for (const replace of [true, false]) {
+  const name = replace ? "hold" : "changed";
+  test(`Restore keeps dangling ${name} bindings out of ${replace ? "Replace" : "Save as"}`, {
+    skip: missing,
+  }, async (t) => {
+    const { a, b, file, folder, url, fresh } = await ordinary(t, annotated("hold", replace));
+    const original = fs.readFileSync(file);
+    const copy = path.join(folder, "recovered.psf");
+    const posts: string[] = [];
+    a.on("request", (r) => {
+      if (r.method() === "POST" && r.url().includes("/hub/file?")) posts.push(r.url());
+    });
+    if (!replace) await rename(a, "hold", name);
+    const variable = row(a, name);
+    if ((await variable.getAttribute("aria-expanded")) !== "true") await variable.click();
+    await button(a, `Remove ${name}`).click();
+    await variable.waitFor({ state: "hidden" });
+    const draft = annotated(name, replace);
+    draft.variables?.shift();
+    const refused = async () => {
+      await waitFor(
+        "binding refusal or unexpected submission",
+        async () => !!posts.length || (await a.getByText(`still uses "${name}"`, { exact: false }).first().isVisible()),
+      );
+      assert.deepEqual(posts, []);
+      assert.deepEqual(fs.readFileSync(file), original);
+      assert.equal(fs.existsSync(copy), false);
+      assert.equal(await a.locator(".pg-flow .dirty").count(), 1);
+      assert.deepEqual(await autosave(a), draft);
+    };
+    await a.keyboard.press("Control+s");
+    await refused();
+    // Old drafts contain only the document, time and name.
+    if (!replace)
+      await a.evaluate((project) => {
+        localStorage.setItem(
+          "simplicial.autosave:scratchpad",
+          JSON.stringify({ project, savedAt: Date.now(), name: "same.psf" }),
+        );
+      }, draft);
+    await restoreDraft(a, draft);
+    await a.keyboard.press(replace ? "Control+s" : "Control+Shift+s");
+    await button(a, "Replace").waitFor();
+    if (!replace) await a.getByLabel("File name", { exact: true }).fill("recovered");
+    await button(a, replace ? "Replace" : "Save").click();
+    await refused();
+    await restoreDraft(a, draft);
+    await b.goto(url);
+    await row(b, "hold").waitFor();
+    assert.deepEqual(await displays(b), ["52", "52"]);
+    await a.bringToFront();
+    await row(a, "twice").click();
+    const formula = a.locator('.vedit input[placeholder="kp / 5"]');
+    await formula.fill("104");
+    await formula.press("Enter");
+    await a.keyboard.press("Escape");
+    await setValue(a, "x", "52");
+    // The last use alone, either a block formula or a subsystem value,
+    // still blocks the write after repairing the global formula and x.
+    await a.keyboard.press("Control+s");
+    await button(a, "Replace").click();
+    const field = replace ? "y.value" : "inner.localGain";
+    await a.getByText(`${field} still uses "${name}"`, { exact: false }).first().waitFor();
+    assert.deepEqual(posts, []);
+    assert.deepEqual(fs.readFileSync(file), original);
+    const repaired = structuredClone(draft);
+    assert.ok(repaired.variables);
+    repaired.variables[0].expr = "104";
+    repaired.flow.nodes[0].params = { value: 52 };
+    if (replace) {
+      await setValue(a, "y", "52");
+      repaired.flow.nodes[2].params = { value: 52 };
+    } else {
+      const gain = node(a, "inner").getByLabel("localGain", { exact: true });
+      await gain.fill("52");
+      await gain.press("Enter");
+      assert.ok(repaired.flow.groups);
+      repaired.flow.groups[0].values = { localGain: 52 };
+    }
+    await a.keyboard.press("Control+s");
+    await button(a, "Replace").waitFor();
+    if (!replace) await a.getByLabel("File name", { exact: true }).fill("recovered");
+    const reply = fileReply(a);
+    await button(a, replace ? "Replace" : "Save").click();
+    assert.equal((await reply).status(), 200);
+    await a.locator(".pg-flow .dirty").waitFor({ state: "hidden" });
+    assert.equal(await autosave(a), undefined);
+    if (!replace) assert.deepEqual(fs.readFileSync(file), original);
+    assert.deepEqual(JSON.parse(fs.readFileSync(replace ? file : copy, "utf8")), repaired);
+    const c = await fresh();
+    await c.goto(replace ? url : url.replace("same.psf", "recovered.psf"));
+    await row(c, "twice").waitFor();
+    assert.deepEqual(await displays(c), ["52", "52"]);
+  });
+}
+
+test("Restore accepts references to a local mask after removing the global of the same name", {
+  skip: missing,
+}, async (t) => {
+  const seed = masked("hold", true);
+  seed.flow.nodes[0].params = { value: 52 };
+  seed.variables = seed.variables?.slice(0, 1);
+  const { a, b, disk, url } = await ordinary(t, seed);
+  await row(a, "hold").click();
+  await button(a, "Remove hold").click();
+  await row(a, "hold").waitFor({ state: "hidden" });
+  const expected = structuredClone(seed);
+  delete expected.variables;
+  await restoreDraft(a, expected);
+  await a.keyboard.press("Control+s");
+  const reply = fileReply(a);
+  await button(a, "Replace").click();
+  assert.equal((await reply).status(), 200);
+  assert.deepEqual(disk(), expected);
+  await b.goto(url);
+  await node(b, "x").waitFor();
+  assert.deepEqual(await displays(b), ["52", "19"]);
+});
+
+function numbered(y: number) {
+  const doc = annotated("hold", true);
+  doc.flow.nodes[2].params = { value: y };
+  return doc;
+}
+
+for (const action of ["Undo", "type", "rename"]) {
+  test(`pending Save protects a return to the original by ${action}`, { skip: missing }, async (t) => {
+    const renaming = action === "rename";
+    const original = renaming ? annotated("hold") : numbered(34);
+    const { a, b, url, folder, disk } = await ordinary(t, original);
+    fs.writeFileSync(path.join(folder, "other.psf"), JSON.stringify(annotated("other")));
+    if (renaming) await rename(a, "hold", "changed");
+    else await setValue(a, "y", "73");
+    await duringSave(a, async () => {
+      assert.deepEqual(disk(), renaming ? annotated("changed") : numbered(73));
+      if (action === "type") await setValue(a, "y", "34");
+      else await a.keyboard.press("Control+z");
+      if (renaming) await row(a, "hold").waitFor();
+      else await node(a, "y").getByText("34", { exact: true }).waitFor();
+      assert.equal(await a.locator(".pg-flow .dirty").count(), 1);
+      assert.deepEqual(await autosave(a), original);
+      if (action === "type") {
+        await a.locator(".ws-files").click();
+        await a.locator(".hub-fly .file-row").filter({ hasText: "other.psf" }).click();
+      } else await a.keyboard.press("Control+w");
+      await button(a, "Don't save").waitFor();
+      await button(a, /^Cancel\b/).click();
+      assert.equal(await a.locator(".pg-flow .dirty").count(), 1);
+      assert.deepEqual(await autosave(a), original);
+    });
+    assert.deepEqual(await autosave(a), original);
+    if (action === "type") {
+      await restoreDraft(a, original);
+      assert.deepEqual(await displays(a), ["52", "34"]);
+    } else {
+      await save(a, disk, original);
+      await b.goto(url);
+      await row(b, "hold").waitFor();
+      assert.deepEqual(await displays(b), ["52", renaming ? "52" : "34"]);
+    }
+  });
+}
+
+for (const outcome of ["refused", "lost", "redo", "discard", "reload"] as const) {
+  test(`pending Save after Undo with ${outcome}`, { skip: missing }, async (t) => {
+    const { a, file, disk } = await ordinary(t, numbered(34));
+    const refused = outcome === "refused";
+    if (refused) fs.chmodSync(file, 0o444);
+    await setValue(a, "y", "73");
+    await duringSave(
+      a,
+      async () => {
+        assert.deepEqual(disk(), numbered(refused ? 34 : 73));
+        await a.keyboard.press("Control+z");
+        await node(a, "y").getByText("34", { exact: true }).waitFor();
+        assert.deepEqual(await autosave(a), numbered(34));
+        if (outcome === "redo") {
+          await a.keyboard.press("Control+y");
+          await node(a, "y").getByText("73", { exact: true }).waitFor();
+          assert.deepEqual(await autosave(a), numbered(73));
+        } else if (outcome === "discard") {
+          await a.keyboard.press("Control+w");
+          await button(a, "Don't save").click();
+        } else if (outcome === "reload") {
+          await a.keyboard.press("Control+w");
+          await button(a, /^Cancel\b/).click();
+          await restoreDraft(a, numbered(34));
+        }
+      },
+      refused ? "refused" : outcome === "lost" || outcome === "reload" ? "lost" : "success",
+    );
+
+    if (outcome === "lost" || outcome === "reload") {
+      if (outcome === "lost") {
+        await a
+          .getByText(/did not confirm the save/)
+          .first()
+          .waitFor();
+        // A later refusal cannot resolve the earlier lost reply.
+        const conflict = fileReply(a);
+        await a.keyboard.press("Control+s");
+        assert.equal((await conflict).status(), 409);
+        await a.keyboard.press("Control+w");
+        await button(a, /^Cancel\b/).click();
+        await restoreDraft(a, numbered(34));
+      }
+      assert.equal(await a.locator(".pg-flow .dirty").count(), 1);
+      assert.deepEqual(await displays(a), ["52", "34"]);
+      assert.deepEqual(disk(), numbered(73));
+      return;
+    }
+    assert.equal(await a.locator(".pg-flow .dirty").count(), 0);
+    assert.equal(await autosave(a), undefined);
+    assert.deepEqual(disk(), numbered(refused ? 34 : 73));
+    if (refused) {
+      fs.chmodSync(file, 0o600);
+      await a.keyboard.press("Control+y");
+      await save(a, disk, numbered(73));
+    }
+  });
+}
+
+test("ordinary deletion across Save restores complete blocks and wires in order", { skip: missing }, async (t) => {
+  const original = annotated("hold");
+  Object.assign(original.flow.nodes[0], { ext: 611 });
+  const { a, b, disk, url } = await ordinary(t, original);
+  const deleted = structuredClone(original);
+  deleted.flow.nodes.shift();
+  deleted.flow.edges.shift();
+  await node(a, "x").locator(".plate").click();
+  await a.keyboard.press("Delete");
+  await save(a, disk, deleted);
+  for (const key of ["z", "y", "z"]) {
+    await a.keyboard.press(`Control+${key}`);
+    await save(a, disk, key === "z" ? original : deleted);
+  }
+  await b.goto(url);
+  await node(b, "x").waitFor();
+  assert.deepEqual(await displays(b), ["52", "52"]);
+  assert.deepEqual(disk(), original);
+});
+
+test("a new block reusing a deleted ID starts without its extensions", { skip: missing }, async (t) => {
+  const original = annotated("hold");
+  const id = "sine-1";
+  original.flow.nodes.unshift({ id, type: "sine", pos: [0, -180] });
+  Object.assign(original.flow.nodes[0], { ext: 611 });
+  const { a, disk } = await ordinary(t, original);
+  await node(a, id).locator(".plate").click();
+  await a.keyboard.press("Delete");
+  await node(a, id).waitFor({ state: "detached" });
+  await button(a, "Add block").click();
+  await a.getByLabel("Search blocks").fill("sine");
+  await a.locator(".tk-block[aria-selected=true] b").getByText("Sine", { exact: true }).waitFor();
+  await a.keyboard.press("Enter");
+  await node(a, id).waitFor();
+  const reply = fileReply(a);
+  await a.keyboard.press("Control+s");
+  assert.equal((await reply).status(), 200);
+  const added = disk().flow.nodes.find((n) => n.id === id);
+  assert.ok(added);
+  assert.equal("ext" in added, false);
+  assert.deepEqual(disk().flow.nodes.slice(0, -1), original.flow.nodes.slice(1));
+  await a.keyboard.press("Control+z");
+  await a.keyboard.press("Control+z");
+  await save(a, disk, original);
 });
 
 for (const direct of [false, true]) {

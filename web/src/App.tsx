@@ -42,8 +42,8 @@ import {
   type Theme,
   type Toast,
 } from "@paperboatlab/ui";
-import { renameDefinitions } from "./flow/variableBindings.ts";
-import { checkRemoved, ordinaryDocument } from "./flow/liveGraph.ts";
+import { checkSaveBindings, renameDefinitions } from "./flow/variableBindings.ts";
+import { ordinaryDocument } from "./flow/liveGraph.ts";
 import { useLiveFlow } from "./flow/liveFlow.ts";
 import { useProjectHistory } from "./flow/projectHistory.ts";
 import { engineListen, makeMachine } from "./engineNotices.ts";
@@ -128,6 +128,7 @@ import {
   stem,
   TYPES,
   writeFlow,
+  UnconfirmedWrite,
   writeShot,
   type Finding,
   type OpenedFile,
@@ -416,7 +417,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     (baseline, view) => {
       // The recovery copy opens without a hub, so keep linked children expanded.
       if (!original || baseline.flow.groups?.some((g) => g.source)) return view;
-      return ordinaryDocument(original, baseline, { ...view, station: original.station });
+      return ordinaryDocument(original, baseline, { ...view, station: original.station }, history.source);
     },
     !!liveFlow,
   );
@@ -424,6 +425,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const history = useProjectHistory(
     { nodes, edges, variables: state.variables },
     project.view.flow,
+    original?.flow,
     (next) => {
       setNodes(next.nodes);
       setEdges(next.edges);
@@ -737,6 +739,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     const a = document.createElement("a");
     const { path: _path, ...station } = ref;
     const psf = downloadable(flowFile(station));
+    try {
+      if (!liveFlow && !WITHOUT) checkSaveBindings(psf, bindable(state.starter.variables, live));
+    } catch (e) {
+      return failed("simplicial.msg.not-saved", e, { name: saveName(file, state.engine) });
+    }
     a.href = URL.createObjectURL(new Blob([JSON.stringify(psf, null, 2)], { type: "application/json" }));
     a.download = saveName(file, state.engine);
     a.click();
@@ -771,6 +778,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       return null;
     }
     const ticket = project.beginSave();
+    let uncertain = false;
     try {
       let f: Finding | null = null;
       try {
@@ -793,10 +801,10 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         if (original && !project.baseline) throw new Error("Wait for the flow to finish opening.");
         outgoing =
           original && project.baseline
-            ? ordinaryDocument(original, collapsed(project.baseline), collapsed(psf))
+            ? ordinaryDocument(original, collapsed(project.baseline), collapsed(psf), history.source)
             : collapsed(psf);
         if (copyTaken.current) outgoing.board = psf.board;
-        checkRemoved(outgoing, project.names, psf.flow.groups);
+        if (!WITHOUT) checkSaveBindings(outgoing, bindable(state.starter.variables, live), psf.flow.groups);
       }
       await writeFlow(root, path, outgoing, before);
       if (!ticket.current()) return false;
@@ -811,8 +819,12 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       const nameOf = (r: Root) => (r.hub ? hubOf(r.hub).name : baseName(r.folder!));
       const apart = apartFrom(home, place, root);
       return apart ? apartNote(stem(path), state.engine, nameOf(apart), nameOf(root)) : null;
+    } catch (error) {
+      if (!ticket.current()) return false;
+      uncertain = error instanceof UnconfirmedWrite;
+      throw error;
     } finally {
-      ticket.finish();
+      ticket.finish(uncertain);
     }
   };
   const saveIn = async (root: Root, path: string) => {
@@ -1702,7 +1714,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           saveAs={() => void saveFileAs()}
           discard={() => {
             liveFlow?.discard();
-            project.opened();
+            project.discard();
           }}
           failed={failed}
         />

@@ -5,7 +5,7 @@ import {
   applyEdit,
   expandGraph,
   ordinaryDocument,
-  checkRemoved,
+  ordinaryGraph,
   recoveryEdits,
   FlowHistory,
   type LiveDocument,
@@ -14,7 +14,7 @@ import {
   wireId,
 } from "../src/flow/liveGraph.ts";
 import { resolveMasks } from "../src/flow/pss.ts";
-import { renameBindings } from "../src/flow/variableBindings.ts";
+import { checkSaveBindings, renameBindings } from "../src/flow/variableBindings.ts";
 import type { Graph, GraphEdge, GraphGroup, StationFlow } from "../src/protocol.ts";
 
 const first: GraphEdge = { from: ["a", "y"], to: ["b", "u"], points: [[5, 15]] };
@@ -347,6 +347,59 @@ test("a peer binding invalidates rename history across both undo and redo, but a
   assert.deepEqual(history.step(undone, true)?.after, moved);
 });
 
+test("saving a recovered file checks each binding even without any rename history", () => {
+  const file: StationFlow = {
+    paperboat: 1,
+    station: { name: "scratchpad" },
+    flow: { nodes: [], edges: [] },
+  };
+  const dangling = { var: "hold" };
+  const formula = { expr: "sqrt(hold + 1e1) + pi" };
+  const group: GraphGroup = {
+    id: "g",
+    kind: "subsystem",
+    nodes: [],
+    mask: [{ name: "hold", type: "number", value: 19 }],
+  };
+  for (const value of [dangling, formula]) {
+    const node = { id: "x", type: "constant", params: { value } };
+    assert.throws(
+      () => checkSaveBindings({ ...file, flow: { nodes: [node], edges: [] } }),
+      /x.value still uses "hold"/,
+    );
+    const instance = (values: GraphGroup["values"]): StationFlow => ({
+      ...file,
+      flow: { ...file.flow, groups: [{ ...group, values }] },
+    });
+    // The instance's own hold searches outward. Its siblings can read the local default.
+    assert.throws(() => checkSaveBindings(instance({ hold: value })), /g.hold still uses "hold"/);
+    checkSaveBindings(instance({ other: value }));
+    checkSaveBindings(instance({ hold: value }), [{ name: "hold", type: "number", value: 52 }]);
+  }
+  assert.throws(
+    () => checkSaveBindings({ ...file, variables: [{ name: "twice", type: "number", ...formula }] }),
+    /twice still uses "hold"/,
+  );
+  assert.throws(
+    () => checkSaveBindings({ ...file, overrides: { variables: { gain: formula } } }),
+    /gain still uses "hold"/,
+  );
+  assert.throws(
+    () => checkSaveBindings({ ...file, overrides: { objects: { motor: { props: { speed: dangling } } } } }),
+    /motor.speed still uses "hold"/,
+  );
+  const local = { name: "hold", type: "number" as const, expr: "hold * 2" };
+  const linked = { ...group, source: { name: "part", path: "part.pss" }, mask: undefined, values: { gain: formula } };
+  const doc = { ...file, flow: { ...file.flow, groups: [linked] } };
+  checkSaveBindings(doc, [], [{ ...linked, mask: group.mask }]);
+  assert.throws(() => checkSaveBindings(doc, [], [{ ...linked, mask: [local] }]), /g.hold still uses "hold"/);
+  checkSaveBindings(
+    { ...doc, flow: { ...doc.flow, groups: [{ ...linked, values: { hold: 3 } }] } },
+    [],
+    [{ ...linked, mask: [local] }],
+  );
+});
+
 test("ordinary Save keeps extensions and blocks a canvas-only reversal of a pending rename", () => {
   const file = (name: string) => {
     const { flow, variables, variableOverrides } = scoped(name);
@@ -362,11 +415,29 @@ test("ordinary Save keeps extensions and blocks a canvas-only reversal of a pend
     after = file("changed");
   const original = { ...before, extra: { custom: true } };
   assert.deepEqual(ordinaryDocument(original, before, after), { ...after, extra: original.extra });
-  checkRemoved(after, ["hold", "changed"]);
+  const station = ["threshold", "hold_2"].map((name) => ({ name, type: "number" as const, value: 1 }));
+  checkSaveBindings(after, station);
   for (const baseline of [before, after]) {
     const stale = ordinaryDocument(baseline, baseline, { ...after, flow: before.flow });
-    assert.throws(() => checkRemoved(stale, ["hold", "changed"]), /still uses/);
+    assert.throws(() => checkSaveBindings(stale, station), /still uses "hold"/);
   }
+});
+
+test("only undo restores the original wire, omitted defaults and hidden fields after a deletion", () => {
+  const file: StationFlow = { paperboat: 1, station: { name: "scratchpad" }, flow: structuredClone(graph) };
+  const view = structuredClone(file);
+  delete file.flow.nodes[0].params;
+  Object.assign(file.flow.nodes[0], { ext: 611, mirror: false });
+  Object.assign(file.flow.edges[0], { tag: "original" });
+  const source = { file: file.flow, view: view.flow };
+  const deleted = { ...view, flow: { nodes: view.flow.nodes.slice(1), edges: [] } };
+  const written = ordinaryDocument(file, view, deleted, source);
+  assert.deepEqual(written, deleted);
+  assert.deepEqual(ordinaryDocument(written, deleted, view, source), file);
+  const newBlock = structuredClone(view.flow.nodes[0]);
+  const newWire = { from: first.from, to: first.to };
+  const replacement = { ...deleted.flow, nodes: [...deleted.flow.nodes, newBlock], edges: [newWire] };
+  assert.deepEqual(ordinaryGraph({ view: deleted.flow, file: written.flow }, replacement), replacement);
 });
 
 test("ordinary Save transfers independent changes without normalizing untouched fields", () => {

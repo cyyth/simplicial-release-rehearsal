@@ -41,13 +41,21 @@ export function useProject(
   const [changed, setChanged] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const checked = useRef("");
-  const dirty = changed || (baseline !== null && key !== baseline);
+  // Until a receipt arrives either the previous or the submitted view
+  // could be on disk. Undo can return to the former while the POST waits.
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const pendingWrite = submitted !== null || uncertain;
+  const dirty =
+    changed || uncertain || (baseline !== null && key !== baseline) || (submitted !== null && key !== submitted);
   // A file can be closed and reopened at the same path while a POST waits.
   // Never reuse its save ticket, even if its contents also happen to match.
-  const owner = useRef({ writing: false, names: new Set<string>() });
+  const owner = useRef({ writing: false });
   const session = owner.current;
   function reset() {
-    owner.current = { writing: false, names: new Set() };
+    owner.current = { writing: false };
+    setSubmitted(null);
+    setUncertain(false);
     setBaseline(null);
   }
   function opened(changed = false) {
@@ -73,9 +81,6 @@ export function useProject(
     );
     return () => window.clearTimeout(t);
   }, [engine, key, baseline, opening]);
-  useEffect(() => {
-    if (baseline !== null && !live) for (const v of view.variables ?? []) session.names.add(v.name);
-  }, [baseline, live, session, view.variables]);
 
   // Unsaved work is kept as it happens. Check for an older recovery copy
   // before clearing anything on first load, including the render that offers it.
@@ -88,15 +93,15 @@ export function useProject(
     } catch {
       // Even if the file can't safely represent this edit, keep the editor view.
     }
-    saveAutosave(engine, { name, savedAt: Date.now(), project });
-  }, [key, dirty, live, savedView]);
+    saveAutosave(engine, { name, savedAt: Date.now(), project, pendingWrite: pendingWrite || undefined });
+  }, [key, dirty, live, savedView, pendingWrite]);
 
   // After a reload: the work this station had unsaved, offered back once the starter has settled.
   useEffect(() => {
     if (baseline === null || checked.current === engine) return;
     checked.current = engine;
     const s = loadAutosave(engine);
-    if (!s || JSON.stringify(s.project) === baseline) return void clearAutosave(engine);
+    if (!s || (!s.pendingWrite && JSON.stringify(s.project) === baseline)) return void clearAutosave(engine);
     setNotice({
       title: "Restore your last session?",
       text: [`“${s.name}” had changes that weren't saved (${ago(s.savedAt, Date.now())}).`],
@@ -119,22 +124,29 @@ export function useProject(
     dirty,
     view,
     baseline: savedView,
-    names: session.names,
     changed,
-    canJoin: () => !session.writing && owner.current === session && !changed && baseline === latest.current,
+    canJoin: () => !session.writing && owner.current === session && !dirty && baseline === latest.current,
     notice,
     close: () => setNotice(null),
     /** Ask something of the page's own (E1, E5). */
     tell: setNotice,
     opened,
+    discard() {
+      if (!live) clearAutosave(engine);
+      opened();
+    },
     beginSave() {
       if (owner.current !== session) throw new Error("Another flow is open.");
       if (session.writing) throw new Error("A save is already in progress.");
       session.writing = true;
+      setSubmitted(key);
       return {
         current: () => owner.current === session,
-        finish: () => {
+        finish: (unconfirmed: boolean) => {
           session.writing = false;
+          if (owner.current !== session) return;
+          setSubmitted(null);
+          if (unconfirmed) setUncertain(true);
         },
       };
     },
@@ -142,6 +154,7 @@ export function useProject(
     // edits stay dirty and keep their recovery copy until their own Save.
     saved() {
       setBaseline(key);
+      setUncertain(false);
       setOpening(false);
       setChanged(false);
       if (key !== latest.current) return false;

@@ -307,6 +307,8 @@ export type Stored = {
   hub?: string;
   folder?: string;
   savedAt: number;
+  /** Disk may already differ even if this draft matches the opening view. */
+  pendingWrite?: boolean;
   project: StationFlow | StationFlow0;
 };
 

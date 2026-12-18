@@ -1,5 +1,5 @@
-import { refersTo, renameInFormula, renameRef } from "@paperboatlab/ui/canvas";
-import type { Graph, GraphGroup, ParamValue, Variables } from "../protocol.ts";
+import { isRef, parseInputs, refersTo, renameInFormula, renameRef } from "@paperboatlab/ui/canvas";
+import type { Graph, GraphGroup, ParamValue, StationFlow, Variables } from "../protocol.ts";
 
 // Match resolveMasks: a block starts in its own group. An instance value
 // can use the other parameters of that mask, then the enclosing groups.
@@ -12,14 +12,14 @@ function scopes(groups: GraphGroup[], linked?: GraphGroup[]) {
   const owner = new Map<string, string>();
   for (const g of groups) {
     for (const id of g.nodes) {
-      if (owner.has(id)) throw new Error(`Check the group containing "${id}" before renaming.`);
+      if (owner.has(id)) throw new Error(`Check the group containing "${id}".`);
       owner.set(id, g.id);
     }
   }
   function local(id: string | undefined, name: string, except?: string) {
     for (let depth = 0; id; depth++) {
       const g = byId.get(id);
-      if (!g || depth >= 64) throw new Error("Check the subsystem hierarchy before renaming.");
+      if (!g || depth >= 64) throw new Error("Check the subsystem hierarchy.");
       if (
         name !== except &&
         g.mask?.some(
@@ -32,7 +32,36 @@ function scopes(groups: GraphGroup[], linked?: GraphGroup[]) {
     }
     return false;
   }
-  return { owner, local };
+  return { owner, local, byId };
+}
+
+// A restored document (including older autosaves) has no list of retired
+// names. Check the actual references, using the same scopes as a rename.
+export function checkSaveBindings(file: StationFlow, external: Variables = [], linked?: GraphGroup[]) {
+  const globals = new Set([...external, ...(file.variables ?? [])].map((v) => v.name));
+  const { owner, local, byId } = scopes(file.flow.groups ?? [], linked);
+  function check(value: unknown, where: string, group?: string, except?: string) {
+    if (!isRef(value)) return;
+    for (const name of "var" in value ? [value.var] : parseInputs(value.expr)) {
+      if (!globals.has(name) && !local(group, name, except))
+        throw new Error(`${where} still uses "${name}". Define it or change the reference first.`);
+    }
+  }
+  for (const v of file.variables ?? []) if (v.expr !== undefined) check({ expr: v.expr }, v.name);
+  for (const [name, value] of Object.entries(file.overrides?.variables ?? {})) check(value, name);
+  for (const [id, object] of Object.entries(file.overrides?.objects ?? {}))
+    for (const [key, value] of Object.entries(object.props ?? {})) check(value, `${id}.${key}`);
+  for (const object of file.overrides?.added ?? [])
+    for (const [key, value] of Object.entries(object.props ?? {})) check(value, `${object.id}.${key}`);
+  for (const n of file.flow.nodes)
+    for (const [key, value] of Object.entries(n.params ?? {})) check(value, `${n.id}.${key}`, owner.get(n.id));
+  for (const g of byId.values()) {
+    for (const [key, value] of Object.entries(g.values ?? {})) check(value, `${g.id}.${key}`, g.id, key);
+    for (const m of g.mask ?? []) {
+      if (m.expr !== undefined && g.values?.[m.name] === undefined)
+        check({ expr: m.expr }, `${g.id}.${m.name}`, g.id, m.name);
+    }
+  }
 }
 
 export function renameFormula(expr: string, from: string, to?: string) {

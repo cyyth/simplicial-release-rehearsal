@@ -183,11 +183,22 @@ export async function askLive(
       : { why: (await refusal(r)).message },
   };
 }
+// A lost response can mean a successful replacement. Only an explicit
+// refusal from the writer lets us keep trusting the previous baseline.
+export class UnconfirmedWrite extends Error {}
+
 export async function writeFlow(r: Root, path: string, flow: StationFlow, before?: StationFlow) {
   const text = JSON.stringify(flow, null, 2);
   const url = `/__paperboat/hub/file${q(r, path)}`;
-  if (r.hub && before) await ask(`${url}&compare=1`, page({ before, text }));
-  else await ask(url, { ...page(), body: text });
+  const request =
+    r.hub && before ? served(`${url}&compare=1`, page({ before, text })) : served(url, { ...page(), body: text });
+  const response = await request.catch(() => {
+    throw new UnconfirmedWrite("The server did not confirm the save. Check the file before retrying.");
+  });
+  if (!response.ok) {
+    if (response.status < 500 || response.headers.has("x-paperboat-msg")) throw await refusal(response);
+    throw new UnconfirmedWrite(`The server did not confirm the save (HTTP ${response.status}).`);
+  }
 }
 /** Screenshot and annotate's Save (the kit's): an image or the scene into screenshots/, by the route a flow is
  *  written by (hub_routes.cpp takes only screenshots/<name>.webp, .png or .scene.toml there). */

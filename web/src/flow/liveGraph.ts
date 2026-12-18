@@ -178,14 +178,12 @@ function checkBindings(before: LiveDocument, after: LiveDocument, linked?: Graph
   for (const name of gone) renamed(after, name, undefined, linked);
 }
 
-// Ordinary Save may cover many gestures. Compare the two editor views, then
-// transfer just their differences to the file, in its original array order.
+// Each ordinary history entry pairs the editable graph with its file records.
 // Neither the expanded defaults nor React Flow's parent-first order are edits.
-export function ordinaryDocument(original: StationFlow, baseline: StationFlow, next: StationFlow): StationFlow {
-  const { flow: before, ...from } = baseline;
-  const { flow: after, ...to } = next;
-  const file = fields(from, to, original, false);
-  const graph = original.flow;
+export type GraphSource = { view: Graph; file: Graph };
+
+export function ordinaryGraph({ view: before, file: graph }: GraphSource, after: Graph): Graph {
+  if (before === after) return graph;
   const flow = fields(before, after, graph, false);
   const byId = (item: GraphGroup | GraphNode) => item.id;
   if (!same(before.nodes, after.nodes))
@@ -196,6 +194,21 @@ export function ordinaryDocument(original: StationFlow, baseline: StationFlow, n
     if (groups.length) flow.groups = groups;
     else delete flow.groups;
   }
+  return flow;
+}
+
+// The on-disk baseline for settings and compare-and-write can be newer
+// than the canvas restored by Undo. Use its own graph source when available.
+export function ordinaryDocument(
+  original: StationFlow,
+  baseline: StationFlow,
+  next: StationFlow,
+  source?: GraphSource,
+): StationFlow {
+  const { flow: before, ...from } = baseline;
+  const { flow: after, ...to } = next;
+  const file = fields(from, to, original, false);
+  const flow = ordinaryGraph(source ?? { view: before, file: original.flow }, after);
   if (!same(from.overrides, to.overrides) && original.overrides) {
     const overrides = fields(from.overrides ?? {}, to.overrides ?? {}, original.overrides, false);
     if (Object.keys(overrides).length) file.overrides = overrides;
@@ -217,15 +230,6 @@ export function ordinaryDocument(original: StationFlow, baseline: StationFlow, n
   )
     throw new Error("The file and the edited flow disagree. Check the variables and their bindings.");
   return { ...file, station: next.station, flow };
-}
-
-// Check every retired name, including ones removed before the last Save.
-// A local mask parameter of the same name can still legitimately be in use.
-export function checkRemoved(file: StationFlow, names: Iterable<string>, linked?: Graph["groups"]) {
-  const active = new Set(file.variables?.map((v) => v.name));
-  for (const name of names) {
-    if (!active.has(name)) renamed({ ...file, variableOverrides: file.overrides?.variables }, name, undefined, linked);
-  }
 }
 
 // Drafts record the base and final document only. Split a combined

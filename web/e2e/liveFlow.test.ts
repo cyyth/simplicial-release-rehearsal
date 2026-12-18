@@ -45,14 +45,14 @@ async function open(p: Page, url: string) {
   await p.waitForTimeout(500); // let the opening fit finish
   await p.getByRole("button", { name: "Edit live", exact: true }).click();
 }
-async function move(p: Page, id: string, dx: number) {
+async function move(p: Page, id: string, dx: number, dy = 0) {
   const box = await node(p, id).locator(".plate").boundingBox();
   assert.ok(box);
   const x = box.x + box.width / 2,
     y = box.y + box.height / 2;
   await p.mouse.move(x, y);
   await p.mouse.down();
-  await p.mouse.move(x + dx, y, { steps: 6 });
+  await p.mouse.move(x + dx, y + dy, { steps: 6 });
   await p.mouse.up();
 }
 async function setValue(p: Page, id: string, value: string) {
@@ -416,7 +416,7 @@ const pairFlow: StationFlow = {
     edges: [{ from: ["x", "y"], to: ["u", "in"] }],
   },
 };
-const button = (p: Page, name: string) => p.getByRole("button", { name, exact: true });
+const button = (p: Page, name: string | RegExp) => p.getByRole("button", { name, exact: typeof name === "string" });
 const draft = (p: Page) =>
   p.evaluate(() => Object.entries(sessionStorage).find(([key]) => key.includes("live-flow"))?.[1]);
 async function draftDocument(p: Page): Promise<StationFlow> {
@@ -614,6 +614,304 @@ for (const shadow of [false, true]) {
     });
   }
 }
+
+function annotated(name: string, direct = false) {
+  const doc = masked(name, false);
+  Object.assign(doc, { extra: { title: "retained" } });
+  Object.assign(doc.flow.nodes[0], { ext: 37 });
+  Object.assign(doc.flow.edges[0], { tag: "signal" });
+  if (direct) {
+    delete doc.flow.groups;
+    doc.flow.nodes[2].params = { value: { expr: `twice - ${name}` } };
+  }
+  return doc;
+}
+
+async function ordinary(t: TestContext, seed: StationFlow) {
+  const w = await windows(t, seed);
+  t.after(() => assert.deepEqual(w.errors, []));
+  await w.a.goto(w.url);
+  await node(w.a, "x").waitFor();
+  await w.a.waitForTimeout(500);
+  return w;
+}
+
+const fileReply = (p: Page) =>
+  p.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/hub/file?"));
+
+async function save(p: Page, disk: () => StationFlow, expected: StationFlow) {
+  const before = disk();
+  const reply = fileReply(p);
+  await p.keyboard.press("Control+s");
+  const r = await reply;
+  assert.equal(r.status(), 200);
+  const body = r.request().postDataJSON();
+  assert.deepEqual(body.before, before);
+  assert.deepEqual(JSON.parse(body.text), expected);
+  assert.deepEqual(disk(), expected);
+  await p.locator(".pg-flow .dirty").waitFor({ state: "hidden" });
+}
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+// Delay only delivery to the author. Subsequent edits happen after the file
+// has been replaced on the server.
+async function duringSave(p: Page, edit: () => Promise<void>) {
+  const held = gate();
+  const release = gate();
+  await p.route(
+    "**/__paperboat/hub/file?*",
+    async (route) => {
+      const response = await route.fetch();
+      held.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const reply = fileReply(p);
+  await p.keyboard.press("Control+s");
+  try {
+    await held.promise;
+    await edit();
+    await p.waitForTimeout(350);
+  } finally {
+    release.resolve();
+  }
+  const response = await reply;
+  assert.equal(response.status(), 200);
+  await p.waitForTimeout(400);
+  return JSON.parse(response.request().postDataJSON().text);
+}
+
+test("late Save keeps the newer value dirty through a rename and live join", { skip: missing }, async (t) => {
+  const doc = (name: string, value: number) => {
+    const d = annotated(name, true);
+    d.flow.nodes[2].params = { value };
+    return d;
+  };
+  const { a, b, disk, url, fresh } = await ordinary(t, doc("hold", 34));
+  await setValue(a, "y", "73");
+  const first = await duringSave(a, () => setValue(a, "y", "87"));
+  const dirty = await a.locator(".pg-flow .dirty").count();
+  const autosave = await a.evaluate(() => localStorage.getItem("simplicial.autosave:scratchpad"));
+  assert.equal(dirty, 1);
+  assert.ok(autosave);
+  assert.deepEqual(JSON.parse(autosave).project, doc("hold", 87));
+  assert.deepEqual(first, doc("hold", 73));
+  assert.deepEqual(disk(), first);
+  await button(a, "Edit live").click();
+  await a.getByText("Save this flow and stop any run before joining.").waitFor();
+  await a.keyboard.press("Escape");
+  await rename(a, "hold", "changed");
+  await save(a, disk, doc("changed", 87));
+  assert.equal(await a.evaluate(() => localStorage.getItem("simplicial.autosave:scratchpad")), null);
+  const c = await fresh();
+  await c.goto(url);
+  await row(c, "changed").waitFor();
+  assert.deepEqual(await displays(c), ["52", "87"]);
+  await b.goto(url);
+  await row(b, "changed").waitFor();
+  await b.waitForTimeout(500);
+  for (const p of [a, b]) await button(p, "Edit live").click();
+  for (const p of [a, b]) {
+    await live(p, 2);
+    await node(p, "y").getByText("87", { exact: true }).waitFor();
+    assert.deepEqual(await displays(p), ["52", "87"]);
+    assert.equal(await draft(p), undefined);
+  }
+});
+
+test("a reply for a closed file cannot settle or retarget another project", { skip: missing }, async (t) => {
+  const { a, folder, disk } = await ordinary(t, annotated("hold"));
+  const other = path.join(folder, "more.psf");
+  const read = () => JSON.parse(fs.readFileSync(other, "utf8"));
+  fs.writeFileSync(other, JSON.stringify(annotated("other")));
+  await rename(a, "hold", "changed");
+  await duringSave(a, async () => {
+    await a.locator(".ws-files").click();
+    await a.locator(".hub-fly .file-row").filter({ hasText: "more.psf" }).click();
+    await button(a, "Don't save").click();
+    await row(a, "other").waitFor();
+    await a.waitForTimeout(350);
+    await rename(a, "other", "latest");
+  });
+  assert.deepEqual(disk(), annotated("changed"));
+  assert.deepEqual(read(), annotated("other"));
+  assert.equal(await a.locator(".pg-flow .dirty").count(), 1);
+  await save(a, read, annotated("latest"));
+  assert.deepEqual(disk(), annotated("changed"));
+});
+
+test("ordinary Save refuses a removed variable still in use and Undo restores the draft", {
+  skip: missing,
+}, async (t) => {
+  const before = annotated("hold");
+  const { a, disk, file } = await ordinary(t, before);
+  const original = fs.readFileSync(file);
+  await rename(a, "hold", "changed");
+  const variable = row(a, "changed");
+  if ((await variable.getAttribute("aria-expanded")) !== "true") await variable.click();
+  await button(a, "Remove changed").click();
+  await variable.waitFor({ state: "hidden" });
+  const posts: string[] = [];
+  a.on("request", (r) => {
+    if (r.method() === "POST" && r.url().includes("/hub/file?")) posts.push(r.url());
+  });
+  await a.keyboard.press("Control+s");
+  await a
+    .getByText(/still uses "changed"/)
+    .first()
+    .waitFor();
+  assert.deepEqual(posts, []);
+  assert.deepEqual(fs.readFileSync(file), original);
+  assert.equal(await a.locator(".pg-flow .dirty").count(), 1);
+  const draft = annotated("changed");
+  draft.variables?.shift();
+  const auto = await a.evaluate(() => localStorage.getItem("simplicial.autosave:scratchpad"));
+  assert.ok(auto);
+  assert.deepEqual(JSON.parse(auto).project, draft);
+  await a.keyboard.press("Control+z");
+  await save(a, disk, annotated("changed"));
+});
+
+for (const direct of [false, true]) {
+  const kind = direct ? "formula" : "mask";
+  test(`late Save keeps the last of three renames with a ${kind}`, { skip: missing }, async (t) => {
+    const { a, b, disk, url } = await ordinary(t, annotated("hold", direct));
+    await rename(a, "hold", "firstName");
+    const first = await duringSave(a, () => rename(a, "firstName", "secondName"));
+    assert.deepEqual(first, annotated("firstName", direct));
+    const dirty = await a.locator(".pg-flow .dirty").count();
+    await rename(a, "secondName", "thirdName");
+    await save(a, disk, annotated("thirdName", direct));
+    assert.equal(dirty, 1);
+    await b.goto(url);
+    await row(b, "thirdName").waitFor();
+    assert.deepEqual(await displays(b), ["52", "52"]);
+  });
+
+  test(`ordinary rename with a ${kind} stays atomic across Save, Undo and Redo`, { skip: missing }, async (t) => {
+    const before = annotated("hold", direct);
+    const after = annotated("changed", direct);
+    const { a, b, disk, url } = await ordinary(t, before);
+    await rename(a, "hold", "changed");
+    await save(a, disk, after);
+    await a.keyboard.press("Control+z");
+    await save(a, disk, before);
+    await b.goto(url);
+    await row(b, "hold").waitFor();
+    assert.deepEqual(await displays(b), ["52", "52"]);
+    await a.keyboard.press("Control+y");
+    await save(a, disk, after);
+  });
+}
+
+test("ordinary consecutive renames, move and repeated Save preserve the whole file", { skip: missing }, async (t) => {
+  const before = annotated("hold");
+  const after = annotated("changed");
+  const { a, b, disk, url } = await ordinary(t, before);
+  await rename(a, "hold", "changed");
+  await rename(a, "twice", "doublePower");
+  await a.keyboard.press("Control+z");
+  await save(a, disk, after);
+  await save(a, disk, after);
+  const both = structuredClone(after);
+  assert.ok(both.variables);
+  both.variables[1].name = "doublePower";
+  await a.keyboard.press("Control+y");
+  await save(a, disk, both);
+  await a.keyboard.press("Control+z");
+  await save(a, disk, after);
+  await a.keyboard.press("Control+z");
+  await save(a, disk, before);
+  await move(a, "x", 50, 25);
+  await rename(a, "hold", "changed");
+  const moved = structuredClone(after);
+  const reply = fileReply(a);
+  await a.keyboard.press("Control+s");
+  assert.equal((await reply).status(), 200);
+  moved.flow.nodes[0].pos = disk().flow.nodes[0].pos;
+  assert.ok(moved.flow.nodes[0].pos && moved.flow.nodes[0].pos[0] > 0);
+  assert.deepEqual(disk(), moved);
+  await a.keyboard.press("Control+z");
+  before.flow.nodes[0].pos = moved.flow.nodes[0].pos;
+  await save(a, disk, before);
+  await a.keyboard.press("Control+z");
+  await save(a, disk, annotated("hold"));
+  await a.keyboard.press("Control+y");
+  await a.keyboard.press("Control+y");
+  await save(a, disk, moved);
+  await setValue(a, "x", "71");
+  await a.keyboard.press("Control+z");
+  await save(a, disk, moved);
+  await b.goto(url);
+  await row(b, "changed").waitFor();
+  assert.deepEqual(await displays(b), ["52", "52"]);
+});
+
+test("ordinary unchanged Save preserves explicit flags, ordering and implicit defaults", {
+  skip: missing,
+}, async (t) => {
+  const seed = annotated("hold");
+  const { a, disk } = await ordinary(t, seed);
+  await save(a, disk, seed);
+  await save(a, disk, seed);
+});
+
+test("recover a queued rename and move as separate steps after reload", { skip: missing }, async (t) => {
+  const seed = annotated("hold");
+  const { a, b, disk } = await pair(t, seed);
+  const release = gate();
+  const held = gate();
+  let paused = false;
+  await a.route("**/__paperboat/hub/live?*", async (route) => {
+    if (paused || !route.request().postDataJSON().steps?.length) return route.continue();
+    paused = true;
+    held.resolve();
+    await release.promise;
+    await route.abort();
+  });
+  try {
+    await rename(a, "hold", "changed");
+    await held.promise;
+    await move(a, "x", 49, 24);
+    await a.reload();
+  } finally {
+    release.resolve();
+  }
+  await button(a, "Recover live draft").waitFor();
+  const renamed = annotated("changed");
+  const target = structuredClone(renamed);
+  target.flow.nodes[0].pos = (await draftDocument(a)).flow.nodes[0].pos;
+  assert.ok(target.flow.nodes[0].pos && target.flow.nodes[0].pos[0] > 0);
+  assert.deepEqual(await draftDocument(a), target);
+  assert.deepEqual(disk(), seed);
+  await a.waitForTimeout(500);
+  const batches: unknown[] = [];
+  a.on("request", (r) => {
+    if (r.url().includes("/hub/live?") && r.postDataJSON().steps) batches.push(r.postDataJSON().steps);
+  });
+  await button(a, "Recover live draft").click();
+  await button(a, /Live conflict|Live · \d+ · saved/).waitFor();
+  assert.deepEqual(disk(), target);
+  const shared = ({ flow, variables }: StationFlow) => ({ flow, variables });
+  assert.deepEqual(batches, [
+    [
+      { before: shared(seed), after: shared(renamed) },
+      { before: shared(renamed), after: shared(target) },
+    ],
+  ]);
+  assert.equal(await draft(a), undefined);
+  await row(b, "changed").waitFor();
+  assert.deepEqual(await displays(b), ["52", "52"]);
+});
 
 function nested(name: string) {
   const doc = masked(name, false);

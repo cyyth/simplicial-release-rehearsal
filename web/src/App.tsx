@@ -43,9 +43,9 @@ import {
   type Toast,
 } from "@paperboatlab/ui";
 import { renameDefinitions } from "./flow/variableBindings.ts";
-import { ordinaryRename } from "./flow/liveGraph.ts";
+import { checkRemoved, ordinaryDocument } from "./flow/liveGraph.ts";
 import { useLiveFlow } from "./flow/liveFlow.ts";
-import { useUndo } from "@paperboatlab/ui/canvas";
+import { useProjectHistory } from "./flow/projectHistory.ts";
 import { engineListen, makeMachine } from "./engineNotices.ts";
 import { useScreenshot } from "@paperboatlab/ui/annotate";
 import {
@@ -403,25 +403,42 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const { live: liveFlow } = sharing;
   const lock = editReason || liveFlow?.lock || "";
   useCanvasSync(state, nodes, edges, setNodes, setEdges, fitFlow, !!liveFlow);
-  const localHistory = useUndo(nodes, edges, setNodes, setEdges, liveFlow ?? state.loaded, !lock && !liveFlow);
-  const history = liveFlow ? sharing.history : localHistory;
   const localProject = useProject(
     state.engine,
     () => flowFile({ name: state.engine }),
-    [nodes, edges, state.loaded, changes, kept, saved, runSettings],
+    [nodes, edges, state.loaded, state.engine, changes, kept, saved, runSettings],
     file?.path ?? "Untitled",
     (s) => {
       load(s.project, s.name === "Untitled" ? null : { path: s.name });
+      if (s.project.paperboat === 1) setOriginal({ ...s.project, flow: collapseLinks(s.project.flow) });
       setUntitled(s.name === "Untitled");
+    },
+    (baseline, view) => {
+      // The recovery copy opens without a hub, so keep linked children expanded.
+      if (!original || baseline.flow.groups?.some((g) => g.source)) return view;
+      return ordinaryDocument(original, baseline, { ...view, station: original.station });
     },
     !!liveFlow,
   );
   const project = liveFlow ? { ...localProject, dirty: sharing.dirty } : localProject;
+  const history = useProjectHistory(
+    { nodes, edges, variables: state.variables },
+    project.view.flow,
+    (next) => {
+      setNodes(next.nodes);
+      setEdges(next.edges);
+      if (next.variables !== state.variables) send({ type: "variables.set", variables: next.variables });
+    },
+    !!project.baseline,
+    !!lock,
+    liveFlow ? sharing.history : null,
+  );
   /** The flow is saved: the browser's old Board layout it took, if any, has found its home. */
   const savedProject = () => {
-    project.saved();
+    const clean = project.saved();
     if (copyTaken.current) dropBrowserLayout(copyTaken.current);
     copyTaken.current = "";
+    return clean;
   };
   /** A failure as a toast: the catalogue's message (its `{error}`: what failed said), Learn more on its page. */
   const failed = (id: MessageId, err: unknown, params: Values = {}) => notes.show(failure(id, err, params));
@@ -520,7 +537,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     const place = f && "found" in f ? f.found : null;
     guard(() => {
       const { misfits, browserBoard } = load(doc, at, place ? named(place) : state.engine);
-      if (disk.paperboat === 1 && root?.hub && !WITHOUT) setOriginal(disk);
+      if (disk.paperboat === 1 && root && !WITHOUT) setOriginal(disk);
       const inThis = place && root && (place.where === "path" || place.where === "workspace");
       if (place) {
         setHome({ ...place, ...(inThis ? { at: root } : {}) });
@@ -747,43 +764,62 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     }
   };
   /** Write the flow to `path` in a hub or folder: its station's path from there (that place's station of its name), else by name (E8). */
-  const writeIn = async (root: Root, path: string): Promise<Note | null> => {
+  const writeIn = async (root: Root, path: string): Promise<Note | null | false> => {
     if (example) throw new Error(READ_ONLY);
     if (liveFlow && root.hub === file?.hub && path === file?.path) {
       await sharing.save();
       return null;
     }
-    let f: Finding | null = null;
+    const ticket = project.beginSave();
     try {
-      f = await findStation({ ...root, name: state.engine, version: ref.version });
-    } catch {
-      /* by name */
+      let f: Finding | null = null;
+      try {
+        f = await findStation({ ...root, name: state.engine, version: ref.version });
+      } catch {
+        /* by name */
+      }
+      const place = f && "found" in f && (f.found.where === "path" || f.found.where === "workspace") ? f.found : null;
+      if (!ticket.current()) return false;
+      const before =
+        original && root.hub === file?.hub && root.folder === file?.folder && path === file?.path
+          ? original
+          : undefined;
+      const station = before && !project.changed ? before.station : writtenRef(ref, place, path);
+      const psf = { ...project.view, station };
+      const collapsed = (doc: StationFlow) => ({ ...doc, flow: collapseLinks(doc.flow) });
+      let outgoing: StationFlow;
+      if (liveFlow) outgoing = liveFlow.copy(psf);
+      else {
+        if (original && !project.baseline) throw new Error("Wait for the flow to finish opening.");
+        outgoing =
+          original && project.baseline
+            ? ordinaryDocument(original, collapsed(project.baseline), collapsed(psf))
+            : collapsed(psf);
+        if (copyTaken.current) outgoing.board = psf.board;
+        checkRemoved(outgoing, project.names, psf.flow.groups);
+      }
+      await writeFlow(root, path, outgoing, before);
+      if (!ticket.current()) return false;
+      setOriginal(outgoing);
+      setRef(station);
+      setFile({ ...root, path });
+      setUntitled(false);
+      const clean = savedProject();
+      loadRecent();
+      if (place) setHome({ ...place, at: root });
+      if (!clean) return false;
+      const nameOf = (r: Root) => (r.hub ? hubOf(r.hub).name : baseName(r.folder!));
+      const apart = apartFrom(home, place, root);
+      return apart ? apartNote(stem(path), state.engine, nameOf(apart), nameOf(root)) : null;
+    } finally {
+      ticket.finish();
     }
-    const place = f && "found" in f && (f.found.where === "path" || f.found.where === "workspace") ? f.found : null;
-    const station = writtenRef(ref, place, path);
-    const psf = flowFile(station);
-    const before = original && root.hub === file?.hub && path === file?.path ? original : undefined;
-    const baseline = before && !liveFlow ? project.savedView() : null;
-    const ordinary = before && baseline ? ordinaryRename(before, baseline, psf) : psf;
-    const outgoing = liveFlow ? liveFlow.copy(psf) : { ...ordinary, flow: collapseLinks(ordinary.flow) };
-    await writeFlow(root, path, outgoing, before);
-    setOriginal(outgoing);
-    setRef(station);
-    savedProject();
-    loadRecent();
-    if (place) setHome({ ...place, at: root });
-    const nameOf = (r: Root) => (r.hub ? hubOf(r.hub).name : baseName(r.folder!));
-    const apart = apartFrom(home, place, root);
-    return apart ? apartNote(stem(path), state.engine, nameOf(apart), nameOf(root)) : null;
   };
   const saveIn = async (root: Root, path: string) => {
     setFilePick(null);
     try {
       const apart = await writeIn(root, path);
-      if (!liveFlow || root.hub !== file?.hub || path !== file?.path) {
-        setFile({ ...root, path });
-      }
-      setUntitled(false);
+      if (apart === false) return;
       notes.show(apart ? shown(apart) : toast("simplicial.msg.saved", { name: baseName(path) }));
     } catch (e) {
       failed("simplicial.msg.not-saved", e, { name: baseName(path) });

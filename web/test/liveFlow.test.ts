@@ -4,7 +4,9 @@ import {
   applyGraphEdit,
   applyEdit,
   expandGraph,
-  ordinaryRename,
+  ordinaryDocument,
+  checkRemoved,
+  recoveryEdits,
   FlowHistory,
   type LiveDocument,
   flowAdapter,
@@ -13,7 +15,7 @@ import {
 } from "../src/flow/liveGraph.ts";
 import { resolveMasks } from "../src/flow/pss.ts";
 import { renameBindings } from "../src/flow/variableBindings.ts";
-import type { Graph, GraphEdge, GraphGroup } from "../src/protocol.ts";
+import type { Graph, GraphEdge, GraphGroup, StationFlow } from "../src/protocol.ts";
 
 const first: GraphEdge = { from: ["a", "y"], to: ["b", "u"], points: [[5, 15]] };
 const graph: Graph = {
@@ -359,6 +361,75 @@ test("ordinary Save keeps extensions and blocks a canvas-only reversal of a pend
   const before = file("hold"),
     after = file("changed");
   const original = { ...before, extra: { custom: true } };
-  assert.deepEqual(ordinaryRename(original, before, after), { ...after, extra: original.extra });
-  assert.throws(() => ordinaryRename(original, before, { ...after, flow: before.flow }), /still uses/);
+  assert.deepEqual(ordinaryDocument(original, before, after), { ...after, extra: original.extra });
+  checkRemoved(after, ["hold", "changed"]);
+  for (const baseline of [before, after]) {
+    const stale = ordinaryDocument(baseline, baseline, { ...after, flow: before.flow });
+    assert.throws(() => checkRemoved(stale, ["hold", "changed"]), /still uses/);
+  }
+});
+
+test("ordinary Save transfers independent changes without normalizing untouched fields", () => {
+  const file: StationFlow = {
+    paperboat: 1,
+    station: { name: "scratchpad" },
+    variables: [{ name: "hold", type: "number", value: 52 }],
+    flow: structuredClone(graph),
+    ui: { lock: { arrange: true } },
+    run: { duration: 1 },
+    overrides: { variables: { gain: { expr: "hold + 2" } } },
+  };
+  Object.assign(file.flow, { custom: true });
+  Object.assign(file.flow.edges[0], { tag: "wire" });
+  Object.assign(file.flow.nodes[0], { ext: { title: "note" }, mirror: false });
+  assert.ok(file.overrides);
+  Object.assign(file.overrides, { extra: 7 });
+  const baseline = structuredClone(file);
+  delete baseline.ui;
+  baseline.flow.nodes.reverse();
+  baseline.flow.nodes[0].params = {};
+  baseline.flow.nodes[1].params = { x: 1, y: 1, implicit: 3 };
+  function edit(doc: StationFlow) {
+    assert.ok(doc.variables && doc.overrides);
+    doc.variables[0].name = "changed";
+    doc.overrides.variables = { gain: { expr: "changed + 2" } };
+    doc.run = { dt: 0.01 };
+    doc.board = { columns: 4, instruments: [] };
+    const a = doc.flow.nodes.find((n) => n.id === "a");
+    assert.ok(a?.params);
+    a.params.x = { var: "changed" };
+    a.pos = [36, 18];
+    delete a.comment;
+    delete doc.flow.edges[0].points;
+    doc.flow.nodes.push({ id: "c", type: "target" });
+    return doc;
+  }
+  const next = edit(structuredClone(baseline));
+  const expected = edit(structuredClone(file));
+  const written = ordinaryDocument(file, baseline, next);
+  assert.deepEqual(written, expected);
+  assert.deepEqual(ordinaryDocument(written, next, next), expected);
+  const stale = structuredClone(baseline);
+  assert.ok(stale.flow.nodes[1].params);
+  stale.flow.nodes[1].params.y = 87;
+  assert.throws(() => ordinaryDocument(file, stale, edit(structuredClone(stale))), /disagree/);
+});
+
+test("recovery splits a rename from positions only, leaving both edits subject to validation", () => {
+  const before = scoped("hold"),
+    renamed = scoped("changed"),
+    after = move(renamed, "x", 36);
+  const edits = recoveryEdits(before, after);
+  assert.deepEqual(edits, [
+    { before, after: renamed },
+    { before: renamed, after },
+  ]);
+  const adapter = flowAdapter(topology, (e) => assert.fail(String(e)));
+  assert.deepEqual(
+    edits.reduce((doc, step) => adapter.apply(doc, step, "local"), before as LiveDocument),
+    after,
+  );
+  assert.throws(() => applyEdit({ before, after }, before));
+  assert.throws(() => recoveryEdits(before, { ...after, variables: [{ name: "changed", value: 71, type: "number" }] }));
+  assert.throws(() => recoveryEdits(before, { ...after, flow: { ...after.flow, groups: before.flow.groups } }));
 });

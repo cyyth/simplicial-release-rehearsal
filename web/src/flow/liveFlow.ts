@@ -1,5 +1,4 @@
 import { DocumentSession, type Ask, type LiveOptions } from "@paperboatlab/collab/session";
-import { commandKey, dialogOpen } from "@paperboatlab/ui";
 import { useLayoutEffect, useRef, useState } from "react";
 import { askLive, stem, type OpenedFile } from "../hubs.ts";
 import { applyOverrides, diff } from "../project.ts";
@@ -15,6 +14,7 @@ import {
   flowAdapter,
   FlowHistory,
   type LiveDocument,
+  recoveryEdits,
   same,
   topology,
 } from "./liveGraph.ts";
@@ -341,7 +341,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       if (!same(header(draft.document), header(original)) || (!same(target, opened) && !same(base, opened)))
         throw new Error(changedDraft);
       if (!same(target, opened)) {
-        session.edit({ before: opened, after: target });
+        for (const edit of recoveryEdits(opened, target, initial.groups)) session.edit(edit);
       }
     }
     session.start();
@@ -481,24 +481,6 @@ export function useLiveFlow(o: Options) {
   const step = (redo: boolean) => {
     if (!o.locked) live?.step(redo);
   };
-  useLayoutEffect(() => {
-    if (!live) return;
-    function keys(e: KeyboardEvent) {
-      if (
-        o.locked ||
-        !commandKey(e) ||
-        dialogOpen() ||
-        (e.target as HTMLElement)?.closest?.("input,textarea,select,[contenteditable=true]")
-      )
-        return;
-      const k = e.key.toLowerCase();
-      if (k !== "z" && k !== "y") return;
-      e.preventDefault();
-      step(k === "y" || e.shiftKey);
-    }
-    window.addEventListener("keydown", keys);
-    return () => window.removeEventListener("keydown", keys);
-  }, [live, o.locked]);
 
   return {
     live,

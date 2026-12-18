@@ -2,7 +2,7 @@
 // as it happens and offered back after a reload. Opening, saving and the word before unsaved work is replaced (the kit's
 // Unsaved) are the page's (App.tsx, hubs.ts); they tell this what happened.
 import { ago } from "@paperboatlab/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StationFlow } from "./protocol.ts";
 import { clearAutosave, loadAutosave, saveAutosave, type Stored } from "./project.ts";
 
@@ -28,52 +28,68 @@ export function useProject(
   name: string,
   /** Put back unsaved work from before a reload. */
   restore: (s: Stored) => void,
+  draft: (baseline: StationFlow, view: StationFlow) => StationFlow,
   live = false,
 ) {
-  // `key` is the project as text a moment after the last change; it is unsaved while it differs from `baseline`:
-  // what the station started with, or what was last opened or saved (null: whatever it settles to next).
-  const [key, setKey] = useState("");
+  const view = useMemo(snapshot, parts);
+  const key = useMemo(() => JSON.stringify(view), [view]);
+  const latest = useRef(key);
+  latest.current = key;
   const [baseline, setBaseline] = useState<string | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const checked = useRef(""); // the station whose kept work was looked for
-  const dirty = baseline !== null && key !== "" && key !== baseline;
-  const take = useRef(snapshot);
-  take.current = snapshot;
-  /** The project as it is now is the one opened or saved. `key` is taken with it: the debounced one is still what was
-   *  there before, and a file just opened would count as changed until it caught up (#605). */
-  const settle = () => {
-    const now = JSON.stringify(take.current());
-    setKey(now);
-    setBaseline(now);
-  };
-
-  useEffect(() => {
-    if (!engine) return;
-    const t = window.setTimeout(() => setKey(JSON.stringify(take.current())), 250);
-    return () => window.clearTimeout(t);
-  }, [engine, ...parts]); // eslint-disable-line react-hooks/exhaustive-deps -- the parts are the snapshot's
-  // A file opened (or the starter put back): what it settles to is taken as soon as the canvas is still, not after the
-  // debounced `key` (#55: an edit in that wait was taken as what was opened, and never marked unsaved).
+  const savedView = useMemo(() => (baseline ? (JSON.parse(baseline) as StationFlow) : null), [baseline]);
   const [opening, setOpening] = useState(false);
-  useEffect(() => {
+  const [changed, setChanged] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const checked = useRef("");
+  const dirty = changed || (baseline !== null && key !== baseline);
+  // A file can be closed and reopened at the same path while a POST waits.
+  // Never reuse its save ticket, even if its contents also happen to match.
+  const owner = useRef({ writing: false, names: new Set<string>() });
+  const session = owner.current;
+  function reset() {
+    owner.current = { writing: false, names: new Set() };
     setBaseline(null);
+  }
+  function opened(changed = false) {
+    reset();
+    setChanged(changed);
+    setOpening(true);
+    checked.current = engine;
+  }
+  useEffect(() => {
+    reset();
+    setChanged(false);
     setOpening(false);
   }, [engine]);
   useEffect(() => {
-    if (baseline !== null || key === "" || opening) return;
-    // the station's starter settles (graph.load, linked blocks, places); taken afresh
-    const t = window.setTimeout(() => setBaseline(JSON.stringify(take.current())), 500);
+    if (!engine || baseline !== null) return;
+    // Wait for the loaded canvas, linked blocks and wires to settle.
+    const t = window.setTimeout(
+      () => {
+        setBaseline(key);
+        setOpening(false);
+      },
+      opening ? SETTLED_MS : 500,
+    );
     return () => window.clearTimeout(t);
-  }, [key, baseline, opening]);
+  }, [engine, key, baseline, opening]);
   useEffect(() => {
-    if (baseline !== null || !opening) return;
-    // the open settles in a few renders (the canvas from the file, linked blocks, loose wires): quiet for a moment
-    const t = window.setTimeout(() => {
-      settle();
-      setOpening(false);
-    }, SETTLED_MS);
-    return () => window.clearTimeout(t);
-  }, [baseline, opening, ...parts]); // eslint-disable-line react-hooks/exhaustive-deps -- the parts are the snapshot's
+    if (baseline !== null && !live) for (const v of view.variables ?? []) session.names.add(v.name);
+  }, [baseline, live, session, view.variables]);
+
+  // Unsaved work is kept as it happens. Check for an older recovery copy
+  // before clearing anything on first load, including the render that offers it.
+  useEffect(() => {
+    if (!savedView || live || checked.current !== engine || notice) return;
+    if (!dirty) return void clearAutosave(engine);
+    let project = view;
+    try {
+      project = draft(savedView, view);
+    } catch {
+      // Even if the file can't safely represent this edit, keep the editor view.
+    }
+    saveAutosave(engine, { name, savedAt: Date.now(), project });
+  }, [key, dirty, live, savedView]);
 
   // After a reload: the work this station had unsaved, offered back once the starter has settled.
   useEffect(() => {
@@ -85,38 +101,52 @@ export function useProject(
       title: "Restore your last session?",
       text: [`“${s.name}” had changes that weren't saved (${ago(s.savedAt, Date.now())}).`],
       actions: [
-        { label: "Restore", primary: true, run: () => restore(s) },
+        {
+          label: "Restore",
+          primary: true,
+          run: () => {
+            opened(true);
+            restore(s);
+          },
+        },
         { label: "Discard", run: () => clearAutosave(engine) },
         { label: "Not now" },
       ],
     });
   }, [baseline, engine]); // eslint-disable-line react-hooks/exhaustive-deps -- once per station
-  // Unsaved work is kept as it happens; while the offer is up, what it offers stays.
-  useEffect(() => {
-    if (live || checked.current !== engine || notice) return;
-    if (dirty) saveAutosave(engine, { name, savedAt: Date.now(), project: JSON.parse(key) as StationFlow });
-    else clearAutosave(engine);
-  }, [key, dirty, live]); // eslint-disable-line react-hooks/exhaustive-deps -- when the project changes
 
   return {
     dirty,
-    savedView: () => (baseline && baseline !== "changed" ? (JSON.parse(baseline) as StationFlow) : null),
-    canJoin: () => baseline !== null && baseline === JSON.stringify(take.current()),
+    view,
+    baseline: savedView,
+    names: session.names,
+    changed,
+    canJoin: () => !session.writing && owner.current === session && !changed && baseline === latest.current,
     notice,
     close: () => setNotice(null),
     /** Ask something of the page's own (E1, E5). */
     tell: setNotice,
-    /** A project was opened (or started): unsaved from what it settles to (`changed`: unsaved until saved, its station
-     *  found elsewhere, E2). */
-    opened: (changed = false) => {
-      setBaseline(changed ? "changed" : null);
-      setOpening(!changed);
-      checked.current = engine; // a file opened on purpose: no offer to restore what was there before
+    opened,
+    beginSave() {
+      if (owner.current !== session) throw new Error("Another flow is open.");
+      if (session.writing) throw new Error("A save is already in progress.");
+      session.writing = true;
+      return {
+        current: () => owner.current === session,
+        finish: () => {
+          session.writing = false;
+        },
+      };
     },
-    /** It was saved: saved from here on. */
-    saved: () => {
-      settle();
+    // The closure belongs to the render submitted to the writer. Newer
+    // edits stay dirty and keep their recovery copy until their own Save.
+    saved() {
+      setBaseline(key);
+      setOpening(false);
+      setChanged(false);
+      if (key !== latest.current) return false;
       clearAutosave(engine);
+      return true;
     },
   };
 }

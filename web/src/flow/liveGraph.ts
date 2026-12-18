@@ -1,7 +1,7 @@
 import { canvas, type Canvas } from "@paperboatlab/collab/canvas";
 import type { Adapter } from "@paperboatlab/collab/session";
 import { renameBindings, renameDefinitions, renameFormula } from "./variableBindings.ts";
-import type { Graph, GraphEdge, GraphNode, Overrides, StationFlow } from "../protocol.ts";
+import type { Graph, GraphEdge, GraphGroup, GraphNode, Overrides, StationFlow } from "../protocol.ts";
 
 // One step includes the canvas and the definitions its bindings use. Identity is
 // independent of array order and React Flow's transient edge IDs. Two
@@ -73,17 +73,19 @@ function nodeFields(prev: GraphNode, change: GraphNode, current: GraphNode, stri
   return node;
 }
 
-function patch<T extends GraphNode | GraphEdge>(
+function patch<T extends object>(
   before: T[],
   after: T[],
   onto: T[],
   id: (v: T) => string,
   strict: boolean,
+  merge = fields<T>,
 ) {
   const index = (list: T[]) => new Map(list.map((v) => [id(v), v]));
   const next = index(onto),
     a = index(before),
     b = index(after);
+  if (next.size !== onto.length || a.size !== before.length || b.size !== after.length) conflict();
   for (const [key, prev] of a) {
     const change = b.get(key);
     if (same(prev, change)) continue;
@@ -92,9 +94,7 @@ function patch<T extends GraphNode | GraphEdge>(
     if (!change) {
       if (strict && !same(current, prev)) conflict();
       next.delete(key);
-    } else if ("id" in prev && "id" in change && "id" in current) {
-      next.set(key, nodeFields(prev, change, current, strict) as T);
-    } else next.set(key, fields(prev, change, current, strict));
+    } else next.set(key, merge(prev, change, current, strict));
   }
   for (const [key, added] of b) {
     if (a.has(key)) continue;
@@ -108,7 +108,7 @@ function patch<T extends GraphNode | GraphEdge>(
  * conversion the two representations can have different implicit defaults. */
 export function applyGraphEdit({ before, after }: { before: Graph; after: Graph }, onto: Graph, strict = true): Graph {
   if (!same(before.groups, after.groups)) throw new Error("Save a copy to change subsystem structure.");
-  const nodes = patch(before.nodes, after.nodes, onto.nodes, (n) => n.id, strict);
+  const nodes = patch(before.nodes, after.nodes, onto.nodes, (n) => n.id, strict, nodeFields);
   let edges = patch(before.edges, after.edges, onto.edges, wireId, strict);
   const kept = new Set(nodes.map((n) => n.id));
   let model = topology(onto);
@@ -178,32 +178,77 @@ function checkBindings(before: LiveDocument, after: LiveDocument, linked?: Graph
   for (const name of gone) renamed(after, name, undefined, linked);
 }
 
-// Keep the original file's implicit defaults and extensions for an ordinary
-// rename too. Other project edits continue through the normal Save path.
-export function ordinaryRename(original: StationFlow, baseline: StationFlow, next: StationFlow) {
-  const gone = removed(baseline, next),
-    added = removed(next, baseline);
-  if (gone.length !== 1 || added.length !== 1) return next;
-  const rename = (file: StationFlow) => {
-    const { flow, variables, overrides } = file;
-    const result = renamed(
-      { flow, variables, variableOverrides: overrides?.variables },
-      gone[0],
-      added[0],
-      baseline.flow.groups,
-    );
-    return {
-      ...file,
-      flow: result.flow,
-      variables: result.variables,
-      ...(result.variableOverrides && { overrides: { ...overrides, variables: result.variableOverrides } }),
-    };
-  };
-  if (same(rename(baseline), { ...next, station: baseline.station })) return rename(original);
-  // A separate canvas edit (including a canvas-only undo) must not put
-  // a removed name back into the file alongside the new definition.
-  renamed({ ...next, variableOverrides: next.overrides?.variables }, gone[0]);
-  return next;
+// Ordinary Save may cover many gestures. Compare the two editor views, then
+// transfer just their differences to the file, in its original array order.
+// Neither the expanded defaults nor React Flow's parent-first order are edits.
+export function ordinaryDocument(original: StationFlow, baseline: StationFlow, next: StationFlow): StationFlow {
+  const { flow: before, ...from } = baseline;
+  const { flow: after, ...to } = next;
+  const file = fields(from, to, original, false);
+  const graph = original.flow;
+  const flow = fields(before, after, graph, false);
+  const byId = (item: GraphGroup | GraphNode) => item.id;
+  if (!same(before.nodes, after.nodes))
+    flow.nodes = patch(before.nodes, after.nodes, graph.nodes, byId, false, nodeFields);
+  if (!same(before.edges, after.edges)) flow.edges = patch(before.edges, after.edges, graph.edges, wireId, false);
+  if (!same(before.groups, after.groups)) {
+    const groups = patch(before.groups ?? [], after.groups ?? [], graph.groups ?? [], byId, false);
+    if (groups.length) flow.groups = groups;
+    else delete flow.groups;
+  }
+  if (!same(from.overrides, to.overrides) && original.overrides) {
+    const overrides = fields(from.overrides ?? {}, to.overrides ?? {}, original.overrides, false);
+    if (Object.keys(overrides).length) file.overrides = overrides;
+    else delete file.overrides;
+  }
+  // Defaults may be absent from the file, but explicit bindings and values
+  // must agree with the view being saved, even on an otherwise untouched node.
+  const nodes = new Map(after.nodes.map((n) => [n.id, n]));
+  const groups = new Map(after.groups?.map((g) => [g.id, g]));
+  if (
+    !same(file.variables ?? [], next.variables ?? []) ||
+    flow.nodes.some((n) => {
+      const view = nodes.get(n.id);
+      return (
+        !view || view.type !== n.type || Object.entries(n.params ?? {}).some(([k, v]) => !same(view.params?.[k], v))
+      );
+    }) ||
+    flow.groups?.some((g) => groups.has(g.id) && !same(groups.get(g.id)?.values ?? {}, g.values ?? {}))
+  )
+    throw new Error("The file and the edited flow disagree. Check the variables and their bindings.");
+  return { ...file, station: next.station, flow };
+}
+
+// Check every retired name, including ones removed before the last Save.
+// A local mask parameter of the same name can still legitimately be in use.
+export function checkRemoved(file: StationFlow, names: Iterable<string>, linked?: Graph["groups"]) {
+  const active = new Set(file.variables?.map((v) => v.name));
+  for (const name of names) {
+    if (!active.has(name)) renamed({ ...file, variableOverrides: file.overrides?.variables }, name, undefined, linked);
+  }
+}
+
+// Drafts record the base and final document only. Split a combined
+// rename and move only if positions account for the entire remaining delta.
+// Both steps must still pass the ordinary live adapter and writer checks.
+export function recoveryEdits(before: LiveDocument, after: LiveDocument, linked?: Graph["groups"]): Edit[] {
+  const gone = removed(before, after);
+  const added = removed(after, before);
+  if (gone.length === 1 && added.length === 1) {
+    const middle = renamed(before, gone[0], added[0], linked);
+    if (!same(middle, after)) {
+      const nodes = middle.flow.nodes.map((node, i) => {
+        const pos = after.flow.nodes[i]?.pos;
+        return pos ? { ...node, pos } : node;
+      });
+      if (!same({ ...middle, flow: { ...middle.flow, nodes } }, after)) conflict();
+      return [
+        { before, after: middle },
+        { before: middle, after },
+      ];
+    }
+  }
+  return [{ before, after }];
 }
 
 export function applyEdit(

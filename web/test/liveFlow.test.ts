@@ -3,13 +3,17 @@ import { test } from "node:test";
 import {
   applyGraphEdit,
   applyEdit,
+  expandGraph,
+  ordinaryRename,
   FlowHistory,
   type LiveDocument,
   flowAdapter,
   topology,
   wireId,
 } from "../src/flow/liveGraph.ts";
-import type { Graph, GraphEdge } from "../src/protocol.ts";
+import { resolveMasks } from "../src/flow/pss.ts";
+import { renameBindings } from "../src/flow/variableBindings.ts";
+import type { Graph, GraphEdge, GraphGroup } from "../src/protocol.ts";
 
 const first: GraphEdge = { from: ["a", "y"], to: ["b", "u"], points: [[5, 15]] };
 const graph: Graph = {
@@ -216,4 +220,145 @@ test("a rename merges with a move, but cannot leave a peer binding or formula da
   };
   history.peer(peerUse);
   assert.equal(history.step(peerUse, false), null);
+});
+
+function scoped(name: string): LiveDocument & { flow: Graph & { groups: GraphGroup[] } } {
+  return {
+    variables: [{ name, type: "number", value: 52 }],
+    variableOverrides: { gain: { expr: `${name} * 2` } },
+    flow: {
+      nodes: [
+        { id: "x", type: "constant", params: { x: { var: name }, text: "hold" } },
+        { id: "y", type: "constant", params: { x: { expr: "hold + local" }, y: { var: "hold" } } },
+        { id: "z", type: "constant", params: { x: { expr: `${name} + threshold + hold_2` } } },
+      ],
+      edges: [],
+      groups: [
+        {
+          id: "inner",
+          kind: "subsystem",
+          parent: "frame",
+          nodes: ["y"],
+          mask: [{ name: "local", type: "number", value: 1 }],
+          values: { local: { expr: "hold * 2" } },
+        },
+        { id: "frame", kind: "visual", parent: "outer", nodes: [] },
+        {
+          id: "outer",
+          kind: "story",
+          nodes: [],
+          mask: [
+            { name: "hold", type: "number", value: 19 },
+            { name: "k", type: "number", value: 0 },
+          ],
+          values: { hold: { var: name }, k: { expr: "hold + 1" } },
+        },
+        { id: "other", kind: "subsystem", nodes: ["z"] },
+        {
+          id: "linked",
+          kind: "subsystem",
+          parent: "other",
+          nodes: [],
+          source: { path: "part.pss", name: "part", version: "1.0.0" },
+          values: { x: { var: name }, y: { expr: `2 * ${name} + ${name}` }, text: "hold" },
+        },
+      ],
+    },
+  };
+}
+
+test("nested masks shadow globals except in their own instance binding, including formulas and links", () => {
+  const before = scoped("hold"),
+    after = scoped("changed");
+  const rename = { before, after };
+  const flow = renameBindings(before.flow, "hold", "changed");
+  assert.deepEqual(flow, after.flow);
+  assert.deepEqual(resolveMasks(flow).nodes[1].params, {
+    x: { expr: "(changed) + ((changed) * 2)" },
+    y: { var: "changed" },
+  });
+  assert.deepEqual(before, scoped("hold"));
+  assert.deepEqual(applyEdit(rename, before), after);
+  const expanded = structuredClone(before.flow);
+  expanded.groups.reverse();
+  expanded.groups[0].nodes.push("linked/g");
+  expanded.nodes.push({ id: "linked/g", type: "gain", params: { k: { var: "x" } } });
+  const painted = expandGraph(before.flow, after.flow, expanded);
+  assert.deepEqual(painted.groups?.[0], { ...expanded.groups[0], values: after.flow.groups[4].values });
+  assert.deepEqual(painted.nodes.at(-1), expanded.nodes.at(-1));
+  assert.deepEqual(expandGraph(after.flow, before.flow, painted), expanded);
+});
+
+test("capture, active mask defaults, partial renames and unrelated group edits are refused", () => {
+  const before = scoped("hold");
+  const adapter = flowAdapter(topology, () => {});
+  const invalid = (change: (groups: GraphGroup[], nodes: Graph["nodes"]) => void) => {
+    const after = scoped("changed");
+    change(after.flow.groups, after.flow.nodes);
+    assert.throws(() => adapter.apply(before, { before, after }, "local"));
+    assert.throws(() => applyEdit({ before, after }, before, false));
+  };
+  invalid((g) => Object.assign(g[4].values ?? {}, { y: { expr: "2 * hold + changed" } }));
+  invalid((g) => Object.assign(g[4], { source: { path: "other.pss", name: "part" } }));
+  invalid((g) => Object.assign(g[2], { mask: [] }));
+  invalid((g) => Object.assign(g[0], { parent: "outer" }));
+  invalid((g) => Object.assign(g[0], { values: { local: { expr: "changed * 2" } } }));
+  invalid((_, n) => Object.assign(n[1].params ?? {}, { y: { var: "changed" } }));
+  invalid((g) => Object.assign(g[4].values ?? {}, { x: { var: "other" } }));
+  invalid((_, n) => Object.assign(n[2], { params: { x: { expr: "changed + threshold + changed_2" } } }));
+  const misuse = scoped("hold");
+  misuse.flow.groups[4].values = { x: { var: "other" } };
+  assert.throws(() => applyEdit({ before, after: misuse }, before));
+  for (const id of [2, 3, 4]) {
+    const capture = scoped("hold");
+    const g = capture.flow.groups[id];
+    g.mask = [...(g.mask ?? []), { name: "changed", type: "number", value: 7 }];
+    assert.throws(() => renameBindings(capture.flow, "hold", "changed"), /local parameter/);
+  }
+  const active = scoped("hold");
+  active.flow.groups[3].mask = [{ name: "k", type: "number", expr: "hold * 3" }];
+  assert.throws(() => renameBindings(active.flow, "hold", "changed"), /default/);
+  assert.throws(() => renameBindings(before.flow, "hold", "threshold"), /already uses/);
+});
+
+test("a peer binding invalidates rename history across both undo and redo, but an independent move survives", () => {
+  const before = scoped("hold"),
+    after = scoped("changed");
+  for (const redo of [false, true]) {
+    const history = new FlowHistory(topology);
+    history.add({ before, after });
+    if (redo) assert.deepEqual(history.step(after, false)?.after, before);
+    const current = redo ? before : after;
+    const peer = structuredClone(current);
+    peer.flow.nodes[0].params = { ...peer.flow.nodes[0].params, x: 71 };
+    history.peer(peer);
+    history.peer(current);
+    assert.equal(history.step(current, redo), null);
+    assert.throws(() => applyEdit({ before: current, after: redo ? after : before }, peer));
+  }
+  const moved = move(after, "y", 32);
+  const history = new FlowHistory(topology);
+  history.add({ before, after });
+  history.peer(moved);
+  const undone = move(before, "y", 32);
+  assert.deepEqual(history.step(moved, false)?.after, undone);
+  assert.deepEqual(history.step(undone, true)?.after, moved);
+});
+
+test("ordinary Save keeps extensions and blocks a canvas-only reversal of a pending rename", () => {
+  const file = (name: string) => {
+    const { flow, variables, variableOverrides } = scoped(name);
+    return {
+      paperboat: 1 as const,
+      station: { name: "scratchpad" },
+      flow,
+      variables,
+      overrides: { variables: variableOverrides },
+    };
+  };
+  const before = file("hold"),
+    after = file("changed");
+  const original = { ...before, extra: { custom: true } };
+  assert.deepEqual(ordinaryRename(original, before, after), { ...after, extra: original.extra });
+  assert.throws(() => ordinaryRename(original, before, { ...after, flow: before.flow }), /still uses/);
 });

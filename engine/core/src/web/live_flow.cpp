@@ -3,6 +3,7 @@
 #include "live_flow.hpp"
 
 #include <chrono>
+#include <cctype>
 #include <deque>
 #include <fstream>
 #include <map>
@@ -13,7 +14,6 @@
 #include "paperboat/core/examples.hpp"
 #include "paperboat/core/hubs.hpp"
 #include "paperboat/core/server.hpp"
-#include "paperboat/toolkit/expression.hpp"
 #include "paperboat/toolkit/variables.hpp"
 
 namespace paperboat::core::web {
@@ -69,9 +69,130 @@ void apply_shared(json& doc, const json& state) {
   }
 }
 
-// A station or a live source can supply names absent from the file. Only
-// reject dangling references to definitions this step actually removes.
-bool valid_variables(const json& before, const json& after) {
+using Names = std::set<std::string>;
+
+// Match the identifier boundaries in the page's renameInFormula. Keep
+// spacing, numeric exponents and identifiers containing the name intact.
+bool rebind(json& value, const Names& local, const std::string& from, const std::string& to, bool fixed = false) {
+  const auto replace = [&](std::string& word) {
+    if (local.contains(word)) return true;
+    if (word == to) return false; // a reference to another source would be captured
+    if (word != from) return true;
+    if (fixed || to.empty() || local.contains(to)) return false;
+    word = to;
+    return true;
+  };
+  if (value.contains("var")) {
+    if (!value["var"].is_string() || value.size() != 1) return false;
+    return replace(value["var"].get_ref<std::string&>());
+  }
+  if (!value.contains("expr") || value["expr"].is_null()) return true;
+  if (!value["expr"].is_string()) return false;
+  auto& text = value["expr"].get_ref<std::string&>();
+  const auto ident = [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; };
+  for (std::size_t i = 0; i < text.size();) {
+    if (!ident(text[i]) || std::isdigit(static_cast<unsigned char>(text[i])) ||
+        (i && (ident(text[i - 1]) || text[i - 1] == '.'))) {
+      ++i;
+      continue;
+    }
+    const auto start = i;
+    while (i < text.size() && ident(text[i])) ++i;
+    auto word = text.substr(start, i - start);
+    if (!replace(word)) return false;
+    if (word == to) {
+      text.replace(start, i - start, word);
+      i = start + word.size();
+    }
+  }
+  return true;
+}
+
+// Reconstruct the one permitted rename from the previous revision. An
+// empty destination only checks for dangling uses after a deletion.
+bool rename_variable(json& doc, const std::string& from, const std::string& to, const fs::path& root,
+                     const fs::path& path) {
+  if (doc.contains("variables"))
+    for (auto& v : doc["variables"]) {
+      if (v.at("name") == from) v["name"] = to;
+      if (!rebind(v, {}, from, to)) return false;
+    }
+  if (doc.contains("variableOverrides"))
+    for (auto& v : doc["variableOverrides"])
+      if (!rebind(v, {}, from, to)) return false;
+
+  auto& flow = doc.at("flow");
+  std::map<std::string, const json*> groups;
+  std::map<std::string, Names> masks;
+  std::map<std::string, std::string> owner;
+  if (flow.contains("groups")) {
+    for (const auto& g : flow["groups"]) {
+      const auto id = g.at("id").get<std::string>();
+      groups.emplace(id, &g);
+      for (const auto& node : g.at("nodes"))
+        if (!owner.emplace(node.get<std::string>(), id).second) return false;
+      if (g.contains("values") && !g["values"].is_object()) return false;
+      auto mask = g.value("mask", json::array());
+      // A linked group only stores its instance values. Resolve sibling
+      // parameters from the same hub's .pss without modifying either mask.
+      if (g.contains("source") && g.contains("values") && !g["values"].empty()) {
+        const auto rel = (path.parent_path() / g.at("source").at("path").get<std::string>()).lexically_normal();
+        const auto file = hubs::inside(root, rel.generic_string());
+        if (!file || file->extension() != ".pss") return false;
+        const auto linked = json::parse(read_flow(*file), nullptr, false);
+        if (!linked.is_object()) return false;
+        mask = linked.value("params", json::array());
+      }
+      if (!mask.is_array()) return false;
+      for (const auto& m : mask) {
+        const auto key = m.at("name").get<std::string>();
+        if (m.contains("value") || m.contains("expr") || (g.contains("values") && g["values"].contains(key)))
+          masks[id].insert(key);
+      }
+    }
+  }
+  const auto scope = [&](std::string id, Names& local) {
+    for (int depth = 0; !id.empty(); ++depth) {
+      if (depth >= 64 || !groups.contains(id)) return false;
+      const auto& mask = masks[id];
+      local.insert(mask.begin(), mask.end());
+      id = groups.at(id)->value("parent", "");
+    }
+    return true;
+  };
+  for (auto& n : flow.at("nodes")) {
+    if (!n.contains("params")) continue;
+    Names local;
+    if (!scope(owner[n.at("id").get<std::string>()], local)) return false;
+    for (auto& p : n["params"])
+      if (!rebind(p, local, from, to)) return false;
+  }
+  if (flow.contains("groups")) {
+    for (auto& g : flow["groups"]) {
+      Names outer;
+      if (!scope(g.value("parent", ""), outer)) return false;
+      // resolveMasks substitutes siblings, excluding the parameter itself.
+      const auto local = [&](const std::string& key) {
+        auto names = masks[g.at("id").get<std::string>()];
+        names.erase(key);
+        names.insert(outer.begin(), outer.end());
+        return names;
+      };
+      if (g.contains("values"))
+        for (auto& [key, v] : g["values"].items())
+          if (!rebind(v, local(key), from, to)) return false;
+      if (g.contains("mask"))
+        for (auto& m : g["mask"]) {
+          const auto key = m.at("name").get<std::string>();
+          if (g.contains("values") && g["values"].contains(key)) continue;
+          if (!rebind(m, local(key), from, to, true)) return false;
+        }
+    }
+  }
+  return true;
+}
+
+bool valid_variables(const json& before, const json& after, const fs::path& root, const fs::path& path) {
   for (const auto& [key, _] : after.items())
     if (key != "flow" && key != "variables" && key != "variableOverrides") return false;
   if (after.contains("variableOverrides") && !after["variableOverrides"].is_object()) return false;
@@ -79,34 +200,32 @@ bool valid_variables(const json& before, const json& after) {
   const auto& old = before.contains("variables") ? before["variables"] : empty;
   const auto& vars = after.contains("variables") ? after["variables"] : empty;
   if (!old.is_array() || !vars.is_array()) return false;
-  if (old == vars) return true;
-  std::set<std::string> removed, names;
+  const auto& prev = before.at("flow");
+  const auto& flow = after.at("flow");
+  const bool same_groups = prev.contains("groups") == flow.contains("groups") &&
+                           (!prev.contains("groups") || prev["groups"] == flow["groups"]);
+  if (old == vars) return same_groups;
+  Names removed, names, added;
   for (const auto& v : old) {
-    if (!v.contains("name") || !named(v["name"])) return false;
-    removed.insert(v["name"].get<std::string>());
+    if (!v.contains("name") || !named(v["name"]) || !removed.insert(v["name"].get<std::string>()).second) return false;
   }
   for (const auto& v : vars) {
     if (!v.contains("name") || !named(v["name"]) || !named(v.value("type", json()))) return false;
     const auto name = v["name"].get<std::string>();
     if (!toolkit::valid_variable_name(name) || !names.insert(name).second) return false;
-    removed.erase(name);
+    if (!removed.erase(name)) added.insert(name);
   }
-  if (removed.empty()) return true;
-  const auto dangling = [&](const json& value) {
-    if (value.contains("var") && (!value["var"].is_string() || removed.contains(value["var"].get<std::string>())))
-      return true;
-    if (value.contains("expr") && value["expr"].is_string())
-      for (const auto& name : toolkit::Expression::free_names(value["expr"].get<std::string>()))
-        if (removed.contains(name)) return true;
-    return false;
-  };
-  for (const auto& v : vars)
-    if (dangling(v)) return false;
-  for (const auto& v : after.value("variableOverrides", json::object()))
-    if (dangling(v)) return false;
-  for (const auto& n : after.at("flow").at("nodes"))
-    for (const auto& p : n.value("params", json::object()))
-      if (dangling(p)) return false;
+  if (!removed.empty() && !added.empty()) {
+    if (removed.size() != 1 || added.size() != 1) return false;
+    auto expected = before;
+    return rename_variable(expected, *removed.begin(), *added.begin(), root, path) && expected == after;
+  }
+  if (!same_groups) return false;
+  // A station can supply other names absent from the file.
+  for (const auto& name : removed) {
+    auto check = after;
+    if (!rename_variable(check, name, "", root, path)) return false;
+  }
   return true;
 }
 
@@ -261,14 +380,20 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
   const auto initial = shared(room.document);
   const auto& graph = initial.at("flow");
   const json* next = &initial;
-  for (const auto& step : steps) {
-    const auto& after = step.at("after");
-    if (step.at("before") != *next || !after.contains("flow")) return reply(422);
-    const auto& flow = after.at("flow");
-    if (!valid(flow) || flow.value("flow", json()) != graph.value("flow", json()) ||
-        flow.value("groups", json::array()) != graph.value("groups", json::array()) || !valid_variables(*next, after))
-      return reply(422);
-    next = &after;
+  try {
+    for (const auto& step : steps) {
+      const auto& after = step.at("after");
+      if (step.at("before") != *next || !after.contains("flow")) return reply(422);
+      const auto& flow = after.at("flow");
+      if (!valid(flow) || flow.value("flow", json()) != graph.value("flow", json())) return reply(422);
+      if (!valid_variables(*next, after, root, path))
+        return reply(
+            422,
+            {{"why", "Check the variable name, bindings and linked files. Keep the subsystem structure unchanged."}});
+      next = &after;
+    }
+  } catch (const json::exception&) {
+    return reply(422, {{"why", "Invalid live edit. Reopen the flow and check its bindings."}});
   }
   auto document = room.document;
   apply_shared(document, *next);

@@ -9,7 +9,7 @@ import { fromGraph, toFlow } from "./flowGraph.ts";
 import { type FlowNode, type Wire, withoutLooseWires, wireEnd } from "./flowModel.ts";
 import {
   applyEdit,
-  applyGraphEdit,
+  expandGraph,
   canonical,
   type Edit,
   flowAdapter,
@@ -65,10 +65,17 @@ class GraphSession extends DocumentSession<LiveDocument, Edit> {
   readonly history: FlowHistory;
   recovery?: LiveDocument;
   private readonly reject: (error: unknown) => void;
+  private readonly linked?: Graph["groups"];
 
-  constructor(options: LiveOptions, check: (g: Graph) => void, reject: (error: unknown) => void) {
-    super(options, flowAdapter(check, reject));
-    this.history = new FlowHistory(check);
+  constructor(
+    options: LiveOptions,
+    check: (g: Graph) => void,
+    reject: (error: unknown) => void,
+    linked?: Graph["groups"],
+  ) {
+    super(options, flowAdapter(check, reject, linked));
+    this.linked = linked;
+    this.history = new FlowHistory(check, linked);
     this.reject = reject;
   }
 
@@ -90,7 +97,7 @@ class GraphSession extends DocumentSession<LiveDocument, Edit> {
     let graph = this.state;
     for (const step of steps as Edit[]) {
       // The server's graphs omit local edits still waiting to be sent.
-      graph = this.hasUnconfirmedEdits ? applyEdit(step, graph) : step.after;
+      graph = this.hasUnconfirmedEdits ? applyEdit(step, graph, true, this.linked) : step.after;
       this.history.peer(graph);
     }
     return received;
@@ -135,8 +142,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   const resume = () => {
     for (const done of afterDrag.splice(0)) done();
   };
-  const expanded = (g: Graph) =>
-    fromGraph(applyGraphEdit({ before: original.flow, after: g }, initial, false), o.blocks);
+  const expanded = (g: Graph) => fromGraph(expandGraph(original.flow, g, initial), o.blocks);
   const check = (g: Graph) => {
     topology(g);
     const { nodes, edges } = expanded(g);
@@ -215,8 +221,6 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
             throw e;
           }
           b.text = canonical(state);
-          if (!same(graph.groups, original.flow.groups) || graph.flow !== original.flow.flow)
-            reject("The file changed. Open it again.");
           render();
         }
         if (route === "steps" && typeof b.version === "number") {
@@ -231,7 +235,9 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
         history.past = [];
         history.future = [];
       } else if ([400, 404, 412, 422].includes(answer.status)) {
-        reject(session.recovery ? changedDraft : "The file changed or is no longer available. Open it again.");
+        reject(
+          session.recovery ? changedDraft : b?.why || "The file changed or is no longer available. Open it again.",
+        );
       } else if (answer.status !== 409) {
         if (route === "steps" && session.hasUnconfirmedEdits) session.recovery ??= session.state;
         why = b?.why || "Couldn't write this flow.";
@@ -259,6 +265,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     },
     check,
     reject,
+    initial.groups,
   );
   const { history } = session;
 
@@ -390,7 +397,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       if (same(previous, current)) return;
       try {
         const before = session.state;
-        const after = applyEdit({ before: previous, after: current }, before, false);
+        const after = applyEdit({ before: previous, after: current }, before, false, initial.groups);
         previous = current;
         if (same(before, after)) return;
         history.add({ before, after });

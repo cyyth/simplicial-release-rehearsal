@@ -100,6 +100,7 @@ export function useProject(
 
   return {
     dirty,
+    savedView: () => (baseline && baseline !== "changed" ? (JSON.parse(baseline) as StationFlow) : null),
     canJoin: () => baseline !== null && baseline === JSON.stringify(take.current()),
     notice,
     close: () => setNotice(null),

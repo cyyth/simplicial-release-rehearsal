@@ -41,6 +41,7 @@ export function Variables({
   readOnly,
   onChange,
   onHover,
+  renameError,
   starter,
   changed,
   station,
@@ -66,6 +67,7 @@ export function Variables({
   readOnly?: string;
   /** One gesture, including the rename the Flow's bound params must follow. */
   onChange: (next: List, rename?: { from: string; to: string }) => void;
+  renameError: (from: string, to: string) => string;
   /** The pointer is on a variable's row (null: off them all): the Flow marks the blocks that use it. */
   onHover: (name: string | null) => void;
   /** The station's own variables as it started, the names this flow changed (a dot; Reset to the station's), its name. */
@@ -150,6 +152,7 @@ export function Variables({
                     <Editor
                       v={v}
                       list={list}
+                      renameError={renameError}
                       locked={fixed(v)}
                       onChange={(next) => {
                         const rename = next.name !== v.name ? { from: v.name, to: next.name } : undefined;
@@ -201,6 +204,7 @@ function Editor({
   list,
   locked,
   onChange,
+  renameError,
   onRemove,
   onReset,
 }: {
@@ -208,11 +212,12 @@ function Editor({
   list: List;
   locked: boolean;
   onChange: (v: Variable) => void;
+  renameError: (from: string, to: string) => string;
   onRemove: () => void;
   onReset?: () => void;
 }) {
   const [name, setName] = useState(v.name);
-  const nameError = name === v.name ? "" : badName(name, list, v.name);
+  const nameError = name === v.name ? "" : badName(name, list, v.name) || renameError(v.name, name);
   const formula = v.expr !== undefined;
   const set = (patch: Partial<Variable>) => onChange({ ...v, ...patch });
   const retype = (type: Variable["type"]) => {
@@ -229,7 +234,9 @@ function Editor({
           value={name}
           aria-invalid={!!nameError}
           onChange={(e) => setName(e.target.value)}
-          onBlur={() => (nameError || name === v.name ? setName(v.name) : set({ name }))}
+          onBlur={() => {
+            if (!nameError && name !== v.name) set({ name });
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
             if (e.key === "Escape") {

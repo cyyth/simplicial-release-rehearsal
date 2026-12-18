@@ -1,6 +1,6 @@
 import { canvas, type Canvas } from "@paperboatlab/collab/canvas";
 import type { Adapter } from "@paperboatlab/collab/session";
-import { refersTo } from "@paperboatlab/ui/canvas";
+import { renameBindings, renameDefinitions, renameFormula } from "./variableBindings.ts";
 import type { Graph, GraphEdge, GraphNode, Overrides, StationFlow } from "../protocol.ts";
 
 // One step includes the canvas and the definitions its bindings use. Identity is
@@ -126,33 +126,106 @@ export function applyGraphEdit({ before, after }: { before: Graph; after: Graph 
   return result;
 }
 
-// A peer may have introduced a *new* use of a name since a rename, or
-// renamed a variable a pending block edit now binds. Check both directions.
-function checkBindings(before: LiveDocument, after: LiveDocument) {
-  const kept = new Set(after.variables?.map((v) => v.name));
-  for (const { name } of before.variables ?? []) {
-    if (kept.has(name)) continue;
-    const uses = (value: unknown) => refersTo(value, name);
-    if (
-      after.flow.nodes.some((n) => Object.values(n.params ?? {}).some(uses)) ||
-      after.variables?.some((v) => v.expr && uses(v)) ||
-      Object.values(after.variableOverrides ?? {}).some(
-        (v) => v && typeof v === "object" && typeof v.expr === "string" && uses(v),
-      )
-    )
-      throw new Error(`The flow still uses variable "${name}".`);
-  }
+// A snapshot can span several accepted renames. Overlay the changed instance
+// values by ID onto the expanded canvas, keeping linked children and defaults.
+export function expandGraph(before: Graph, after: Graph, initial: Graph): Graph {
+  const shape = (g: Graph) => g.groups?.map(({ values: _values, ...group }) => group);
+  if (!same(shape(before), shape(after)) || before.flow !== after.flow)
+    throw new Error("The subsystem structure changed. Open the file again.");
+  const graph = applyGraphEdit({ before, after: { ...after, groups: before.groups } }, initial, false);
+  const changes = new Map(
+    after.groups?.filter((g, i) => !same(g.values, before.groups?.[i].values)).map((g) => [g.id, g.values]),
+  );
+  if (!changes.size) return graph;
+  return { ...graph, groups: graph.groups?.map((g) => (changes.has(g.id) ? { ...g, values: changes.get(g.id) } : g)) };
 }
 
-export function applyEdit({ before, after }: Edit, onto: LiveDocument, strict = true): LiveDocument {
+function removed(before: LiveDocument, after: LiveDocument) {
+  const kept = new Set(after.variables?.map((v) => v.name));
+  return (before.variables ?? []).map((v) => v.name).filter((name) => !kept.has(name));
+}
+
+function renamed(doc: LiveDocument, from: string, to?: string, linked?: Graph["groups"]): LiveDocument {
+  const variableOverrides =
+    doc.variableOverrides &&
+    Object.fromEntries(
+      Object.entries(doc.variableOverrides).map(([k, v]) => [
+        k,
+        v && typeof v === "object" && typeof v.expr === "string" ? { ...v, expr: renameFormula(v.expr, from, to) } : v,
+      ]),
+    );
+  return {
+    ...doc,
+    flow: renameBindings(doc.flow, from, to, linked),
+    variables: doc.variables && renameDefinitions(doc.variables, from, to),
+    ...(variableOverrides && { variableOverrides }),
+  };
+}
+
+// A rename is one gesture. Derive its complete result independently of what
+// was submitted, including local bindings that must stay exactly as they were.
+function checkBindings(before: LiveDocument, after: LiveDocument, linked?: Graph["groups"]) {
+  const gone = removed(before, after);
+  const added = removed(after, before);
+  if (gone.length && added.length) {
+    const [from] = gone,
+      [to] = added;
+    if (gone.length !== 1 || added.length !== 1 || !same(renamed(before, from, to, linked), after))
+      throw new Error("The rename conflicts with another change. Check the variable and its bindings.");
+    return { from, to };
+  }
+  if (!same(before.flow.groups, after.flow.groups)) throw new Error("Save a copy to change subsystem structure.");
+  for (const name of gone) renamed(after, name, undefined, linked);
+}
+
+// Keep the original file's implicit defaults and extensions for an ordinary
+// rename too. Other project edits continue through the normal Save path.
+export function ordinaryRename(original: StationFlow, baseline: StationFlow, next: StationFlow) {
+  const gone = removed(baseline, next),
+    added = removed(next, baseline);
+  if (gone.length !== 1 || added.length !== 1) return next;
+  const rename = (file: StationFlow) => {
+    const { flow, variables, overrides } = file;
+    const result = renamed(
+      { flow, variables, variableOverrides: overrides?.variables },
+      gone[0],
+      added[0],
+      baseline.flow.groups,
+    );
+    return {
+      ...file,
+      flow: result.flow,
+      variables: result.variables,
+      ...(result.variableOverrides && { overrides: { ...overrides, variables: result.variableOverrides } }),
+    };
+  };
+  if (same(rename(baseline), { ...next, station: baseline.station })) return rename(original);
+  // A separate canvas edit (including a canvas-only undo) must not put
+  // a removed name back into the file alongside the new definition.
+  renamed({ ...next, variableOverrides: next.overrides?.variables }, gone[0]);
+  return next;
+}
+
+export function applyEdit(
+  { before, after }: Edit,
+  onto: LiveDocument,
+  strict = true,
+  linked?: Graph["groups"],
+): LiveDocument {
+  const rename = checkBindings(before, after, linked);
+  if (rename && !strict) return renamed(onto, rename.from, rename.to, linked);
   const { flow: from, variableOverrides: prev, ...oldDefinitions } = before;
   const { flow: to, variableOverrides: next, ...definitions } = after;
   const result: LiveDocument = {
     // Flow variables have names but no stable IDs across a rename. Keep
     // their ordered list together, including dependent formulas.
     ...fields(oldDefinitions, definitions, onto, strict),
-    flow: applyGraphEdit({ before: from, after: to }, onto.flow, strict),
+    flow: applyGraphEdit({ before: from, after: { ...to, groups: from.groups } }, onto.flow, strict),
   };
+  if (!same(from.groups, to.groups)) {
+    if (!same(from.groups, onto.flow.groups)) conflict();
+    result.flow.groups = to.groups;
+  }
   if (!same(prev, next)) {
     // Keep overrides the current station doesn't expose to the editor.
     const overrides = fields(prev ?? {}, next ?? {}, onto.variableOverrides ?? {}, strict);
@@ -160,13 +233,20 @@ export function applyEdit({ before, after }: Edit, onto: LiveDocument, strict = 
     else delete result.variableOverrides;
   }
   if (strict) {
-    checkBindings(onto, result);
-    checkBindings(before, result);
+    // On rebase and undo, the projected edit must still be a complete
+    // rename. A peer may have introduced a use that we don't own.
+    checkBindings(onto, result, linked);
+    // A pending binding can also reintroduce a name a peer removed.
+    for (const name of removed(before, result)) renamed(result, name, undefined, linked);
   }
   return result;
 }
 
-export function flowAdapter(check: (g: Graph) => void, reject: (error: unknown) => void): Adapter<LiveDocument, Edit> {
+export function flowAdapter(
+  check: (g: Graph) => void,
+  reject: (error: unknown) => void,
+  linked?: Graph["groups"],
+): Adapter<LiveDocument, Edit> {
   const guarded = <T>(fn: () => T): T => {
     try {
       return fn();
@@ -183,13 +263,14 @@ export function flowAdapter(check: (g: Graph) => void, reject: (error: unknown) 
     apply: (g, edit) =>
       guarded(() => {
         if (!same(g, edit.before)) conflict();
-        checkBindings(g, edit.after);
+        checkBindings(g, edit.after, linked);
         check(edit.after.flow);
         return edit.after;
       }),
     rebase: (local, peer) =>
       guarded(() => {
-        const merged = applyEdit(local, peer.after);
+        const merged = applyEdit(local, peer.after, true, linked);
+        checkBindings(local.after, merged, linked);
         check(merged.flow);
         return [
           { before: peer.after, after: merged },
@@ -206,13 +287,15 @@ export class FlowHistory {
   future: Edit[] = [];
   private current?: LiveDocument;
   private readonly check: (g: Graph) => void;
+  private readonly linked?: Graph["groups"];
 
-  constructor(check: (g: Graph) => void) {
+  constructor(check: (g: Graph) => void, linked?: Graph["groups"]) {
+    this.linked = linked;
     this.check = check;
   }
 
   private inverse(edit: Edit, onto: LiveDocument) {
-    const after = applyEdit(edit, onto);
+    const after = applyEdit(edit, onto, true, this.linked);
     this.check(after.flow);
     return after;
   }

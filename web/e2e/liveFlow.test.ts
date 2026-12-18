@@ -425,8 +425,9 @@ async function draftDocument(p: Page): Promise<StationFlow> {
   return JSON.parse(stored).document;
 }
 
-async function pair(t: TestContext, seed = pairFlow) {
+async function pair(t: TestContext, seed = pairFlow, subsystem?: string) {
   const editors = await windows(t, seed);
+  if (subsystem) fs.writeFileSync(path.join(editors.folder, "part.pss"), subsystem);
   const { a, b, url, errors } = editors;
   await Promise.all(
     [a, b].map(async (p) => {
@@ -531,6 +532,251 @@ async function runBound(p: Page) {
   );
   await p.keyboard.press("Alt+2");
 }
+
+function masked(name: string, shadow: boolean) {
+  const doc = binding(name);
+  const local = shadow ? "hold" : "localGain";
+  doc.flow.nodes.push({ id: "v", type: "display", pos: [360, 220] });
+  doc.flow.nodes[2].params = { value: { var: local } };
+  doc.flow.edges.push({ from: ["y", "y"], to: ["v", "in"] });
+  doc.flow.edges[0].points = [[222, 32]];
+  doc.flow.groups = [
+    {
+      id: "inner",
+      kind: "subsystem",
+      label: "Control",
+      nodes: ["y"],
+      pos: [-45, 175],
+      collapsed: false,
+      mask: [{ name: local, type: "number", value: 19 }],
+      ...(shadow ? {} : { values: { localGain: { var: name } } }),
+    },
+  ];
+  return doc;
+}
+
+async function displays(p: Page) {
+  await p.bringToFront();
+  await p.keyboard.press("Control+r");
+  await p.locator(".run-status.status-done, .run-status.status-failed").first().waitFor();
+  const outputs = p.locator(".display output");
+  await waitFor("two displays", async () => (await outputs.count()) === 2);
+  const values = await outputs.allTextContents();
+  await p.keyboard.press("Alt+2");
+  return values;
+}
+
+for (const shadow of [false, true]) {
+  for (const shared of [true, false]) {
+    test(`subsystem ${shadow ? "shadow" : "instance"} rename with ${shared ? "Edit live" : "Save"}`, {
+      skip: missing,
+    }, async (t) => {
+      const before = masked("hold", shadow);
+      const after = masked("changed", shadow);
+      const { a, b, disk, url, fresh, errors } = shared ? await pair(t, before) : await windows(t, before);
+      if (!shared) {
+        await a.goto(url);
+        await node(a, "x").waitFor();
+      }
+      const expected = ["52", shadow ? "19" : "52"];
+      const start = await displays(a);
+      assert.deepEqual(start, expected);
+      await rename(a, "hold", "changed");
+      if (!shared) {
+        await a.locator(".pg-flow .dirty").waitFor();
+        assert.deepEqual(disk(), before);
+        await a.keyboard.press("Control+s");
+        await waitFor("ordinary save", () => disk().variables?.[0].name === "changed");
+        await b.goto(url);
+      }
+      await row(b, "changed").waitFor();
+      if (shared) await live(a, 2);
+      const peer = await displays(b);
+      const c = await fresh();
+      await c.goto(url);
+      await row(c, "changed").waitFor();
+      const reopened = await displays(c);
+      t.diagnostic(JSON.stringify({ start, peer, reopened }));
+      assert.deepEqual({ peer, reopened }, { peer: expected, reopened: expected });
+      assert.deepEqual(disk(), after);
+      assert.deepEqual(errors, []);
+      if (shared) {
+        for (const [key, name, doc] of [
+          ["Control+z", "hold", before],
+          ["Control+y", "changed", after],
+        ] as const) {
+          await a.keyboard.press(key);
+          await row(b, name).waitFor();
+          await live(a, 2);
+          assert.deepEqual(disk(), doc);
+        }
+      }
+    });
+  }
+}
+
+function nested(name: string) {
+  const doc = masked(name, false);
+  assert.ok(doc.flow.groups);
+  const inner = doc.flow.groups[0];
+  inner.parent = "outer";
+  inner.values = { localGain: { expr: `${name} + offset - 1` } };
+  doc.flow.nodes[2].params = { value: { expr: "localGain + offset - 1" } };
+  doc.flow.groups.push({
+    id: "outer",
+    kind: "subsystem",
+    nodes: [],
+    pos: [-80, 140],
+    mask: [{ name: "offset", type: "number", value: 1 }],
+  });
+  return doc;
+}
+
+test("a nested instance formula refuses capture and partial writes, retries once and joins a stale view", {
+  skip: missing,
+}, async (t) => {
+  const before = nested("hold"),
+    after = nested("changed");
+  const { a, b, base, headers, file, disk, fresh, url } = await pair(t, before);
+  const original = fs.readFileSync(file);
+  const c = await fresh();
+  await c.goto(url);
+  await row(c, "hold").waitFor();
+  await row(a, "hold").click();
+  const field = a.locator(".vedit input").first();
+  await field.fill("offset");
+  await field.press("Enter");
+  await a.getByText(/local parameter.*Choose another name/).waitFor();
+  assert.equal(await field.inputValue(), "offset");
+  assert.equal(await draft(a), undefined);
+  assert.deepEqual(fs.readFileSync(file), original);
+
+  fs.chmodSync(file, 0o444);
+  const sent = a.waitForRequest((r) => r.url().includes("/hub/live?") && r.postDataJSON().steps?.length);
+  await field.fill("changed");
+  await field.press("Enter");
+  await button(a, "Not saved · retrying").waitFor();
+  assert.deepEqual(await draftDocument(a), after);
+  await row(b, "hold").waitFor();
+  const request = (await sent).postDataJSON();
+  assert.equal(request.steps.length, 1);
+  const { before: prev, after: next } = request.steps[0];
+  const submit = (steps: unknown[]) =>
+    fetch(`${base}/__paperboat/hub/live?hub=one&path=same.psf`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...request, steps }),
+    });
+  const groups = after.flow.groups;
+  assert.ok(groups);
+  const invalid = [
+    { ...next, flow: before.flow },
+    { ...next, flow: { ...after.flow, groups: before.flow.groups } },
+    { ...prev, flow: after.flow },
+    { ...next, flow: { ...after.flow, groups: groups.slice(0, 1) } },
+    { ...next, flow: { ...after.flow, groups: groups.map((g) => ({ ...g, label: "changed" })) } },
+    { ...next, flow: { ...after.flow, groups: groups.map((g) => ({ ...g, mask: [] })) } },
+    {
+      ...next,
+      flow: {
+        ...after.flow,
+        groups: groups.map((g) => ({ ...g, source: { name: "x", path: "other.pss" } })),
+      },
+    },
+    { ...next, flow: { ...after.flow, groups: groups.map((g) => ({ ...g, values: { localGain: 71 } })) } },
+    { ...next, variables: nested("offset").variables, flow: nested("offset").flow },
+  ];
+  for (const bad of invalid) assert.equal((await submit([{ before: prev, after: bad }])).status, 422);
+  // A bad tail must also keep a valid first step off disk.
+  assert.equal((await submit([...request.steps, { before: next, after: invalid[1] }])).status, 422);
+  assert.deepEqual(fs.readFileSync(file), original);
+  assert.deepEqual(await draftDocument(a), after);
+  const ack = a.waitForResponse(
+    (r) => r.url().includes("/hub/live?") && r.status() === 200 && r.request().postDataJSON().steps?.length,
+  );
+  fs.chmodSync(file, 0o644);
+  assert.equal((await (await ack).json()).version, 1);
+  await live(a, 2);
+  assert.equal(await draft(a), undefined);
+  assert.deepEqual(disk(), after);
+  await row(b, "changed").waitFor();
+  assert.deepEqual(await displays(b), ["52", "52"]);
+  await button(c, "Edit live").click();
+  await live(c, 3);
+  await row(c, "changed").waitFor();
+  assert.deepEqual(await displays(c), ["52", "52"]);
+  assert.deepEqual(disk(), after);
+});
+
+test("a linked instance sees its other parameters, leaves its source alone and follows undo", {
+  skip: missing,
+}, async (t) => {
+  const subsystem = JSON.stringify({
+    paperboat: 1,
+    kind: "subsystem",
+    name: "part",
+    params: [
+      { name: "hold", type: "number", value: 19 },
+      { name: "localGain", type: "number", value: 1 },
+    ],
+    flow: { nodes: [{ id: "y", type: "constant", params: { value: { var: "localGain" } }, pos: [0, 0] }], edges: [] },
+  });
+  const linked = (name: string) => {
+    const doc = masked(name, false);
+    doc.flow.nodes.splice(2, 1);
+    doc.flow.edges[1].from[0] = "inner/y";
+    doc.flow.groups = [
+      {
+        id: "inner",
+        kind: "subsystem",
+        nodes: [],
+        pos: [0, 220],
+        source: { name: "part", path: "part.pss" },
+        values: { hold: { var: name }, localGain: { expr: "hold + 1" } },
+      },
+    ];
+    return doc;
+  };
+  const before = linked("hold");
+  const { a, b, disk, folder } = await pair(t, before, subsystem);
+  assert.deepEqual(await displays(a), ["52", "53"]);
+  await rename(a, "hold", "changed");
+  await row(b, "changed").waitFor();
+  assert.deepEqual(disk(), linked("changed"));
+  assert.deepEqual(await displays(b), ["52", "53"]);
+  await a.keyboard.press("Control+z");
+  await row(b, "hold").waitFor();
+  assert.deepEqual(disk(), before);
+  assert.equal(fs.readFileSync(path.join(folder, "part.pss"), "utf8"), subsystem);
+});
+
+test("a pending subsystem rename cannot overwrite a peer binding", { skip: missing }, async (t) => {
+  const before = masked("hold", false);
+  const { a, b, disk, at } = await pair(t, before);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await a.route("**/__paperboat/hub/live?*", async (r) => {
+    if (r.request().postDataJSON().steps?.length) await gate;
+    await r.continue();
+  });
+  const sent = a.waitForRequest((r) => r.url().includes("/hub/live?") && r.postDataJSON().steps?.length);
+  try {
+    await rename(a, "hold", "changed");
+    await sent;
+    await setValue(b, "x", "71");
+    await waitFor("peer to change the binding", () => at("x").params?.value === 71);
+  } finally {
+    release();
+  }
+  await button(a, "Live conflict").waitFor();
+  const peer = masked("hold", false);
+  peer.flow.nodes[0].params = { value: 71 };
+  assert.deepEqual(disk(), peer);
+  assert.deepEqual(await draftDocument(a), masked("changed", false));
+  assert.deepEqual(await displays(b), ["71", "52"]);
+});
 
 test("rename, undo and redo save definitions, formulas and bindings in one revision each", {
   skip: missing,

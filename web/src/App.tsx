@@ -42,6 +42,8 @@ import {
   type Theme,
   type Toast,
 } from "@paperboatlab/ui";
+import { renameDefinitions } from "./flow/variableBindings.ts";
+import { ordinaryRename } from "./flow/liveGraph.ts";
 import { useLiveFlow } from "./flow/liveFlow.ts";
 import { useUndo } from "@paperboatlab/ui/canvas";
 import { engineListen, makeMachine } from "./engineNotices.ts";
@@ -760,13 +762,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     const place = f && "found" in f && (f.found.where === "path" || f.found.where === "workspace") ? f.found : null;
     const station = writtenRef(ref, place, path);
     const psf = flowFile(station);
-    const outgoing = liveFlow ? liveFlow.copy(psf) : { ...psf, flow: collapseLinks(psf.flow) };
-    await writeFlow(
-      root,
-      path,
-      outgoing,
-      original && root.hub === file?.hub && path === file?.path ? original : undefined,
-    );
+    const before = original && root.hub === file?.hub && path === file?.path ? original : undefined;
+    const baseline = before && !liveFlow ? project.savedView() : null;
+    const ordinary = before && baseline ? ordinaryRename(before, baseline, psf) : psf;
+    const outgoing = liveFlow ? liveFlow.copy(psf) : { ...ordinary, flow: collapseLinks(ordinary.flow) };
+    await writeFlow(root, path, outgoing, before);
     setOriginal(outgoing);
     setRef(station);
     savedProject();
@@ -1459,9 +1459,18 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                 locked={running || WITHOUT || example}
                 readOnly={example ? READ_ONLY : liveFlow?.lock || undefined}
                 onHover={setHoverVar}
+                renameError={(from, to) => {
+                  try {
+                    renameDefinitions(state.variables, from, to);
+                    renamedIn(nodes, from, to);
+                    return "";
+                  } catch (e) {
+                    return e instanceof Error ? e.message : String(e);
+                  }
+                }}
                 onChange={(variables, rename) => {
+                  if (rename) setNodes(renamedIn(nodes, rename.from, rename.to));
                   send({ type: "variables.set", variables });
-                  if (rename) setNodes((ns) => renamedIn(ns, rename.from, rename.to));
                 }}
                 starter={state.starter.variables}
                 changed={changedVars}

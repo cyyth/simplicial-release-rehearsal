@@ -149,6 +149,8 @@ export const listHub = async (r: Root): Promise<HubEntry[]> => {
   for (const row of rows) listed.set(`${key(r)}:${row.path}`, row);
   return rows;
 };
+export const readPreview = (r: Root, path: string, signal: AbortSignal) =>
+  ask(`/__paperboat/hub/preview${q(r, path)}`, { signal, headers: { "X-Paperboat-Page": "1" } });
 export const readFlow = async (r: Root, path: string): Promise<StationFlow | StationFlow0> =>
   parseFlow(await (await ask(`/__paperboat/hub/file${q(r, path)}`)).text());
 /** A subsystem file (#235), as `readFlow` and `writeFlow` a flow: the same route takes both; `pssFiles` reads them for
@@ -175,11 +177,11 @@ export const writeShot = async (r: Root, path: string, data: Blob) =>
  *  (POST /__paperboat/results/save, hub_routes.cpp). The body is saveResults.ts' `saveBody`. */
 export const saveResults = async (r: Root, path: string, body: unknown) =>
   void (await ask(`/__paperboat/results/save${q(r, path)}`, page(body)));
-/** The installed apps and the types each opens (`paperboat app list`, apps.toml `opens`); none without the CLI. */
+/** The apps, their installation status and the types each opens (`paperboat app list`, apps.toml `opens`); none without the CLI. */
 export async function listApps(): Promise<AppEntry[]> {
   try {
     const list = (await (await ask("/__paperboat/hub/apps")).json()) as (AppEntry & { installed?: unknown })[];
-    return Array.isArray(list) ? list.filter((a) => a.installed) : [];
+    return Array.isArray(list) ? list : [];
   } catch {
     return [];
   }

@@ -7,16 +7,26 @@ import {
   AppSwitcher,
   baseName,
   HubFiles,
-  openAnywhere,
   openInApp as openPage,
   switchItems,
   type AppEntry,
-  type OpenMode,
+  type SharedSettings,
   type RecentEntry,
 } from "@paperboatlab/ui/workspace";
+import { useFilePreview } from "@paperboatlab/ui/preview";
 import { useEffect, useState } from "react";
 import { HELP, toast } from "./docs.ts";
-import { listApps, listHub, listSessions, openInApp, rootOf, TYPES, type Root, type Served } from "./hubs.ts";
+import {
+  listApps,
+  listHub,
+  listSessions,
+  openInApp,
+  readPreview,
+  rootOf,
+  TYPES,
+  type Root,
+  type Served,
+} from "./hubs.ts";
 import { makeItem } from "./make.ts";
 import type { MessageId, Values } from "./messages.ts";
 import { useWorkflow } from "./state/page.tsx";
@@ -27,7 +37,7 @@ import { useWorkflow } from "./state/page.tsx";
 export function useHubFiles({
   ws,
   recent,
-  mode,
+  shared,
   guard,
   settled,
   openIn,
@@ -38,7 +48,7 @@ export function useHubFiles({
 }: {
   ws: Served["workspace"];
   recent: RecentEntry[];
-  mode: OpenMode | undefined;
+  shared: SharedSettings;
   guard: (then: () => void) => void;
   settled: () => Promise<boolean>;
   openIn: (root: Root, path: string) => Promise<unknown>;
@@ -58,21 +68,21 @@ export function useHubFiles({
   useEffect(() => {
     void listApps().then(setApps);
   }, []);
-  const openHubFile = (p: string) => {
-    const root = rootOf(ws);
-    if (!root) return;
-    void openAnywhere(p, {
-      apps,
-      self: "simplicial",
-      mode,
-      openIn: (app, path) => openInApp(root, app, path),
-      here: (path) =>
-        TYPES.some((t) => path.toLowerCase().endsWith(`.${t}`))
-          ? guard(() => void openIn(root, path))
-          : notes.show(toast("simplicial.msg.no-app-opens", { name: baseName(path) })),
-      before: settled,
-    }).catch((e) => failed("simplicial.msg.not-opened", e, { name: baseName(p) }));
-  };
+  const root = rootOf(ws);
+  const preview = useFilePreview({
+    apps,
+    self: "simplicial",
+    settings: shared,
+    openIn: (app, path) => openInApp(root!, app, path),
+    read: (path, signal) => readPreview(root!, path, signal),
+    here: (path) => {
+      if (root && TYPES.some((t) => path.toLowerCase().endsWith(`.${t}`))) guard(() => void openIn(root, path));
+      else notes.show(toast("simplicial.msg.no-app-opens", { name: baseName(path) }));
+    },
+    before: settled,
+    failed: (e, p) => failed("simplicial.msg.not-opened", e, { name: baseName(p) }),
+  });
+  const openHubFile = (p: string, how?: { explicit?: boolean }) => !!root && preview.open(p, how);
   const makeFrom = (paths: string[]) => {
     setFly(false);
     setMaking(paths);
@@ -87,8 +97,7 @@ export function useHubFiles({
               id: "open",
               label: "Open",
               run: () => {
-                setFly(false);
-                openHubFile(entry.path);
+                if (!openHubFile(entry.path)) setFly(false);
               },
             },
             "-" as const,
@@ -101,6 +110,7 @@ export function useHubFiles({
   return {
     /** The flyout is open. */
     fly,
+    previewWindow: preview.window,
     /** The well's Files key. */
     showFiles: () => setFly((o) => !o),
     /** Switch app… (Alt A). */
@@ -132,16 +142,16 @@ export function useHubFiles({
           example={example}
           labels={appLabels}
           onClose={() => setSwitcher(null)}
-          onFile={(p) => {
+          onFile={(p, how) => {
             setSwitcher(null);
-            openHubFile(p);
+            openHubFile(p, how);
           }}
           onApp={(it) => {
             setSwitcher(null);
             void openPage(
               { app: it.app, label: appLabels[it.app] ?? it.app, file: it.file },
               async () => ({ url: it.url }),
-              { mode, before: settled, path: "" },
+              { mode: shared.open, before: settled, path: "" },
             ).catch((e) => failed("simplicial.msg.switch-failed", e, { app: appLabels[it.app] ?? it.app }));
           }}
         />

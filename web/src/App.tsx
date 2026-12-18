@@ -393,7 +393,10 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     blocks: state.blocks,
     connectors: state.connectors,
     locked: !!editReason,
-    settings: { changes, saved, runSettings },
+    variables: state.variables,
+    starter: state.starter.variables,
+    setVariables: (variables) => send({ type: "variables.set", variables }),
+    settings: { overrides: { ...changes.overrides, variables: undefined }, saved, runSettings },
   });
   const { live: liveFlow } = sharing;
   const lock = editReason || liveFlow?.lock || "";
@@ -1454,15 +1457,17 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                 values={state.varValues}
                 error={state.varError}
                 locked={running || WITHOUT || example}
-                readOnly={example ? READ_ONLY : undefined}
+                readOnly={example ? READ_ONLY : liveFlow?.lock || undefined}
                 onHover={setHoverVar}
-                onChange={(variables) => send({ type: "variables.set", variables })}
+                onChange={(variables, rename) => {
+                  send({ type: "variables.set", variables });
+                  if (rename) setNodes((ns) => renamedIn(ns, rename.from, rename.to));
+                }}
                 starter={state.starter.variables}
                 changed={changedVars}
                 station={state.engine}
                 live={live}
                 liveFrom={state.remoteSource || state.pageSource}
-                onRename={(from, to) => setNodes((ns) => renamedIn(ns, from, to))}
               />
             </div>
           </>

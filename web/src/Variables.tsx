@@ -40,7 +40,6 @@ export function Variables({
   locked,
   readOnly,
   onChange,
-  onRename,
   onHover,
   starter,
   changed,
@@ -65,9 +64,8 @@ export function Variables({
   locked: boolean;
   /** Why nothing can change, a tunable one included: an example's window (paperboat#75). */
   readOnly?: string;
-  onChange: (next: List) => void;
-  /** A variable renamed: the Flow's params bound to it follow. */
-  onRename: (from: string, to: string) => void;
+  /** One gesture, including the rename the Flow's bound params must follow. */
+  onChange: (next: List, rename?: { from: string; to: string }) => void;
   /** The pointer is on a variable's row (null: off them all): the Flow marks the blocks that use it. */
   onHover: (name: string | null) => void;
   /** The station's own variables as it started, the names this flow changed (a dot; Reset to the station's), its name. */
@@ -154,11 +152,9 @@ export function Variables({
                       list={list}
                       locked={fixed(v)}
                       onChange={(next) => {
-                        onChange(withVariable(list, v.name, next));
-                        if (next.name !== v.name) {
-                          onRename(v.name, next.name);
-                          setOpen(next.name);
-                        }
+                        const rename = next.name !== v.name ? { from: v.name, to: next.name } : undefined;
+                        onChange(withVariable(list, v.name, next), rename);
+                        if (rename) setOpen(next.name);
                       }}
                       onRemove={() => {
                         onChange(list.filter((x) => x.name !== v.name));
@@ -275,7 +271,7 @@ function Editor({
           <input
             className="well mono sm"
             defaultValue={v.expr}
-            key={`f${v.name}`}
+            key={`f${v.name}:${v.expr}`}
             placeholder="kp / 5"
             onBlur={(e) => set({ expr: e.target.value })}
             onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}

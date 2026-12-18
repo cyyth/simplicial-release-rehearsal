@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { chromium, type Page } from "playwright-core";
 import type { StationFlow } from "../src/protocol.ts";
 import {
@@ -64,17 +64,14 @@ async function setValue(p: Page, id: string, value: string) {
   await p.keyboard.press("Escape");
 }
 
-test("two windows on a saved hub flow share edits through the page server", {
-  skip: missing,
-  timeout: 180000,
-}, async (t) => {
+async function windows(t: TestContext, seed: StationFlow) {
   const tmp = tempDir("live");
   const folder = path.join(tmp, "one"),
     other = path.join(tmp, "two");
   const file = path.join(folder, "same.psf");
   for (const dir of [folder, other]) {
     fs.mkdirSync(dir);
-    fs.writeFileSync(path.join(dir, "same.psf"), JSON.stringify(initial));
+    fs.writeFileSync(path.join(dir, "same.psf"), JSON.stringify(seed));
   }
   const disk = (): StationFlow => JSON.parse(fs.readFileSync(file, "utf8"));
   const at = (id: string) => disk().flow.nodes.find((n) => n.id === id)!;
@@ -118,6 +115,15 @@ echo '${JSON.stringify([
     return p;
   }
   const [a, b] = await Promise.all([fresh(), fresh()]);
+  return { a, b, file, disk, at, url, errors, fresh, web, second, base, headers, server, kids, folder, other, env };
+}
+
+test("two windows on a saved hub flow share edits through the page server", {
+  skip: missing,
+  timeout: 180000,
+}, async (t) => {
+  const { a, b, file, disk, at, url, errors, fresh, web, second, base, headers, server, kids, folder, other, env } =
+    await windows(t, initial);
   try {
     await Promise.all([open(a, url), open(b, url)]);
     await Promise.all([live(a, 2), live(b, 2)]);
@@ -169,7 +175,8 @@ echo '${JSON.stringify([
     malformed.version = (
       await (await post(target, { route: "here", window: malformed.window, session: malformed.session })).json()
     ).version;
-    malformed.steps = [{ before: disk().flow, after: { ...disk().flow, nodes: [] } }];
+    const snapshot = { flow: disk().flow, variables: disk().variables };
+    malformed.steps = [{ before: snapshot, after: { ...snapshot, flow: { ...snapshot.flow, nodes: [] } } }];
     assert.equal((await post(target, malformed)).status, 422);
     assert.equal(at("n").pos![0], 0);
     t.diagnostic("Ordered move and parameter change, local undo and stale delivery verified on disk.");
@@ -396,4 +403,304 @@ echo '${JSON.stringify([
     t.diagnostic(JSON.stringify({ errors, graph: disk().flow }));
     throw error;
   }
+});
+
+const pairFlow: StationFlow = {
+  ...initial,
+  flow: {
+    nodes: [
+      { id: "x", type: "constant", params: { value: 12 }, pos: [0, 0], comment: "stays" },
+      { id: "u", type: "display", pos: [360, 0] },
+      { id: "y", type: "constant", params: { value: 34 }, pos: [0, 220] },
+    ],
+    edges: [{ from: ["x", "y"], to: ["u", "in"] }],
+  },
+};
+const button = (p: Page, name: string) => p.getByRole("button", { name, exact: true });
+const draft = (p: Page) =>
+  p.evaluate(() => Object.entries(sessionStorage).find(([key]) => key.includes("live-flow"))?.[1]);
+async function draftDocument(p: Page): Promise<StationFlow> {
+  const stored = await draft(p);
+  assert.ok(stored);
+  return JSON.parse(stored).document;
+}
+
+async function pair(t: TestContext, seed = pairFlow) {
+  const editors = await windows(t, seed);
+  const { a, b, url, errors } = editors;
+  await Promise.all(
+    [a, b].map(async (p) => {
+      await p.goto(url);
+      await node(p, "x").waitFor();
+      await p.waitForTimeout(500);
+      await button(p, "Edit live").click();
+      await live(p, 2);
+    }),
+  );
+  t.after(() => assert.deepEqual(errors, []));
+  return editors;
+}
+
+test("a peer advancing between reopen and recovery cannot replace a refused draft", { skip: missing }, async (t) => {
+  const { a, b, file, disk, at } = await pair(t);
+  fs.chmodSync(file, 0o444);
+  await setValue(a, "x", "87");
+  await button(a, "Not saved · retrying").waitFor();
+  const refused = await draft(a);
+  assert.ok(refused);
+  const document = JSON.parse(refused).document;
+  assert.equal(document.flow.nodes[0].params.value, 87);
+  assert.deepEqual(disk(), pairFlow);
+  const reopen = async () => {
+    await a.reload();
+    await button(a, "Recover live draft").waitFor();
+    await a.waitForTimeout(500);
+    assert.equal(await draft(a), refused);
+  };
+  await reopen();
+  fs.chmodSync(file, 0o644);
+  await setValue(b, "y", "73");
+  await waitFor("peer save", () => at("y").params?.value === 73);
+  const peer = disk();
+  assert.equal(at("x").params?.value, 12);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await a.evaluate(() => {
+      new MutationObserver(() => {
+        if (/Live · \d+ · saved/.test(document.body.textContent ?? "")) document.body.dataset.saidSaved = "yes";
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+    await button(a, "Recover live draft").click();
+    await button(a, "Live conflict").waitFor();
+    assert.equal(await a.locator("body").getAttribute("data-said-saved"), null);
+    assert.equal(await draft(a), refused);
+    await node(a, "x").getByText("87", { exact: true }).waitFor();
+    assert.equal(await a.locator(".pg-flow .dirty").count(), 1);
+    await button(a, "Live conflict").click();
+    const download = a.waitForEvent("download");
+    await button(a, "Download draft").click();
+    assert.deepEqual(JSON.parse(fs.readFileSync(await (await download).path(), "utf8")), document);
+    assert.deepEqual(disk(), peer);
+    if (attempt === 0) await reopen();
+  }
+  // With the base restored the same draft can be retried. A refused
+  // recovery must stay dirty until the file really contains the edit.
+  await b.keyboard.press("Control+z");
+  await waitFor("original base", () => at("y").params?.value === 34);
+  await reopen();
+  fs.chmodSync(file, 0o444);
+  await button(a, "Recover live draft").click();
+  await button(a, "Not saved · retrying").waitFor();
+  assert.equal(await draft(a), refused);
+  assert.deepEqual(disk(), pairFlow);
+  fs.chmodSync(file, 0o644);
+  await waitFor("durable recovery", () => at("x").params?.value === 87);
+  // Reload after a 403 can leave the old window's lease until it expires.
+  await button(a, "Live · 2 · saved").waitFor({ timeout: 20000 });
+  assert.deepEqual(disk(), document);
+  assert.equal(await draft(a), undefined);
+  await node(b, "x").getByText("87", { exact: true }).waitFor();
+});
+
+function binding(name: string): StationFlow {
+  const doc = structuredClone(pairFlow);
+  Object.assign(doc.flow, { extension: { visible: true } });
+  doc.variables = [
+    { name, value: 52, type: "number", note: "keep me" },
+    { name: "twice", type: "number", expr: `${name} * 2` },
+  ];
+  doc.flow.nodes[0].params = { value: { var: name } };
+  doc.flow.nodes[2].params = { value: { expr: `twice - ${name}` } };
+  return doc;
+}
+
+const row = (p: Page, name: string) => p.locator(".var-row-head").filter({ has: p.getByText(name, { exact: true }) });
+async function rename(p: Page, from: string, to: string) {
+  if ((await row(p, from).getAttribute("aria-expanded")) !== "true") await row(p, from).click();
+  const name = p.locator(".vedit input").first();
+  assert.equal(await name.inputValue(), from);
+  await name.fill(to);
+  await name.press("Enter");
+  await p.keyboard.press("Escape");
+}
+
+async function runBound(p: Page) {
+  await p.keyboard.press("Control+r");
+  await p.locator(".run-status.status-done").waitFor();
+  await waitFor("display to show the bound value", async () =>
+    (await p.locator(".display output").allTextContents()).includes("52"),
+  );
+  await p.keyboard.press("Alt+2");
+}
+
+test("rename, undo and redo save definitions, formulas and bindings in one revision each", {
+  skip: missing,
+}, async (t) => {
+  const before = binding("hold"),
+    after = binding("changed");
+  const { a, b, file, disk, headers, base } = await pair(t, before);
+  await runBound(a);
+  await row(b, "twice").click();
+  const formula = b.locator('.vedit input[placeholder="kp / 5"]');
+  assert.equal(await formula.inputValue(), "hold * 2");
+  fs.chmodSync(file, 0o444);
+  const sent = a.waitForRequest((r) => r.url().includes("/hub/live?") && r.postDataJSON().steps?.length);
+  await rename(a, "hold", "changed");
+  await button(a, "Not saved · retrying").waitFor();
+  assert.deepEqual(disk(), before);
+  await row(b, "hold").waitFor();
+  assert.deepEqual(await draftDocument(a), after);
+  // The writer must refuse the rename with even one stale formula and
+  // keep the same revision available for the complete retry.
+  const partial = (await sent).postDataJSON();
+  assert.equal(partial.steps.length, 1);
+  partial.steps[0].after.variables[1].expr = "hold * 2";
+  const response = await fetch(`${base}/__paperboat/hub/live?hub=one&path=same.psf`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(partial),
+  });
+  assert.equal(response.status, 422);
+  const saved = a.waitForResponse(
+    (r) => r.url().includes("/hub/live?") && r.status() === 200 && r.request().postDataJSON().steps?.length,
+  );
+  fs.chmodSync(file, 0o644);
+  assert.equal((await (await saved).json()).version, 1);
+  await live(a, 2);
+  assert.deepEqual(disk(), after);
+  assert.equal(await a.locator(".pg-flow .dirty").count(), 0);
+  await row(b, "changed").waitFor();
+  assert.equal(await formula.inputValue(), "changed * 2");
+  await runBound(b);
+  for (const [key, name, expected] of [
+    ["Control+z", "hold", before],
+    ["Control+y", "changed", after],
+  ] as const) {
+    await a.keyboard.press(key);
+    await row(b, name).waitFor();
+    await live(a, 2);
+    assert.deepEqual(disk(), expected);
+  }
+  await a.reload();
+  await row(a, "changed").waitFor();
+  await runBound(a);
+});
+
+test("a rename merges with a concurrent move and conflicts with a competing rename", { skip: missing }, async (t) => {
+  const { a, b, disk, at } = await pair(t, binding("hold"));
+  const route = "**/__paperboat/hub/live?*";
+  let gate = Promise.resolve();
+  await a.route(route, async (r) => {
+    if (r.request().postDataJSON().steps?.length) await gate;
+    await r.continue();
+  });
+  const race = async (from: string, to: string, other: () => Promise<void>) => {
+    let resume!: () => void;
+    gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const sent = a.waitForRequest((r) => r.url().includes("/hub/live?") && r.postDataJSON().steps?.length);
+    try {
+      await rename(a, from, to);
+      await sent;
+      await other();
+    } finally {
+      resume();
+    }
+    assert.equal((await (await sent).response())?.status(), 409);
+  };
+  await race("hold", "changed", async () => {
+    await b.bringToFront();
+    await move(b, "u", 42);
+    await waitFor("concurrent move", () => at("u").pos?.[0] !== 360);
+  });
+  await row(b, "changed").waitFor();
+  const position = at("u").pos;
+  assert.ok(position && position[0] > 360, JSON.stringify(position));
+  const moved = (name: string) => {
+    const doc = binding(name);
+    doc.flow.nodes[1].pos = position;
+    return doc;
+  };
+  assert.deepEqual(disk(), moved("changed"));
+  await race("changed", "mine", async () => {
+    await rename(b, "changed", "theirs");
+    await waitFor("competing rename", () => disk().variables?.[0].name === "theirs");
+  });
+  await button(a, "Live conflict").waitFor();
+  assert.deepEqual(disk(), moved("theirs"));
+  assert.deepEqual(await draftDocument(a), moved("mine"));
+  await a.keyboard.press("Control+w");
+  await button(a, "Don't save").click();
+  assert.equal(await draft(a), undefined);
+  assert.deepEqual(disk(), moved("theirs"));
+  await runBound(b);
+});
+
+test("a new flow variable is available to bind in the other window", { skip: missing }, async (t) => {
+  const { a, b, disk, at } = await pair(t);
+  await button(a, "Variable").click();
+  await row(b, "x").waitFor();
+  await setValue(b, "x", "x");
+  await waitFor("new binding", () => typeof at("x").params?.value === "object");
+  assert.deepEqual(at("x").params?.value, { var: "x" });
+  assert.deepEqual(disk().variables?.at(-1), { name: "x", type: "number", value: 0 });
+  await live(b, 2);
+});
+
+test("ordinary variable renames still wait for Save", { skip: missing }, async (t) => {
+  const before = binding("hold");
+  const { a, url, disk, errors } = await windows(t, before);
+  await a.goto(url);
+  await node(a, "x").waitFor();
+  await rename(a, "hold", "changed");
+  await a.locator(".pg-flow .dirty").waitFor();
+  assert.deepEqual(disk(), before);
+  await a.keyboard.press("Control+s");
+  await waitFor("ordinary save", () => disk().variables?.[0].name === "changed");
+  assert.deepEqual(disk().variables, binding("changed").variables);
+  assert.deepEqual(disk().flow.nodes[0].params, { value: { var: "changed" } });
+  await a.goto(url);
+  await row(a, "changed").waitFor();
+  await runBound(a);
+  assert.deepEqual(errors, []);
+});
+
+test("undo skips a disconnected wire when a peer occupies its input and stays live", { skip: missing }, async (t) => {
+  const { a, b, disk, at } = await pair(t);
+  await setValue(a, "x", "15");
+  await node(b, "x").getByText("15", { exact: true }).waitFor();
+  const wire = (p: Page) => p.locator(".pg-flow .wire-hit");
+  const point = await wire(a).evaluate((el: SVGPathElement) => {
+    const mid = el.getPointAtLength(el.getTotalLength() / 2);
+    const matrix = el.getScreenCTM();
+    if (!matrix) throw new Error("wire is not visible");
+    const pt = new DOMPoint(mid.x, mid.y).matrixTransform(matrix);
+    return { x: pt.x, y: pt.y };
+  });
+  await a.mouse.click(point.x, point.y);
+  await a.keyboard.press("Delete");
+  await wire(b).waitFor({ state: "detached" });
+  await node(b, "y")
+    .locator('[data-handleid="y"]')
+    .dragTo(node(b, "u").locator('[data-handleid="in"]'), { force: true });
+  await wire(a).waitFor();
+  const peer = [{ from: ["y", "y"], to: ["u", "in"] }];
+  assert.deepEqual(disk().flow.edges, peer);
+  await a.keyboard.press("Control+z");
+  await waitFor(
+    "unrelated undo or conflict",
+    async () => at("x").params?.value === 12 || (await button(a, "Live conflict").isVisible()),
+  );
+  assert.equal(await button(a, "Live conflict").isVisible(), false);
+  await live(a, 2);
+  assert.equal(await a.locator(".pg-flow .dirty").count(), 0);
+  assert.equal(await draft(a), undefined);
+  assert.deepEqual(disk().flow.edges, peer);
+  await node(b, "x").getByText("12", { exact: true }).waitFor();
+  await setValue(b, "y", "88");
+  await node(a, "y").getByText("88", { exact: true }).waitFor();
+  await a.keyboard.press("Control+y");
+  await node(b, "x").getByText("15", { exact: true }).waitFor();
+  assert.equal(at("y").params?.value, 88);
+  assert.deepEqual(disk().flow.edges, peer);
 });

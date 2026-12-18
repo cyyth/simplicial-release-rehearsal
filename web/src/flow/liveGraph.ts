@@ -1,11 +1,13 @@
 import { canvas, type Canvas } from "@paperboatlab/collab/canvas";
 import type { Adapter } from "@paperboatlab/collab/session";
-import type { Graph, GraphEdge, GraphNode } from "../protocol.ts";
+import { refersTo } from "@paperboatlab/ui/canvas";
+import type { Graph, GraphEdge, GraphNode, Overrides, StationFlow } from "../protocol.ts";
 
-// One step is the pair of graphs either side of a gesture. Identity is
+// One step includes the canvas and the definitions its bindings use. Identity is
 // independent of array order and React Flow's transient edge IDs. Two
 // different ports on the same pair of blocks are different wires.
-export type Edit = { before: Graph; after: Graph };
+export type LiveDocument = Pick<StationFlow, "flow" | "variables"> & { variableOverrides?: Overrides["variables"] };
+export type Edit = { before: LiveDocument; after: LiveDocument };
 export const wireId = (e: GraphEdge) => JSON.stringify([e.from, e.to]);
 export const canonical = (x: unknown): string =>
   JSON.stringify(x, (_, v) =>
@@ -21,7 +23,7 @@ export const canonical = (x: unknown): string =>
 export const same = (a: unknown, b: unknown) => a === b || canonical(a) === canonical(b);
 
 function conflict(): never {
-  throw new Error("Another edit changed the same block or wire.");
+  throw new Error("Another edit changed the same block, wire or variable.");
 }
 
 /** Use the shared canvas to validate the topology. A linked subsystem
@@ -104,7 +106,7 @@ function patch<T extends GraphNode | GraphEdge>(
 
 /** Strict when rebasing an unconfirmed step or undo. For the editor ↔ file
  * conversion the two representations can have different implicit defaults. */
-export function applyEdit({ before, after }: Edit, onto: Graph, strict = true): Graph {
+export function applyGraphEdit({ before, after }: { before: Graph; after: Graph }, onto: Graph, strict = true): Graph {
   if (!same(before.groups, after.groups)) throw new Error("Save a copy to change subsystem structure.");
   const nodes = patch(before.nodes, after.nodes, onto.nodes, (n) => n.id, strict);
   let edges = patch(before.edges, after.edges, onto.edges, wireId, strict);
@@ -124,7 +126,47 @@ export function applyEdit({ before, after }: Edit, onto: Graph, strict = true): 
   return result;
 }
 
-export function flowAdapter(check: (g: Graph) => void, reject: (error: unknown) => void): Adapter<Graph, Edit> {
+// A peer may have introduced a *new* use of a name since a rename, or
+// renamed a variable a pending block edit now binds. Check both directions.
+function checkBindings(before: LiveDocument, after: LiveDocument) {
+  const kept = new Set(after.variables?.map((v) => v.name));
+  for (const { name } of before.variables ?? []) {
+    if (kept.has(name)) continue;
+    const uses = (value: unknown) => refersTo(value, name);
+    if (
+      after.flow.nodes.some((n) => Object.values(n.params ?? {}).some(uses)) ||
+      after.variables?.some((v) => v.expr && uses(v)) ||
+      Object.values(after.variableOverrides ?? {}).some(
+        (v) => v && typeof v === "object" && typeof v.expr === "string" && uses(v),
+      )
+    )
+      throw new Error(`The flow still uses variable "${name}".`);
+  }
+}
+
+export function applyEdit({ before, after }: Edit, onto: LiveDocument, strict = true): LiveDocument {
+  const { flow: from, variableOverrides: prev, ...oldDefinitions } = before;
+  const { flow: to, variableOverrides: next, ...definitions } = after;
+  const result: LiveDocument = {
+    // Flow variables have names but no stable IDs across a rename. Keep
+    // their ordered list together, including dependent formulas.
+    ...fields(oldDefinitions, definitions, onto, strict),
+    flow: applyGraphEdit({ before: from, after: to }, onto.flow, strict),
+  };
+  if (!same(prev, next)) {
+    // Keep overrides the current station doesn't expose to the editor.
+    const overrides = fields(prev ?? {}, next ?? {}, onto.variableOverrides ?? {}, strict);
+    if (Object.keys(overrides).length || next) result.variableOverrides = overrides;
+    else delete result.variableOverrides;
+  }
+  if (strict) {
+    checkBindings(onto, result);
+    checkBindings(before, result);
+  }
+  return result;
+}
+
+export function flowAdapter(check: (g: Graph) => void, reject: (error: unknown) => void): Adapter<LiveDocument, Edit> {
   const guarded = <T>(fn: () => T): T => {
     try {
       return fn();
@@ -134,20 +176,21 @@ export function flowAdapter(check: (g: Graph) => void, reject: (error: unknown) 
     }
   };
   return {
-    read: (text) => JSON.parse(text) as Graph,
+    read: (text) => JSON.parse(text) as LiveDocument,
     write: canonical,
     encode: (edit) => edit,
     decode: (edit) => edit as Edit,
     apply: (g, edit) =>
       guarded(() => {
         if (!same(g, edit.before)) conflict();
-        check(edit.after);
+        checkBindings(g, edit.after);
+        check(edit.after.flow);
         return edit.after;
       }),
     rebase: (local, peer) =>
       guarded(() => {
         const merged = applyEdit(local, peer.after);
-        check(merged);
+        check(merged.flow);
         return [
           { before: peer.after, after: merged },
           { before: local.after, after: merged },
@@ -161,14 +204,25 @@ export function flowAdapter(check: (g: Graph) => void, reject: (error: unknown) 
 export class FlowHistory {
   past: Edit[] = [];
   future: Edit[] = [];
-  private current?: Graph;
+  private current?: LiveDocument;
+  private readonly check: (g: Graph) => void;
+
+  constructor(check: (g: Graph) => void) {
+    this.check = check;
+  }
+
+  private inverse(edit: Edit, onto: LiveDocument) {
+    const after = applyEdit(edit, onto);
+    this.check(after.flow);
+    return after;
+  }
 
   add(edit: Edit) {
     this.current = edit.after;
     this.past = [...this.past.slice(-99), { before: edit.after, after: edit.before }];
     this.future = [];
   }
-  peer(graph: Graph) {
+  peer(graph: LiveDocument) {
     const previous = this.current;
     this.current = graph;
     if (!previous) return;
@@ -181,8 +235,8 @@ export class FlowHistory {
       const kept: Edit[] = [];
       for (const item of stack.toReversed()) {
         try {
-          const before = applyEdit(item, prior);
-          at = applyEdit(item, at);
+          const before = this.inverse(item, prior);
+          at = this.inverse(item, at);
           prior = before;
           kept.unshift(item);
         } catch {
@@ -194,13 +248,20 @@ export class FlowHistory {
     this.past = safe(this.past);
     this.future = safe(this.future);
   }
-  step(current: Graph, redo: boolean, check: (g: Graph) => void): Edit | null {
-    const item = (redo ? this.future : this.past).pop();
-    if (!item) return null;
-    const after = applyEdit(item, current);
-    check(after);
-    this.current = after;
-    (redo ? this.past : this.future).push({ before: after, after: current });
-    return { before: current, after };
+  step(current: LiveDocument, redo: boolean): Edit | null {
+    const stack = redo ? this.future : this.past;
+    for (let item = stack.pop(); item; item = stack.pop()) {
+      let after: LiveDocument;
+      try {
+        after = this.inverse(item, current);
+      } catch {
+        // A port or binding can also become unavailable before reconciliation.
+        continue;
+      }
+      this.current = after;
+      (redo ? this.past : this.future).push({ before: after, after: current });
+      return { before: current, after };
+    }
+    return null;
   }
 }

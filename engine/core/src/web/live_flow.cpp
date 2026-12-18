@@ -1,6 +1,5 @@
-// The page server is the sole writer for a live flow. A step carries the two
-// graphs either side of an edit. Only the Flow canvas is shared: the file's
-// station, settings, board, variables and any extensions stay on the server.
+// The page server is the sole writer for a live flow. The canvas and its
+// variable definitions share a revision. The remaining fields stay on the server.
 #include "live_flow.hpp"
 
 #include <chrono>
@@ -14,6 +13,8 @@
 #include "paperboat/core/examples.hpp"
 #include "paperboat/core/hubs.hpp"
 #include "paperboat/core/server.hpp"
+#include "paperboat/toolkit/expression.hpp"
+#include "paperboat/toolkit/variables.hpp"
 
 namespace paperboat::core::web {
 
@@ -47,6 +48,67 @@ std::string read_flow(const fs::path& file) {
 }
 
 bool named(const json& id) { return id.is_string() && id != ""; }
+
+// Keep the graph nested: extensions on it must never collide with file fields.
+json shared(const json& doc) {
+  json state = {{"flow", doc.at("flow")}};
+  if (doc.contains("variables")) state["variables"] = doc["variables"];
+  if (doc.contains("overrides") && doc["overrides"].contains("variables"))
+    state["variableOverrides"] = doc["overrides"]["variables"];
+  return state;
+}
+
+void apply_shared(json& doc, const json& state) {
+  doc["flow"] = state.at("flow");
+  if (state.contains("variables")) doc["variables"] = state["variables"];
+  else doc.erase("variables");
+  if (state.contains("variableOverrides")) {
+    doc["overrides"]["variables"] = state["variableOverrides"];
+  } else if (doc.contains("overrides") && doc["overrides"].erase("variables") && doc["overrides"].empty()) {
+    doc.erase("overrides");
+  }
+}
+
+// A station or a live source can supply names absent from the file. Only
+// reject dangling references to definitions this step actually removes.
+bool valid_variables(const json& before, const json& after) {
+  for (const auto& [key, _] : after.items())
+    if (key != "flow" && key != "variables" && key != "variableOverrides") return false;
+  if (after.contains("variableOverrides") && !after["variableOverrides"].is_object()) return false;
+  const auto empty = json::array();
+  const auto& old = before.contains("variables") ? before["variables"] : empty;
+  const auto& vars = after.contains("variables") ? after["variables"] : empty;
+  if (!old.is_array() || !vars.is_array()) return false;
+  if (old == vars) return true;
+  std::set<std::string> removed, names;
+  for (const auto& v : old) {
+    if (!v.contains("name") || !named(v["name"])) return false;
+    removed.insert(v["name"].get<std::string>());
+  }
+  for (const auto& v : vars) {
+    if (!v.contains("name") || !named(v["name"]) || !named(v.value("type", json()))) return false;
+    const auto name = v["name"].get<std::string>();
+    if (!toolkit::valid_variable_name(name) || !names.insert(name).second) return false;
+    removed.erase(name);
+  }
+  if (removed.empty()) return true;
+  const auto dangling = [&](const json& value) {
+    if (value.contains("var") && (!value["var"].is_string() || removed.contains(value["var"].get<std::string>())))
+      return true;
+    if (value.contains("expr") && value["expr"].is_string())
+      for (const auto& name : toolkit::Expression::free_names(value["expr"].get<std::string>()))
+        if (removed.contains(name)) return true;
+    return false;
+  };
+  for (const auto& v : vars)
+    if (dangling(v)) return false;
+  for (const auto& v : after.value("variableOverrides", json::object()))
+    if (dangling(v)) return false;
+  for (const auto& n : after.at("flow").at("nodes"))
+    for (const auto& p : n.value("params", json::object()))
+      if (dangling(p)) return false;
+  return true;
+}
 
 // Port types and exclusivity depend on the station's catalog (checked on
 // the page). Here guard the persistent identities, including linked ports
@@ -147,19 +209,24 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
   auto& room = it->second;
   if ((route != "join" || request.contains("session")) && request.value("session", "") != room.session)
     return reply(412);
-  auto& graph = room.document["flow"];
   if (route == "join") {
     if (!request.contains("session")) {
       auto header = room.document;
       header.erase("flow");
+      header.erase("variables");
+      if (header.contains("overrides")) {
+        header["overrides"].erase("variables");
+        if (header["overrides"].empty()) header.erase("overrides");
+      }
       if (request.contains("header") && request["header"] != header) return reply(412);
+      if (request.contains("expected") && request["expected"] != shared(room.document)) return reply(412);
     }
     room.windows[window] = Clock::now();
     return reply(200, {{"session", room.session},
                        {"epoch", 1},
                        {"version", room.version},
                        {"saved", true},
-                       {"text", graph.dump()},
+                       {"text", shared(room.document).dump()},
                        {"windows", room.windows.size()}});
   }
   if (!room.windows.contains(window)) return reply(409);
@@ -180,7 +247,8 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
     // verifies its nonce and acknowledges that prefix exactly once.
     const auto missing = room.version - base;
     if (missing > static_cast<int>(room.log.size()))
-      return reply(409, {{"resync", true}, {"version", room.version}, {"epoch", 1}, {"text", graph.dump()}});
+      return reply(409,
+                   {{"resync", true}, {"version", room.version}, {"epoch", 1}, {"text", shared(room.document).dump()}});
     json interval = json::array();
     for (auto entry = room.log.end() - missing; entry != room.log.end(); ++entry) interval.push_back(*entry);
     return reply(409, {{"version", room.version}, {"steps", std::move(interval)}});
@@ -190,16 +258,20 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
   if (batch.empty() || batch.size() > 128 ||
       room.version > std::numeric_limits<int>::max() - static_cast<int>(steps.size()))
     return reply(400);
-  const json* next = &graph;
+  const auto initial = shared(room.document);
+  const auto& graph = initial.at("flow");
+  const json* next = &initial;
   for (const auto& step : steps) {
     const auto& after = step.at("after");
-    if (step.at("before") != *next || !valid(after) || after.value("flow", json()) != graph.value("flow", json()) ||
-        after.value("groups", json::array()) != graph.value("groups", json::array()))
+    if (step.at("before") != *next || !after.contains("flow")) return reply(422);
+    const auto& flow = after.at("flow");
+    if (!valid(flow) || flow.value("flow", json()) != graph.value("flow", json()) ||
+        flow.value("groups", json::array()) != graph.value("groups", json::array()) || !valid_variables(*next, after))
       return reply(422);
     next = &after;
   }
   auto document = room.document;
-  document["flow"] = *next;
+  apply_shared(document, *next);
   auto bytes = document.dump(2);
   if (auto failure = write_file(file, bytes, [&] { return hubs::inside(root, path) == at && read_flow(file) == disk; }))
     return failure;

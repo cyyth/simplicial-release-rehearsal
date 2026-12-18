@@ -1,16 +1,27 @@
-import { DocumentSession, type Ask } from "@paperboatlab/collab/session";
+import { DocumentSession, type Ask, type LiveOptions } from "@paperboatlab/collab/session";
 import { commandKey, dialogOpen } from "@paperboatlab/ui";
 import { useLayoutEffect, useRef, useState } from "react";
 import { askLive, stem, type OpenedFile } from "../hubs.ts";
+import { applyOverrides, diff } from "../project.ts";
 import type { Notice } from "../projectSession.ts";
-import type { BlockDef, Connectors, Graph, StationFlow } from "../protocol.ts";
+import type { BlockDef, Connectors, Graph, StationFlow, Variables } from "../protocol.ts";
 import { fromGraph, toFlow } from "./flowGraph.ts";
 import { type FlowNode, type Wire, withoutLooseWires, wireEnd } from "./flowModel.ts";
-import { applyEdit, canonical, type Edit, flowAdapter, FlowHistory, same, topology } from "./liveGraph.ts";
+import {
+  applyEdit,
+  applyGraphEdit,
+  canonical,
+  type Edit,
+  flowAdapter,
+  FlowHistory,
+  type LiveDocument,
+  same,
+  topology,
+} from "./liveGraph.ts";
 import { collapseLinks } from "./pssLinks.ts";
 import { wireRules } from "./wireRules.ts";
 
-type View = { nodes: FlowNode[]; edges: Wire[] };
+type View = { nodes: FlowNode[]; edges: Wire[]; variables: Variables };
 type Options = View & {
   file: OpenedFile | null;
   original: StationFlow | null;
@@ -19,36 +30,78 @@ type Options = View & {
   connectors?: Connectors;
   locked: boolean;
   settings: unknown;
+  starter: Variables;
+  setVariables: (variables: Variables) => void;
   setNodes: (nodes: FlowNode[]) => void;
   setEdges: (edges: Wire[]) => void;
 };
-type Draft = { base: Graph; document: StationFlow };
-const asGraph = (view: View) => toFlow(view.nodes, withoutLooseWires(view.nodes, view.edges));
+type Draft = { base: LiveDocument | Graph; document: StationFlow };
+const changedDraft = "The file changed since this draft. Download the draft to keep both.";
+const asGraph = (view: Pick<View, "nodes" | "edges">) => toFlow(view.nodes, withoutLooseWires(view.nodes, view.edges));
+
+function shared({ flow, variables, overrides }: StationFlow): LiveDocument {
+  return { flow, variables, variableOverrides: overrides?.variables };
+}
+
+function header({ flow: _flow, variables: _variables, overrides, ...rest }: StationFlow) {
+  const { variables: _vars, ...other } = overrides ?? {};
+  return Object.keys(other).length ? { ...rest, overrides: other } : rest;
+}
+
+function documentOf(original: StationFlow, { flow, variables, variableOverrides }: LiveDocument): StationFlow {
+  const result = { ...original, flow, variables };
+  if (!same(original.overrides?.variables, variableOverrides)) {
+    result.overrides = { ...original.overrides, variables: variableOverrides };
+    if (!variableOverrides && !Object.keys(result.overrides).some((k) => k !== "variables")) delete result.overrides;
+  }
+  return result;
+}
 const selected = <T extends { id: string; selected?: boolean }>(items: T[], old: T[]) => {
   const keys = new Set(old.filter((n) => n.selected).map((n) => n.id));
   return items.map((n) => (keys.has(n.id) ? { ...n, selected: true } : n));
 };
 
-class GraphSession extends DocumentSession<Graph, Edit> {
-  readonly history = new FlowHistory();
+class GraphSession extends DocumentSession<LiveDocument, Edit> {
+  readonly history: FlowHistory;
+  recovery?: LiveDocument;
+  private readonly reject: (error: unknown) => void;
+
+  constructor(options: LiveOptions, check: (g: Graph) => void, reject: (error: unknown) => void) {
+    super(options, flowAdapter(check, reject));
+    this.history = new FlowHistory(check);
+    this.reject = reject;
+  }
 
   // DocumentSession validates the interval and acknowledges our own
   // prefix before receive. Keep every accepted peer transition, including
   // changes that cancel out before the next paint.
   protected override receive(steps: unknown[]) {
+    // A changed base cannot silently transform a draft being recovered.
+    // A lost write reply can also arrive as our prefix of this interval.
+    if (this.recovery) {
+      if (this.hasUnconfirmedEdits || !same(this.live.base, this.recovery)) {
+        this.reject(changedDraft);
+        return null;
+      }
+      this.recovery = undefined;
+    }
     const received = super.receive(steps);
     if (!received) return null;
     let graph = this.state;
     for (const step of steps as Edit[]) {
       // The server's graphs omit local edits still waiting to be sent.
-      graph = this.live.unconfirmed.length ? applyEdit(step, graph) : step.after;
+      graph = this.hasUnconfirmedEdits ? applyEdit(step, graph) : step.after;
       this.history.peer(graph);
     }
     return received;
   }
 
-  get confirmedGraph() {
+  get confirmedDocument() {
     return this.live.base;
+  }
+
+  get hasUnconfirmedEdits() {
+    return this.live.unconfirmed.length > 0;
   }
 }
 
@@ -57,11 +110,16 @@ class GraphSession extends DocumentSession<Graph, Edit> {
 function start(o: Options, original: StationFlow, key: string, render: () => void) {
   const { hub, path } = o.file!;
   const initial = asGraph(o);
-  const { flow: _flow, ...header } = original;
+  const opened = shared(original);
   const windowId = crypto.randomUUID();
   const settings = canonical(o.settings);
   let view: View = o;
-  let previous = collapseLinks(initial);
+  const starter = { station: null, variables: o.starter };
+  const asView = (flow: Graph, variables: Variables): LiveDocument => {
+    const { own, overrides } = diff(starter, { station: null, variables });
+    return { flow: collapseLinks(flow), variables: own, variableOverrides: overrides.variables };
+  };
+  let previous = asView(initial, o.variables);
   let alive = true,
     joined = "",
     failure = "",
@@ -77,7 +135,8 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   const resume = () => {
     for (const done of afterDrag.splice(0)) done();
   };
-  const expanded = (g: Graph) => fromGraph(applyEdit({ before: original.flow, after: g }, initial, false), o.blocks);
+  const expanded = (g: Graph) =>
+    fromGraph(applyGraphEdit({ before: original.flow, after: g }, initial, false), o.blocks);
   const check = (g: Graph) => {
     topology(g);
     const { nodes, edges } = expanded(g);
@@ -126,7 +185,11 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       const answer = await askLive(
         hub!,
         path,
-        { ...body, route, ...(joined ? { session: joined } : { header }) },
+        {
+          ...body,
+          route,
+          ...(joined ? { session: joined } : { header: header(original), expected: session.recovery && opened }),
+        },
         keepalive,
         route === "leave" ? undefined : controller.signal,
       );
@@ -143,14 +206,15 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
         if (route === "join") {
           joined = b.session;
           peers = b.windows - 1;
-          const graph = JSON.parse(b.text) as Graph;
+          const state = JSON.parse(b.text) as LiveDocument;
+          const graph = state.flow;
           try {
             check(graph);
           } catch (e) {
             reject(e);
             throw e;
           }
-          b.text = canonical(graph);
+          b.text = canonical(state);
           if (!same(graph.groups, original.flow.groups) || graph.flow !== original.flow.flow)
             reject("The file changed. Open it again.");
           render();
@@ -160,14 +224,16 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
           session.event({ type: "live-saved", path, session: joined, epoch: 1, version: b.version });
         }
       } else if (answer.status === 409 && b?.steps) {
+        why = "";
         session.event({ type: "live-saved", path, session: joined, epoch: 1, version: b.version });
       } else if (answer.status === 409 && b?.resync) {
         if (session.pending) reject("Other changes overtook this draft. Save a copy.");
         history.past = [];
         history.future = [];
       } else if ([400, 404, 412, 422].includes(answer.status)) {
-        reject("The file changed or is no longer available. Open it again.");
+        reject(session.recovery ? changedDraft : "The file changed or is no longer available. Open it again.");
       } else if (answer.status !== 409) {
+        if (route === "steps" && session.hasUnconfirmedEdits) session.recovery ??= session.state;
         why = b?.why || "Couldn't write this flow.";
         render();
       }
@@ -182,7 +248,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   const session = new GraphSession(
     {
       path,
-      text: canonical(original.flow),
+      text: canonical(opened),
       window: windowId,
       ask,
       connected: () => alive,
@@ -191,20 +257,25 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
           if (alive) fn();
         }, ms),
     },
-    flowAdapter(check, reject),
+    check,
+    reject,
   );
   const { history } = session;
 
-  function paint(g: Graph) {
+  function paint(g: LiveDocument) {
     if (!alive) return;
-    const next = expanded(g);
-    previous = collapseLinks(asGraph(next));
+    const next = expanded(g.flow);
+    const station = applyOverrides(starter, { variables: g.variableOverrides }, null, "");
+    const variables = [...station.variables, ...(g.variables ?? [])];
+    previous = asView(asGraph(next), variables);
+    if (!same(variables, view.variables)) o.setVariables(variables);
     o.setNodes(selected(next.nodes, view.nodes));
     o.setEdges(selected(next.edges, view.edges));
     render();
   }
-  function keep(after: Graph) {
-    const draft: Draft = { base: session.confirmedGraph, document: { ...original, flow: after } };
+  function keep(after: LiveDocument) {
+    if (session.recovery) return;
+    const draft: Draft = { base: session.confirmedDocument, document: documentOf(original, after) };
     sessionStorage.setItem(key, JSON.stringify(draft));
     pending = true;
   }
@@ -213,11 +284,14 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     session.edit(edit);
     render();
   }
-  session.watch((g) => {
+  session.watch(() => {
     if (!alive) return;
     try {
-      if (session.pending) keep(session.state);
-      paint(JSON.parse(g));
+      if (session.recovery && !same(session.state, session.recovery)) return reject(changedDraft);
+      // pending also counts stranded edits awaiting keep. In that case the
+      // watched state is the replacement, not the draft from this window.
+      if (session.hasUnconfirmedEdits) keep(session.state);
+      paint(session.state);
     } catch (e) {
       reject(e);
     }
@@ -226,7 +300,9 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     if (!alive) return;
     if (s.off || s.gone) return reject("Couldn't join this flow. Open it again.");
     if (!session.pending && s.head === "saved" && pending) {
+      if (session.recovery && !same(session.confirmedDocument, session.recovery)) return reject(changedDraft);
       sessionStorage.removeItem(key);
+      session.recovery = undefined;
       pending = false;
     }
     render();
@@ -250,11 +326,15 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     if (stored) {
       const draft = JSON.parse(stored) as Draft;
       pending = true;
-      if (!same(draft.document.flow, original.flow)) {
-        if (!same(draft.base, original.flow) || !same({ ...draft.document, flow: null }, { ...original, flow: null }))
-          throw new Error("The file changed since this draft. Download the draft to keep both.");
-        send({ before: draft.base, after: draft.document.flow });
-        paint(session.state);
+      const target = shared(draft.document);
+      session.recovery = target;
+      paint(target);
+      // Earlier tabs kept just the graph as the base, with fixed variables.
+      const base = "nodes" in draft.base ? { ...target, flow: draft.base } : draft.base;
+      if (!same(header(draft.document), header(original)) || (!same(target, opened) && !same(base, opened)))
+        throw new Error(changedDraft);
+      if (!same(target, opened)) {
+        session.edit({ before: opened, after: target });
       }
     }
     session.start();
@@ -278,13 +358,16 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
         board: _board,
         ...extra
       } = original;
-      return { ...extra, ...doc, flow: failure ? collapseLinks(doc.flow) : session.state };
+      return { ...extra, ...doc, flow: failure ? collapseLinks(doc.flow) : session.state.flow };
     },
     get dirty() {
       return pending || !!failure;
     },
     get lock() {
-      return failure || (!session.status().joined ? "Joining the live flow" : "");
+      return (
+        failure ||
+        (session.recovery ? "Recovering the live draft" : !session.status().joined ? "Joining the live flow" : "")
+      );
     },
     get label() {
       if (failure) return "Live conflict";
@@ -293,7 +376,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       return `Live · ${peers + 1} · ${pending ? "saving" : "saved"}`;
     },
     get detail() {
-      return failure || why || "Live windows including this one. Only the Flow canvas saves live.";
+      return failure || why || "Live windows including this one. The Flow canvas and variables save live.";
     },
     discard: () => {
       stop();
@@ -301,9 +384,9 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     },
     update(next: View) {
       view = next;
-      if (!alive || dragging()) return;
+      if (!alive || session.recovery || dragging()) return;
       resume();
-      const current = collapseLinks(asGraph(next));
+      const current = asView(asGraph(next), next.variables);
       if (same(previous, current)) return;
       try {
         const before = session.state;
@@ -326,10 +409,10 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       }
     },
     step(redo: boolean) {
-      if (!alive) return;
+      if (!alive || session.recovery) return;
       try {
-        const edit = history.step(session.state, redo, check);
-        if (!edit) return;
+        const edit = history.step(session.state, redo);
+        if (!edit) return render();
         send(edit);
         paint(edit.after);
       } catch (e) {
@@ -337,7 +420,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       }
     },
     async save() {
-      if (!alive || !(await session.save()).saved || session.pending || !alive)
+      if (!alive || !(await session.save()).saved || session.pending || pending || !alive)
         throw new Error(failure || why || "The live flow hasn't been saved yet.");
     },
   };
@@ -366,7 +449,7 @@ export function useLiveFlow(o: Options) {
   );
   useLayoutEffect(() => {
     live?.update(o);
-  }, [live, o.nodes, o.edges]);
+  }, [live, o.nodes, o.edges, o.variables]);
   // The kit stops a window when a different server answers. Its Reload
   // must open the right hub and file before offering this tab's draft.
   useLayoutEffect(() => {
@@ -444,7 +527,7 @@ export function useLiveFlow(o: Options) {
         };
       return {
         label: storedDraft(key) ? "Recover live draft" : "Edit live",
-        title: "Share Flow canvas edits with other windows. Changes save automatically.",
+        title: "Share the Flow canvas and variables with other windows. Changes save automatically.",
         click: () => {
           if (o.locked || !project.canJoin())
             return project.tell({
@@ -460,7 +543,7 @@ export function useLiveFlow(o: Options) {
       };
     },
     async save() {
-      if (otherChanges) throw new Error("Use Save as to keep changes outside the Flow canvas.");
+      if (otherChanges) throw new Error("Use Save as to keep changes outside the Flow canvas and variables.");
       await live?.save();
     },
     history: {

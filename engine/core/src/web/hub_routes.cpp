@@ -1,4 +1,12 @@
 #include "page_server.hpp"
+#include "live_flow.hpp"
+
+#include <fcntl.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -212,29 +220,20 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
     return refuse(403, say("simplicial.msg.not-this-folder"));
   if (examples::inside(*file))  // read-only (paperboat#75): the banner's Copy makes one to change
     return refuse(403, say("simplicial.msg.example-read-only", {{"name", file->filename().string()}}));
-  const std::string name = file->filename().string();
-  if (read_only(*file)) return refuse(403, say("simplicial.msg.file-read-only", {{"name", name}}));
-  // to a temp file, then renamed: a sync client never sees half a file
-  if (const std::error_code made = make_folders(file->parent_path())) return refuse(500, cant_write(name, made));
-  const fs::path tmp = file->string() + ".saving";
-  fs::remove(tmp, ec);  // a link left at the temporary name goes, never written through
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    keep_mode(*file, tmp);  // before the bytes go in: what only its owner reads is never open to others
-    out << request->body;
-    out.close();  // what it still held goes to the disk: a full one is known only now, before the file is replaced
-    if (!out) {
-      const Said why = cant_write(name, why_not_written(file->parent_path(), request->body.size()));
-      fs::remove(tmp, ec);
-      return refuse(500, why);
-    }
-  }
-  fs::rename(tmp, *file, ec);
-  if (ec) {
-    const Said why = cant_write(name, ec);
-    fs::remove(tmp, ec);
-    return refuse(500, why);
-  }
+  std::lock_guard writer(file_writer);
+  if (editing_live(*file))
+    return refuse(409, say("simplicial.msg.bad-request",
+                           {{"why", "This flow is being edited live. Save a copy or join the live flow."}}));
+  // A window that opened the file before a live session must not
+  // overwrite that session's work even after its last editor leaves.
+  if (!hub.empty() && file->extension() == ".psf" && query(request->uri, "compare") == "1") {
+    const auto body = json::parse(request->body);
+    std::ifstream in(*file, std::ios::binary);
+    if (!in || json::parse(in, nullptr, false) != body.at("before"))
+      return refuse(
+          409, say("simplicial.msg.bad-request", {{"why", "This flow changed on disk. Save a copy or reopen it."}}));
+    if (auto failure = write_file(*file, body.at("text").get<std::string>())) return failure;
+  } else if (auto failure = write_file(*file, request->body)) return failure;
   if (!shot) workspace::remember("file", *file, hub);
   return respond(200, "application/json", "{}");
 }
@@ -356,6 +355,63 @@ ix::HttpResponsePtr not_found(const Ask&) { return refuse(404, say("simplicial.m
 
 }  // namespace
 
+static bool sync_file(const fs::path& path) {
+#ifdef _WIN32
+  const int fd = ::_wopen(path.c_str(), _O_RDWR | _O_BINARY);
+  if (fd < 0) return false;
+  const bool ok = ::_commit(fd) == 0;
+  ::_close(fd);
+#else
+  const int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd < 0) return false;
+  const bool ok = ::fsync(fd) == 0;
+  ::close(fd);
+#endif
+  return ok;
+}
+
+ix::HttpResponsePtr write_file(const fs::path& file, const std::string& bytes, const std::function<bool()>& unchanged) {
+  std::error_code ec;
+  const std::string name = file.filename().string();
+  if (read_only(file)) return refuse(403, say("simplicial.msg.file-read-only", {{"name", name}}));
+  // to a temp file, then renamed: a sync client never sees half a file
+  if (const std::error_code made = make_folders(file.parent_path())) return refuse(500, cant_write(name, made));
+  const fs::path tmp = file.string() + ".saving";
+  fs::remove(tmp, ec);  // a link left at the temporary name goes, never written through
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    keep_mode(file, tmp);  // before the bytes go in: what only its owner reads is never open to others
+    out << bytes;
+    out.close();  // what it still held goes to the disk: a full one is known only now, before the file is replaced
+    if (!out) {
+      const Said why = cant_write(name, why_not_written(file.parent_path(), bytes.size()));
+      fs::remove(tmp, ec);
+      return refuse(500, why);
+    }
+  }
+  if (unchanged) {
+    if (!sync_file(tmp)) {
+      fs::remove(tmp, ec);
+      return refuse(500, cant_write(name, std::make_error_code(std::errc::io_error)));
+    }
+    if (!unchanged() || read_only(file)) {
+      fs::remove(tmp, ec);
+      return respond(412, "application/json", "{}");
+    }
+  }
+  fs::rename(tmp, file, ec);
+  if (ec) {
+    const Said why = cant_write(name, ec);
+    fs::remove(tmp, ec);
+    return refuse(500, why);
+  }
+#ifndef _WIN32
+  if (unchanged && !sync_file(file.parent_path()))
+    return refuse(500, cant_write(name, std::make_error_code(std::errc::io_error)));
+#endif
+  return nullptr;
+}
+
 std::vector<Route> hub_routes() {
   using enum Match;
   using enum Guard;
@@ -381,6 +437,7 @@ std::vector<Route> hub_routes() {
       {"/__paperboat/hub/malachite", exact, in_root, hub_malachite},
       {"/__paperboat/hub/open", exact, in_root, hub_open},
       {"/__paperboat/hub/preview", exact, in_root, hub_preview},
+      {"/__paperboat/hub/live", exact, in_root, live_flow},
       {"/__paperboat/hub/file", exact, in_root, hub_file},
       {"/__paperboat/results/save", exact, in_root, results_save},
       {"/__paperboat/hub", prefix, in_root, not_found},

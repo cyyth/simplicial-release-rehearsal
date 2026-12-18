@@ -84,6 +84,7 @@ export function useCardDrop(
   setNodes: Dispatch<SetStateAction<FlowNode[]>>,
   setEdges: Dispatch<SetStateAction<Wire[]>>,
   screenToFlowPosition: (at: XYPosition) => XYPosition,
+  live = false,
 ) {
   const [hint, setHint] = useState<Hint | null>(null);
   const plan = (def: BlockDef, x: number, y: number): Plan => {
@@ -118,7 +119,7 @@ export function useCardDrop(
     setHint(null);
     const pl = plan(def, e.clientX, e.clientY);
     const at = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-    const id = freeId(def.type, nodes);
+    const id = live ? `${def.type}-${crypto.randomUUID()}` : freeId(def.type, nodes);
     const node = {
       ...inLevel(makeNode(def, id, Math.round(at.x - BLOCK_SIZE.w / 2), Math.round(at.y - 16)), level, nodes),
       selected: true,

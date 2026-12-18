@@ -28,6 +28,7 @@ export function useProject(
   name: string,
   /** Put back unsaved work from before a reload. */
   restore: (s: Stored) => void,
+  live = false,
 ) {
   // `key` is the project as text a moment after the last change; it is unsaved while it differs from `baseline`:
   // what the station started with, or what was last opened or saved (null: whatever it settles to next).
@@ -92,13 +93,14 @@ export function useProject(
   }, [baseline, engine]); // eslint-disable-line react-hooks/exhaustive-deps -- once per station
   // Unsaved work is kept as it happens; while the offer is up, what it offers stays.
   useEffect(() => {
-    if (checked.current !== engine || notice) return;
+    if (live || checked.current !== engine || notice) return;
     if (dirty) saveAutosave(engine, { name, savedAt: Date.now(), project: JSON.parse(key) as StationFlow });
     else clearAutosave(engine);
-  }, [key, dirty]); // eslint-disable-line react-hooks/exhaustive-deps -- when the project changes
+  }, [key, dirty, live]); // eslint-disable-line react-hooks/exhaustive-deps -- when the project changes
 
   return {
     dirty,
+    canJoin: () => baseline !== null && baseline === JSON.stringify(take.current()),
     notice,
     close: () => setNotice(null),
     /** Ask something of the page's own (E1, E5). */

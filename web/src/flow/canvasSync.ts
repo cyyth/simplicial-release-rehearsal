@@ -48,6 +48,7 @@ export function useCanvasSync(
   setNodes: Dispatch<SetStateAction<FlowNode[]>>,
   setEdges: Dispatch<SetStateAction<Wire[]>>,
   fitView: () => void,
+  live = false,
 ) {
   // What the canvas was loaded as, and from which station: a station that comes back (restarted,
   // reconnected) doesn't overwrite what the user changed since.
@@ -68,8 +69,9 @@ export function useCanvasSync(
 
   // Linked blocks follow the station: one per object that spawns one.
   useEffect(() => {
+    if (live) return;
     setNodes((ns) => syncLinked(ns, state.station, state.objects, state.blocks));
-  }, [state.station, state.objects, state.blocks, setNodes]);
+  }, [live, state.station, state.objects, state.blocks, setNodes]);
   // Wires to a block that's gone (its station object was removed), or to a port it no
   // longer has (a magic block switched form), go too.
   useEffect(() => {
@@ -80,6 +82,7 @@ export function useCanvasSync(
   // the canvas since this same station loaded it: then the canvas stays, checked against the
   // (perhaps new) catalog, so a block that's gone shows as missing instead of vanishing.
   useEffect(() => {
+    if (live) return; // the live document owns the canvas across station reconnects
     const now = current.current;
     const r = loadCanvas(canvas.current, now, {
       loaded: state.loaded,

@@ -30,6 +30,23 @@ const selected = <T extends { id: string; selected?: boolean }>(items: T[], old:
 };
 
 class GraphSession extends DocumentSession<Graph, Edit> {
+  readonly history = new FlowHistory();
+
+  // DocumentSession validates the interval and acknowledges our own
+  // prefix before receive. Keep every accepted peer transition, including
+  // changes that cancel out before the next paint.
+  protected override receive(steps: unknown[]) {
+    const received = super.receive(steps);
+    if (!received) return null;
+    let graph = this.state;
+    for (const step of steps as Edit[]) {
+      // The server's graphs omit local edits still waiting to be sent.
+      graph = this.live.unconfirmed.length ? applyEdit(step, graph) : step.after;
+      this.history.peer(graph);
+    }
+    return received;
+  }
+
   get confirmedGraph() {
     return this.live.base;
   }
@@ -43,7 +60,6 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   const { flow: _flow, ...header } = original;
   const windowId = crypto.randomUUID();
   const settings = canonical(o.settings);
-  const history = new FlowHistory();
   let view: View = o;
   let previous = collapseLinks(initial);
   let alive = true,
@@ -144,7 +160,6 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
           session.event({ type: "live-saved", path, session: joined, epoch: 1, version: b.version });
         }
       } else if (answer.status === 409 && b?.steps) {
-        if (!session.pending) for (const entry of b.steps) if (entry.by !== body.window) history.peer(entry.step.after);
         session.event({ type: "live-saved", path, session: joined, epoch: 1, version: b.version });
       } else if (answer.status === 409 && b?.resync) {
         if (session.pending) reject("Other changes overtook this draft. Save a copy.");
@@ -178,6 +193,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     },
     flowAdapter(check, reject),
   );
+  const { history } = session;
 
   function paint(g: Graph) {
     if (!alive) return;
@@ -200,7 +216,6 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   session.watch((g) => {
     if (!alive) return;
     try {
-      history.peer(session.state);
       if (session.pending) keep(session.state);
       paint(JSON.parse(g));
     } catch (e) {

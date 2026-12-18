@@ -161,18 +161,29 @@ export function flowAdapter(check: (g: Graph) => void, reject: (error: unknown) 
 export class FlowHistory {
   past: Edit[] = [];
   future: Edit[] = [];
+  private current?: Graph;
 
   add(edit: Edit) {
+    this.current = edit.after;
     this.past = [...this.past.slice(-99), { before: edit.after, after: edit.before }];
     this.future = [];
   }
   peer(graph: Graph) {
+    const previous = this.current;
+    this.current = graph;
+    if (!previous) return;
+    // Walk both sides of this peer step in parallel. An inverse must fit
+    // both, even when a newer inverse was dropped. Otherwise a move back
+    // to an older position could revive that move or even a block removal.
     const safe = (stack: Edit[]) => {
+      let prior = previous;
       let at = graph;
       const kept: Edit[] = [];
       for (const item of stack.toReversed()) {
         try {
+          const before = applyEdit(item, prior);
           at = applyEdit(item, at);
+          prior = before;
           kept.unshift(item);
         } catch {
           // A conflicting inverse can't be used again.
@@ -188,6 +199,7 @@ export class FlowHistory {
     if (!item) return null;
     const after = applyEdit(item, current);
     check(after);
+    this.current = after;
     (redo ? this.past : this.future).push({ before: after, after: current });
     return { before: current, after };
   }

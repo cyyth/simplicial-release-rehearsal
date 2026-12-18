@@ -33,6 +33,73 @@ test("rebase a move and a parameter change in either order and undo only this wi
   assert.equal(history.step(current, false, topology), null);
 });
 
+function move(g: Graph, id: string, x: number): Graph {
+  return { ...g, nodes: g.nodes.map((n) => (n.id === id ? { ...n, pos: [x, 0] } : n)) };
+}
+
+test("a peer moving a new block back to its first position owns it across the whole undo stack", () => {
+  const history = new FlowHistory();
+  const added = move({ ...base, edges: [] }, "a", 10);
+  const local = move(added, "a", 20);
+  history.add({ before: deleted, after: added });
+  history.add({ before: added, after: local });
+  history.peer(added);
+  assert.equal(history.step(added, false, topology), null);
+});
+
+test("a peer returning to an intermediate position invalidates older moves but keeps independent inverses", () => {
+  const history = new FlowHistory();
+  const other = move(base, "b", 30);
+  const ten = move(other, "a", 10);
+  const param = move(move(edited, "b", 30), "a", 10);
+  const twenty = move(param, "a", 20);
+  history.add({ before: base, after: other });
+  history.add({ before: other, after: ten });
+  history.add({ before: ten, after: param });
+  history.add({ before: param, after: twenty });
+  history.peer(param);
+  assert.deepEqual(history.step(param, false, topology)?.after, ten);
+  const onlyPeer = move(base, "a", 10);
+  assert.deepEqual(history.step(ten, false, topology)?.after, onlyPeer);
+  assert.equal(history.step(onlyPeer, false, topology), null);
+  assert.deepEqual(history.step(onlyPeer, true, topology)?.after, ten);
+  assert.deepEqual(history.step(ten, true, topology)?.after, param);
+  assert.equal(history.step(param, true, topology), null);
+});
+
+test("redo skips every move on a peer-owned field while retaining an independent change", () => {
+  const history = new FlowHistory();
+  const ten = move(base, "a", 10);
+  const twenty = move(base, "a", 20);
+  const both = move(twenty, "b", 40);
+  history.add({ before: base, after: ten });
+  history.add({ before: ten, after: twenty });
+  history.add({ before: twenty, after: both });
+  assert.deepEqual(history.step(both, false, topology)?.after, twenty);
+  assert.deepEqual(history.step(twenty, false, topology)?.after, ten);
+  assert.deepEqual(history.step(ten, false, topology)?.after, base);
+  history.peer(ten);
+  const independent = move(ten, "b", 40);
+  assert.deepEqual(history.step(ten, true, topology)?.after, independent);
+  assert.equal(history.step(independent, true, topology), null);
+});
+
+test("a peer changing a value and restoring it cannot revive either stack or claim another parameter", () => {
+  const history = new FlowHistory();
+  const y = { ...base, nodes: [{ ...base.nodes[0], params: { x: 1, y: 7 } }, base.nodes[1]] };
+  const x = { ...y, nodes: [{ ...y.nodes[0], params: { x: 2, y: 7 } }, y.nodes[1]] };
+  const later = { ...y, nodes: [{ ...y.nodes[0], params: { x: 3, y: 7 } }, y.nodes[1]] };
+  history.add({ before: base, after: y });
+  history.add({ before: y, after: x });
+  history.add({ before: x, after: later });
+  assert.deepEqual(history.step(later, false, topology)?.after, x);
+  history.peer(y);
+  history.peer(x);
+  assert.equal(history.step(x, true, topology), null);
+  assert.deepEqual(history.step(x, false, topology)?.after, edited);
+  assert.equal(history.step(edited, false, topology), null);
+});
+
 test("parameter identity and wire identity include both ports, bends and linked subsystems survive", () => {
   const linked: Graph = {
     ...base,

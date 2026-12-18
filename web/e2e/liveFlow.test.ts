@@ -207,25 +207,59 @@ echo '${JSON.stringify([
 
     // A reply lost *after* the durable write is distinct from a network
     // outage before it. Rejoin must acknowledge the prefix exactly once.
+    await setValue(a, "m", "8");
+    await node(b, "m").getByText("8", { exact: true }).waitFor();
+    await live(a, 2);
+    let lose!: () => void;
+    const reply = new Promise<void>((ok) => {
+      lose = ok;
+    });
     let dropped = false;
     await a.route(route, async (r) => {
       if (!dropped && r.request().postDataJSON().steps?.length) {
         const response = await r.fetch();
         assert.equal(response.status(), 200);
         dropped = true;
+        await reply;
         await r.abort();
       } else await r.continue();
     });
-    const wasX = at("n").pos![0];
+    const positionX = (id: string) => {
+      const pos = at(id).pos;
+      assert.ok(pos);
+      return pos[0];
+    };
+    const wasX = positionX("n");
     await move(a, "n", 50);
-    await waitFor("the dropped acknowledgement", () => dropped);
+    await waitFor("the move to reach disk", () => dropped);
+    // Keep an unsent local edit behind the missing receipt. Both peer
+    // edits must count, even though their combined effect is invisible.
+    const displayX = positionX("d");
+    await move(a, "d", 45);
+    await setValue(b, "m", "9");
+    await waitFor("first peer value", () => at("m").params?.value === 9);
+    await setValue(b, "m", "8");
+    await waitFor("restored peer value", () => at("m").params?.value === 8);
+    const missed = a.waitForResponse((r) => r.url().includes("/hub/live?") && r.status() === 409);
+    lose();
+    const interval = (await (await missed).json()).steps;
+    assert.equal(interval.length, 3);
+    assert.equal(interval[0].by, original.postDataJSON().window);
+    assert.ok(interval.slice(1).every((s: { by: string }) => s.by !== interval[0].by));
+    await waitFor("rebased unsent move", () => positionX("d") > displayX);
     await live(a, 2);
     await a.unroute(route);
-    const saved = at("n").pos![0];
+    const saved = positionX("n");
     assert.ok(saved > wasX);
     await a.keyboard.press("Control+z");
-    await waitFor("undo once after the dropped acknowledgement", () => at("n").pos![0] === wasX);
-    t.diagnostic("A lost acknowledgement was recovered without a second move.");
+    await waitFor("undo unsent move", () => positionX("d") === displayX);
+    await a.keyboard.press("Control+z");
+    await waitFor("undo once after the dropped acknowledgement", () => positionX("n") === wasX);
+    await a.keyboard.press("Control+z");
+    await waitFor("an older independent undo", () => positionX("m") === savedX || at("m").params?.value !== 8);
+    assert.equal(at("m").params?.value, 8);
+    assert.equal(positionX("m"), savedX);
+    t.diagnostic("The lost receipt, unsent move and older independent undo preserved the peer's restored value.");
 
     const c = await fresh();
     await open(c, url.replace(String(web), String(second)).replace("one:same", "two:same"));

@@ -1,6 +1,5 @@
-// ?open=<hub>:<path>: the flow the window's address asks for, opened once the station has said hello (it survives a
-// station switch), or without one; no hub: the folder the page's server works in. A window opened on a file with no
-// station of its own (Malachite's Open in Simplicial) goes straight to the flow's station.
+// ?open=<hub>:<path> starts a .pst with its starter graph or opens a flow on its station.
+// A bare path uses the served workspace. Flow links survive a station switch.
 import { useEffect, useRef } from "react";
 import {
   findStation,
@@ -9,12 +8,19 @@ import {
   rootOf,
   type OpenedFile,
   type Place,
-  type Root,
   type Served,
+  type Which,
 } from "./hubs.ts";
 import type { MessageId, Values } from "./messages.ts";
 import type { StationFlow, StationFlow0 } from "./protocol.ts";
 import { toSearch, type Opening } from "./stationLink.ts";
+
+export function startupTarget(o: NonNullable<Opening["open"]>, workspace: Parameters<typeof rootOf>[0]) {
+  const root = o.hub ? { hub: o.hub } : rootOf(workspace);
+  if (!root) throw new Error("no folder open");
+  const at = { ...root, path: o.path };
+  return o.path.endsWith(".pst") ? { station: at } : { flow: at };
+}
 
 /** Whether the address's flow can open now: `null` not yet (or nothing to open); `first`, the window has no station
  *  of its own and goes to the flow's. Else the station's starter first: graph.load ends it (variables.load and
@@ -53,7 +59,7 @@ export function useOpenOnStart(
       auto?: boolean,
       started?: boolean,
     ) => Promise<unknown>;
-    switchTo: (to: Place, open: OpenedFile | null, o?: { use?: boolean }) => Promise<boolean>;
+    switchTo: (to: Place | Which, open: OpenedFile | null, o?: { use?: boolean }) => Promise<boolean>;
     done: () => void;
     failed: (id: MessageId, err: unknown, params?: Values) => void;
   },
@@ -68,21 +74,18 @@ export function useOpenOnStart(
       try {
         const served = await getWorkspace();
         setWs(served.workspace);
-        const root: Root | undefined = o.hub ? { hub: o.hub } : rootOf(served.workspace);
-        if (!root) throw new Error("no folder open");
-        if (now.first) {
-          const f = await findStation({ ...root, path: o.path });
-          // the station the flow itself points to: take it whatever it names (`use`); on its way, the page reloads there
-          if ("found" in f && (await switchTo(f.found, { ...root, path: o.path }, { use: true }))) return;
+        const { station, flow } = startupTarget(o, served.workspace);
+        if (station) {
+          if (await switchTo(station, null)) return;
+        } else {
+          if (now.first) {
+            const f = await findStation(flow);
+            // The flow's own station: take it whatever it names. The page reloads there.
+            if ("found" in f && (await switchTo(f.found, flow, { use: true }))) return;
+          }
+          // Auto once: after the switch a mismatch asks instead of looping.
+          await take(await readFlow(flow, flow.path), flow, address.use, !address.start, !!address.start);
         }
-        // auto once: after the switch (?start=) the flow is on its station; a mismatch then asks, it doesn't loop
-        await take(
-          await readFlow(root, o.path),
-          { ...root, path: o.path },
-          address.use,
-          !address.start,
-          !!address.start,
-        );
       } catch (e) {
         failed("simplicial.msg.not-opened", e, { name: o.path });
       }

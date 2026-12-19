@@ -73,15 +73,7 @@ using Names = std::set<std::string>;
 
 // Match the identifier boundaries in the page's renameInFormula. Keep
 // spacing, numeric exponents and identifiers containing the name intact.
-bool rebind(json& value, const Names& local, const std::string& from, const std::string& to, bool fixed = false) {
-  const auto replace = [&](std::string& word) {
-    if (local.contains(word)) return true;
-    if (word == to) return false; // a reference to another source would be captured
-    if (word != from) return true;
-    if (fixed || to.empty() || local.contains(to)) return false;
-    word = to;
-    return true;
-  };
+bool visit_names(json& value, const auto& replace) {
   if (value.contains("var")) {
     if (!value["var"].is_string() || value.size() != 1) return false;
     return replace(value["var"].get_ref<std::string&>());
@@ -100,10 +92,144 @@ bool rebind(json& value, const Names& local, const std::string& from, const std:
     while (i < text.size() && ident(text[i])) ++i;
     auto word = text.substr(start, i - start);
     if (!replace(word)) return false;
-    if (word == to) {
+    if (text.compare(start, i - start, word) != 0) {
       text.replace(start, i - start, word);
       i = start + word.size();
     }
+  }
+  return true;
+}
+
+bool rebind(json& value, const Names& local, const std::string& from, const std::string& to, bool fixed = false) {
+  return visit_names(value, [&](std::string& word) {
+    if (local.contains(word)) return true;
+    if (word == to) return false; // a reference to another source would be captured
+    if (word != from) return true;
+    if (fixed || to.empty() || local.contains(to)) return false;
+    word = to;
+    return true;
+  });
+}
+
+// Track dependencies rather than expanding formula text. Match resolveMasks:
+// a pass updates siblings in declaration order and never substitutes the
+// parameter itself. Residual names go to the enclosing scope, once per level.
+using Inputs = std::map<std::string, Names>;
+
+Names substitute(const Names& names, const Inputs& scope, const std::string& except = {}) {
+  Names out;
+  for (const auto& name : names) {
+    auto entry = scope.find(name);
+    if (name == except || entry == scope.end()) out.insert(name);
+    else out.insert(entry->second.begin(), entry->second.end());
+  }
+  return out;
+}
+
+bool collect_names(json& value, Names& names) {
+  return visit_names(value, [&](const std::string& name) {
+    names.insert(name);
+    return true;
+  });
+}
+
+// A linked file contributes only the dependencies of its blocks. Never
+// rename inside that file. Its caller supplies the mask and instance values.
+bool graph_inputs(json& flow, const fs::path& root, const fs::path& path, Names& globals, int depth,
+                  const std::string& from = {}, const std::string& to = {}) {
+  if (depth >= 64) return false;
+  std::map<std::string, json> declarations;
+  Inputs uses;
+  std::map<std::string, const json*> groups;
+  std::map<std::string, Names> masks;
+  std::map<std::string, std::string> owner;
+  if (flow.contains("groups")) {
+    for (const auto& g : flow["groups"]) {
+      const auto id = g.at("id").get<std::string>();
+      groups.emplace(id, &g);
+      for (const auto& node : g.at("nodes"))
+        if (!owner.emplace(node.get<std::string>(), id).second) return false;
+      if (g.contains("values") && !g["values"].is_object()) return false;
+      auto mask = g.value("mask", json::array());
+      // A linked group only stores its instance values. Resolve sibling
+      // parameters from the same hub's .pss without modifying either mask.
+      if (g.contains("source")) {
+        const auto rel = (path.parent_path() / g.at("source").at("path").get<std::string>()).lexically_normal();
+        const auto file = hubs::inside(root, rel.generic_string());
+        if (!file || file->extension() != ".pss") return false;
+        auto linked = json::parse(read_flow(*file), nullptr, false);
+        if (!linked.is_object() || !graph_inputs(linked.at("flow"), root, rel, uses[id], depth + 1)) return false;
+        mask = linked.value("params", json::array());
+      }
+      if (!mask.is_array()) return false;
+      for (const auto& m : mask) {
+        const auto key = m.at("name").get<std::string>();
+        if (m.contains("value") || m.contains("expr") || (g.contains("values") && g["values"].contains(key)))
+          masks[id].insert(key);
+      }
+      declarations[id] = std::move(mask);
+    }
+  }
+  const auto scope = [&](std::string id, Names& local) {
+    for (int level = 0; !id.empty(); ++level) {
+      if (level >= 64 || !groups.contains(id)) return false;
+      const auto& mask = masks[id];
+      local.insert(mask.begin(), mask.end());
+      id = groups.at(id)->value("parent", "");
+    }
+    return true;
+  };
+  for (auto& n : flow.at("nodes")) {
+    if (!n.contains("params")) continue;
+    Names local;
+    const auto& id = owner[n.at("id").get<std::string>()];
+    if (!scope(id, local)) return false;
+    for (auto& p : n["params"]) {
+      if (!from.empty() && !rebind(p, local, from, to)) return false;
+      if (!collect_names(p, uses[id])) return false;
+    }
+  }
+  std::map<std::string, Inputs> resolved;
+  if (flow.contains("groups")) {
+    for (auto& g : flow["groups"]) {
+      Names outer;
+      if (!scope(g.value("parent", ""), outer)) return false;
+      // resolveMasks substitutes siblings, excluding the parameter itself.
+      const auto local = [&](const std::string& key) {
+        auto names = masks[g.at("id").get<std::string>()];
+        names.erase(key);
+        names.insert(outer.begin(), outer.end());
+        return names;
+      };
+      if (g.contains("values"))
+        for (auto& [key, v] : g["values"].items())
+          if (!from.empty() && !rebind(v, local(key), from, to)) return false;
+      if (g.contains("mask"))
+        for (auto& m : g["mask"]) {
+          const auto key = m.at("name").get<std::string>();
+          if (g.contains("values") && g["values"].contains(key)) continue;
+          if (!from.empty() && !rebind(m, local(key), from, to, true)) return false;
+        }
+      const auto id = g.at("id").get<std::string>();
+      auto& inputs = resolved[id];
+      auto& mask = declarations.at(id);
+      for (auto& m : mask) {
+        const auto key = m.at("name").get<std::string>();
+        if (!masks[id].contains(key)) continue;
+        auto& value = g.contains("values") && g["values"].contains(key) ? g["values"][key] : m;
+        if (!collect_names(value, inputs[key])) return false;
+      }
+      for (std::size_t pass = 0; pass < mask.size(); ++pass)
+        for (const auto& m : mask) {
+          const auto key = m.at("name").get<std::string>();
+          if (inputs.contains(key)) inputs[key] = substitute(inputs.at(key), inputs, key);
+        }
+    }
+  }
+  for (auto& [owner_id, names] : uses) {
+    for (auto id = owner_id; !id.empty(); id = groups.at(id)->value("parent", ""))
+      names = substitute(names, resolved.at(id));
+    globals.insert(names.begin(), names.end());
   }
   return true;
 }
@@ -121,75 +247,8 @@ bool rename_variable(json& doc, const std::string& from, const std::string& to, 
     for (auto& v : doc["variableOverrides"])
       if (!rebind(v, {}, from, to)) return false;
 
-  auto& flow = doc.at("flow");
-  std::map<std::string, const json*> groups;
-  std::map<std::string, Names> masks;
-  std::map<std::string, std::string> owner;
-  if (flow.contains("groups")) {
-    for (const auto& g : flow["groups"]) {
-      const auto id = g.at("id").get<std::string>();
-      groups.emplace(id, &g);
-      for (const auto& node : g.at("nodes"))
-        if (!owner.emplace(node.get<std::string>(), id).second) return false;
-      if (g.contains("values") && !g["values"].is_object()) return false;
-      auto mask = g.value("mask", json::array());
-      // A linked group only stores its instance values. Resolve sibling
-      // parameters from the same hub's .pss without modifying either mask.
-      if (g.contains("source") && g.contains("values") && !g["values"].empty()) {
-        const auto rel = (path.parent_path() / g.at("source").at("path").get<std::string>()).lexically_normal();
-        const auto file = hubs::inside(root, rel.generic_string());
-        if (!file || file->extension() != ".pss") return false;
-        const auto linked = json::parse(read_flow(*file), nullptr, false);
-        if (!linked.is_object()) return false;
-        mask = linked.value("params", json::array());
-      }
-      if (!mask.is_array()) return false;
-      for (const auto& m : mask) {
-        const auto key = m.at("name").get<std::string>();
-        if (m.contains("value") || m.contains("expr") || (g.contains("values") && g["values"].contains(key)))
-          masks[id].insert(key);
-      }
-    }
-  }
-  const auto scope = [&](std::string id, Names& local) {
-    for (int depth = 0; !id.empty(); ++depth) {
-      if (depth >= 64 || !groups.contains(id)) return false;
-      const auto& mask = masks[id];
-      local.insert(mask.begin(), mask.end());
-      id = groups.at(id)->value("parent", "");
-    }
-    return true;
-  };
-  for (auto& n : flow.at("nodes")) {
-    if (!n.contains("params")) continue;
-    Names local;
-    if (!scope(owner[n.at("id").get<std::string>()], local)) return false;
-    for (auto& p : n["params"])
-      if (!rebind(p, local, from, to)) return false;
-  }
-  if (flow.contains("groups")) {
-    for (auto& g : flow["groups"]) {
-      Names outer;
-      if (!scope(g.value("parent", ""), outer)) return false;
-      // resolveMasks substitutes siblings, excluding the parameter itself.
-      const auto local = [&](const std::string& key) {
-        auto names = masks[g.at("id").get<std::string>()];
-        names.erase(key);
-        names.insert(outer.begin(), outer.end());
-        return names;
-      };
-      if (g.contains("values"))
-        for (auto& [key, v] : g["values"].items())
-          if (!rebind(v, local(key), from, to)) return false;
-      if (g.contains("mask"))
-        for (auto& m : g["mask"]) {
-          const auto key = m.at("name").get<std::string>();
-          if (g.contains("values") && g["values"].contains(key)) continue;
-          if (!rebind(m, local(key), from, to, true)) return false;
-        }
-    }
-  }
-  return true;
+  Names inputs;
+  return graph_inputs(doc.at("flow"), root, path, inputs, 0, from, to) && !inputs.contains(from);
 }
 
 bool valid_variables(const json& before, const json& after, const fs::path& root, const fs::path& path) {
@@ -389,7 +448,8 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
       if (!valid_variables(*next, after, root, path))
         return reply(
             422,
-            {{"why", "Check the variable name, bindings and linked files. Keep the subsystem structure unchanged."}});
+            {{"why",
+              "Check the variable name, bindings and linked files. Update dependent mask values before renaming or removing a variable."}});
       next = &after;
     }
   } catch (const json::exception&) {

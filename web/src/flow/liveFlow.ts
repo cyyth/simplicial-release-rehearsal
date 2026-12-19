@@ -65,14 +65,9 @@ class GraphSession extends DocumentSession<LiveDocument, Edit> {
   readonly history: FlowHistory;
   recovery?: LiveDocument;
   private readonly reject: (error: unknown) => void;
-  private readonly linked?: Graph["groups"];
+  private readonly linked?: Graph;
 
-  constructor(
-    options: LiveOptions,
-    check: (g: Graph) => void,
-    reject: (error: unknown) => void,
-    linked?: Graph["groups"],
-  ) {
+  constructor(options: LiveOptions, check: (g: Graph) => void, reject: (error: unknown) => void, linked?: Graph) {
     super(options, flowAdapter(check, reject, linked));
     this.linked = linked;
     this.history = new FlowHistory(check, linked);
@@ -265,7 +260,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     },
     check,
     reject,
-    initial.groups,
+    initial,
   );
   const { history } = session;
 
@@ -341,7 +336,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       if (!same(header(draft.document), header(original)) || (!same(target, opened) && !same(base, opened)))
         throw new Error(changedDraft);
       if (!same(target, opened)) {
-        for (const edit of recoveryEdits(opened, target, initial.groups)) session.edit(edit);
+        for (const edit of recoveryEdits(opened, target, initial)) session.edit(edit);
       }
     }
     session.start();
@@ -397,7 +392,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       if (same(previous, current)) return;
       try {
         const before = session.state;
-        const after = applyEdit({ before: previous, after: current }, before, false, initial.groups);
+        const after = applyEdit({ before: previous, after: current }, before, false, initial);
         previous = current;
         if (same(before, after)) return;
         history.add({ before, after });

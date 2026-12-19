@@ -9,17 +9,21 @@ type View = { nodes: FlowNode[]; edges: Wire[]; variables: Variables };
 type Snapshot = View & { key: string; source: GraphSource };
 type History = { canUndo: boolean; canRedo: boolean; undo: () => void; redo: () => void };
 
+export type HistoryOptions = {
+  view: View;
+  restore: (view: View) => void;
+  locked: boolean;
+  live: History | null;
+};
+
 // Canvas-only snapshots can resurrect bindings without their definitions.
 // Take the two together, once per edit (a drag ends on pointer up). Save
 // doesn't start a new history. Opening a document or joining live does.
 export function useProjectHistory(
-  view: View,
+  { view, restore, locked, live }: HistoryOptions,
   flow: Graph,
   original: Graph | undefined,
-  restore: (view: View) => void,
   ready: boolean,
-  locked: boolean,
-  live: History | null,
 ): History & { source?: GraphSource } {
   const past = useRef<Snapshot[]>([]);
   const future = useRef<Snapshot[]>([]);

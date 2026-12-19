@@ -64,7 +64,7 @@ async function setValue(p: Page, id: string, value: string) {
   await p.keyboard.press("Escape");
 }
 
-async function windows(t: TestContext, seed: StationFlow) {
+async function servers(t: TestContext, seed: StationFlow) {
   const tmp = tempDir("live");
   const folder = path.join(tmp, "one"),
     other = path.join(tmp, "two");
@@ -104,6 +104,11 @@ echo '${JSON.stringify([
   ];
   t.after(() => stopAll(kids).then(() => removeTemp(tmp)));
   await Promise.all([waitForServer(web), waitForServer(second)]);
+  return { file, disk, at, url, web, second, base, headers, server, kids, folder, other, env };
+}
+
+async function windows(t: TestContext, seed: StationFlow) {
+  const running = await servers(t, seed);
   const [bin, args] = browser()!;
   const chrome = await chromium.launch({ executablePath: bin, args });
   t.after(() => chrome.close());
@@ -115,7 +120,7 @@ echo '${JSON.stringify([
     return p;
   }
   const [a, b] = await Promise.all([fresh(), fresh()]);
-  return { a, b, file, disk, at, url, errors, fresh, web, second, base, headers, server, kids, folder, other, env };
+  return { ...running, a, b, errors, fresh };
 }
 
 test("two windows on a saved hub flow share edits through the page server", {
@@ -1289,35 +1294,335 @@ test("a nested instance formula refuses capture and partial writes, retries once
   assert.deepEqual(disk(), after);
 });
 
+const subsystem = JSON.stringify({
+  paperboat: 1,
+  kind: "subsystem",
+  name: "part",
+  params: [
+    { name: "hold", type: "number", value: 19 },
+    { name: "localGain", type: "number", value: 1 },
+  ],
+  flow: { nodes: [{ id: "y", type: "constant", params: { value: { var: "localGain" } }, pos: [0, 0] }], edges: [] },
+});
+const linked = (name: string) => {
+  const doc = annotated(name);
+  Object.assign(doc.flow, { custom: "alive" });
+  doc.flow.nodes.splice(2, 1);
+  doc.flow.edges[1].from[0] = "inner/y";
+  doc.flow.groups = [
+    {
+      id: "inner",
+      kind: "subsystem",
+      nodes: [],
+      pos: [0, 220],
+      source: { name: "part", path: "part.pss" },
+      values: { hold: { var: name }, localGain: { expr: "hold + 1" } },
+    },
+  ];
+  return doc;
+};
+
+function mutual() {
+  const doc = annotated("hold");
+  doc.variables?.pop();
+  doc.flow.nodes[0].params = { value: 52 };
+  assert.ok(doc.flow.groups);
+  const group = doc.flow.groups[0];
+  group.mask?.unshift({ name: "hold", type: "number", value: 19 });
+  group.values = { hold: { var: "localGain" }, localGain: { var: "hold" } };
+  return doc;
+}
+
+test("mutual mask bindings protect Save and recovered Replace", { skip: missing }, async (t) => {
+  const seed = mutual();
+  const { a, b, file, url, fresh } = await ordinary(t, seed);
+  const bytes = fs.readFileSync(file);
+  const posts: string[] = [];
+  a.on("request", (r) => {
+    if (r.method() === "POST" && r.url().includes("/hub/file?")) posts.push(r.url());
+  });
+  assert.deepEqual(await displays(a), ["52", "52"]);
+  await row(a, "hold").click();
+  await button(a, "Remove hold").click();
+  await row(a, "hold").waitFor({ state: "hidden" });
+  const removed = structuredClone(seed);
+  delete removed.variables;
+  for (const restored of [false, true]) {
+    if (restored) await restoreDraft(a, removed);
+    await a.keyboard.press("Control+s");
+    if (restored) await button(a, "Replace").click();
+    await waitFor(
+      "binding check",
+      async () =>
+        !!posts.length ||
+        (await a
+          .getByText(/y.value still uses "hold"/)
+          .first()
+          .isVisible()),
+    );
+    assert.deepEqual(posts, []);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.deepEqual(await autosave(a), removed);
+  }
+  await restoreDraft(a, removed);
+  await b.goto(url);
+  await row(b, "hold").waitFor();
+  assert.deepEqual(await displays(b), ["52", "52"]);
+  await a.bringToFront();
+  await button(a, "Variable").click();
+  const number = a.locator(".vedit input").nth(1);
+  await number.fill("52");
+  await number.press("Enter");
+  await rename(a, "x", "hold");
+  await row(a, "hold").waitFor();
+  await a.keyboard.press("Control+s");
+  const reply = fileReply(a);
+  await button(a, "Replace").click();
+  assert.equal((await reply).status(), 200);
+  assert.equal(posts.length, 1);
+  const c = await fresh();
+  await c.goto(url);
+  await row(c, "hold").waitFor();
+  assert.deepEqual(await displays(c), ["52", "52"]);
+});
+
+test("mutual mask bindings refuse a live rename before submission and keep both editors usable", {
+  skip: missing,
+}, async (t) => {
+  const { a, b, file, url, fresh, at } = await pair(t, mutual());
+  const bytes = fs.readFileSync(file);
+  const posts: string[] = [];
+  a.on("request", (r) => {
+    if (r.url().includes("/hub/live?") && r.postDataJSON().steps?.length) posts.push(r.url());
+  });
+  assert.deepEqual(await displays(a), ["52", "52"]);
+  await row(a, "hold").click();
+  const field = a.locator(".vedit input").first();
+  await field.fill("changed");
+  await field.press("Enter");
+  await waitFor(
+    "rename check",
+    async () =>
+      !!posts.length ||
+      (await a
+        .getByText(/still uses "hold"/)
+        .first()
+        .isVisible()),
+  );
+  assert.deepEqual(posts, []);
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  await a.keyboard.press("Escape");
+  assert.deepEqual(await displays(b), ["52", "52"]);
+  const c = await fresh();
+  await c.goto(url);
+  await row(c, "hold").waitFor();
+  assert.deepEqual(await displays(c), ["52", "52"]);
+  await a.bringToFront();
+  await move(a, "x", 48);
+  await waitFor("subsequent edit", () => at("x").pos![0] > 0);
+  await live(a, 2);
+  await live(b, 2);
+});
+
+for (const source of [false, true]) {
+  test(`direct writer refuses rename and removal through a ${source ? "linked" : "local"} mask without advancing the revision`, {
+    skip: missing,
+  }, async (t) => {
+    const seed = source ? linked("hold") : mutual();
+    if (source) {
+      seed.variables?.pop();
+      seed.flow.nodes[0].params = { value: 52 };
+      assert.ok(seed.flow.groups);
+      seed.flow.groups[0].values = { hold: { var: "localGain" }, localGain: { var: "hold" } };
+    }
+    const { base, headers, file, folder } = await servers(t, seed);
+    if (source) fs.writeFileSync(path.join(folder, "part.pss"), subsystem);
+    const bytes = fs.readFileSync(file);
+    const post = (body: object) =>
+      fetch(base + "/__paperboat/hub/live?hub=one&path=same.psf", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ window: "writer", ...body }),
+      });
+    const joined = await post({ route: "join" });
+    assert.equal(joined.status, 200);
+    const { session, epoch, version, text } = await joined.json();
+    const before = JSON.parse(text);
+    const write = (after: unknown) =>
+      post({ route: "steps", session, epoch, version, batch: "edit", steps: [{ before, after }] });
+    for (const variables of [[{ ...before.variables[0], name: "changed" }], []]) {
+      const response = await write({ ...before, variables });
+      assert.equal(response.status, 422);
+      assert.match((await response.json()).why, /bindings/);
+      assert.deepEqual(fs.readFileSync(file), bytes);
+      assert.equal((await (await post({ route: "here", session })).json()).version, version);
+    }
+    const moved = structuredClone(before);
+    moved.flow.nodes[0].pos[0] = 48;
+    assert.equal((await (await write(moved)).json()).version, version + 1);
+  });
+}
+
+for (const replace of [false, true]) {
+  test(`linked recovery after refusal preserves the submitted file on ${replace ? "Replace" : "Save as"}`, {
+    skip: missing,
+  }, async (t) => {
+    const { a, b, file, url, folder } = await windows(t, linked("hold"));
+    const part = path.join(folder, "part.pss");
+    fs.writeFileSync(part, subsystem);
+    await a.goto(url);
+    await row(a, "hold").waitFor();
+    assert.deepEqual(await displays(a), ["52", "53"]);
+    await rename(a, "hold", "changed");
+    const bytes = fs.readFileSync(file);
+    fs.chmodSync(file, 0o444);
+    const refused = fileReply(a);
+    await a.keyboard.press("Control+s");
+    const response = await refused;
+    assert.equal(response.status(), 403);
+    const intended = JSON.parse(response.request().postDataJSON().text);
+    assert.deepEqual(intended, linked("changed"));
+    assert.deepEqual(await autosave(a), intended);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    fs.chmodSync(file, 0o600);
+    await a.reload();
+    await button(a, "Restore").click();
+    await row(a, "changed").waitFor();
+    await a.locator(".pg-flow .dirty").waitFor();
+    assert.deepEqual(await displays(a), ["52", "53"]);
+    await a.keyboard.press("Control+s");
+    await button(a, "Replace").waitFor();
+    if (!replace) await a.getByLabel("File name", { exact: true }).fill("copy");
+    const accepted = fileReply(a);
+    await button(a, replace ? "Replace" : "Save").click();
+    const written = await accepted;
+    assert.equal(written.status(), 200);
+    assert.deepEqual(written.request().postDataJSON(), intended);
+    const target = replace ? "same.psf" : "copy.psf";
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, target), "utf8")), intended);
+    if (!replace) assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.equal(fs.readFileSync(part, "utf8"), subsystem);
+    await b.goto(url.replace("same.psf", target));
+    await row(b, "changed").waitFor();
+    assert.deepEqual(await displays(b), ["52", "53"]);
+  });
+}
+
+test("an older expanded linked draft can be rescued but cannot replace a file", { skip: missing }, async (t) => {
+  const { a, b, file, folder, url } = await windows(t, linked("hold"));
+  fs.writeFileSync(path.join(folder, "part.pss"), subsystem);
+  const bytes = fs.readFileSync(file);
+  await a.goto(url);
+  await row(a, "hold").waitFor();
+  await a.waitForTimeout(500);
+  await rename(a, "hold", "changed");
+  await a.locator(".pg-flow .dirty").waitFor();
+  // Before linked drafts included the file, only the expanded editor view survived.
+  await a.evaluate(() => {
+    const key = "simplicial.autosave:scratchpad";
+    const { name, savedAt, expanded, project } = JSON.parse(localStorage.getItem(key) ?? "null");
+    const { paperboat, station, variables, run } = project;
+    localStorage.setItem(
+      key,
+      JSON.stringify({ name, savedAt, project: { paperboat, station, variables, run, flow: expanded } }),
+    );
+  });
+  for (let reload = 0; reload < 2; reload++) {
+    await a.reload();
+    await button(a, "Restore").click();
+    await row(a, "changed").waitFor();
+    await a.locator(".pg-flow .dirty").waitFor();
+    await a.keyboard.press("Control+s");
+    await button(a, "Replace").click();
+    await a
+      .getByText(/Save a copy under a new name/)
+      .first()
+      .waitFor();
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.ok(await autosave(a));
+  }
+  await a.keyboard.press("Control+s");
+  await button(a, "Replace").waitFor();
+  await a.getByLabel("File name", { exact: true }).fill("copy");
+  const accepted = fileReply(a);
+  await button(a, "Save").click();
+  const request = await accepted;
+  assert.equal(request.status(), 200);
+  const duplicate = await a.request.post(request.url(), { headers: { "X-Paperboat-Page": "1" }, data: {} });
+  assert.equal(duplicate.status(), 409);
+  assert.deepEqual(fs.readFileSync(file), bytes);
+  await b.goto(url.replace("same.psf", "copy.psf"));
+  await row(b, "changed").waitFor();
+  assert.deepEqual(await displays(b), ["52", "53"]);
+});
+
+test("same endpoints with different wire records stay dirty across a late Save", { skip: missing }, async (t) => {
+  const seed = structuredClone(pairFlow);
+  seed.flow.edges = [{ from: ["y", "y"], to: ["u", "in"] }];
+  const fresh = structuredClone(seed);
+  Object.assign(seed.flow.edges[0], { tag: "original", meta: { preserve: 7 } });
+  const { a, disk, folder } = await ordinary(t, seed);
+  fs.writeFileSync(path.join(folder, "other.psf"), JSON.stringify(pairFlow));
+  const hit = a.locator(".pg-flow .wire-hit");
+  const point = await hit.evaluate((el: SVGPathElement) => {
+    const mid = el.getPointAtLength(el.getTotalLength() / 2);
+    const matrix = el.getScreenCTM();
+    if (!matrix) throw new Error("wire is not visible");
+    const pt = new DOMPoint(mid.x, mid.y).matrixTransform(matrix);
+    return { x: pt.x, y: pt.y };
+  });
+  await a.mouse.click(point.x, point.y);
+  await a.keyboard.press("Delete");
+  await hit.waitFor({ state: "detached" });
+  await save(a, disk, { ...seed, flow: { ...seed.flow, edges: [] } });
+  await node(a, "y")
+    .locator('[data-handleid="y"]')
+    .dragTo(node(a, "u").locator('[data-handleid="in"]'), { force: true });
+  await hit.waitFor({ state: "attached" });
+  await duringSave(a, async () => {
+    assert.deepEqual(disk(), fresh);
+    await a.keyboard.press("Control+z");
+    await hit.waitFor({ state: "detached" });
+    await a.keyboard.press("Control+z");
+    await hit.waitFor({ state: "attached" });
+    await waitFor(
+      "original wire",
+      async () => JSON.stringify((await autosave(a))?.flow.edges) === JSON.stringify(seed.flow.edges),
+    );
+  });
+  assert.equal(await a.locator(".pg-flow .dirty").count(), 1);
+  assert.deepEqual(await autosave(a), seed);
+  await button(a, "Edit live").click();
+  await a.getByText("Save this flow and stop any run before joining.").waitFor();
+  await a.keyboard.press("Escape");
+  await a.keyboard.press("Control+w");
+  await button(a, "Don't save").waitFor();
+  await button(a, /^Cancel\b/).click();
+  await a.locator(".ws-files").click();
+  await a.locator(".hub-fly .file-row").filter({ hasText: "other.psf" }).click();
+  await button(a, "Don't save").waitFor();
+  await button(a, /^Cancel\b/).click();
+  await a.keyboard.press("Control+y");
+  await hit.waitFor({ state: "detached" });
+  await a.keyboard.press("Control+y");
+  await hit.waitFor({ state: "attached" });
+  await a.locator(".pg-flow .dirty").waitFor({ state: "hidden" });
+  assert.equal(await autosave(a), undefined);
+  await a.keyboard.press("Control+z");
+  await hit.waitFor({ state: "detached" });
+  await a.keyboard.press("Control+z");
+  await hit.waitFor({ state: "attached" });
+  await restoreDraft(a, seed);
+  await a.keyboard.press("Control+s");
+  const reply = fileReply(a);
+  await button(a, "Replace").click();
+  assert.equal((await reply).status(), 200);
+  assert.deepEqual(disk(), seed);
+});
+
 test("a linked instance sees its other parameters, leaves its source alone and follows undo", {
   skip: missing,
 }, async (t) => {
-  const subsystem = JSON.stringify({
-    paperboat: 1,
-    kind: "subsystem",
-    name: "part",
-    params: [
-      { name: "hold", type: "number", value: 19 },
-      { name: "localGain", type: "number", value: 1 },
-    ],
-    flow: { nodes: [{ id: "y", type: "constant", params: { value: { var: "localGain" } }, pos: [0, 0] }], edges: [] },
-  });
-  const linked = (name: string) => {
-    const doc = masked(name, false);
-    doc.flow.nodes.splice(2, 1);
-    doc.flow.edges[1].from[0] = "inner/y";
-    doc.flow.groups = [
-      {
-        id: "inner",
-        kind: "subsystem",
-        nodes: [],
-        pos: [0, 220],
-        source: { name: "part", path: "part.pss" },
-        values: { hold: { var: name }, localGain: { expr: "hold + 1" } },
-      },
-    ];
-    return doc;
-  };
   const before = linked("hold");
   const { a, b, disk, folder } = await pair(t, before, subsystem);
   assert.deepEqual(await displays(a), ["52", "53"]);

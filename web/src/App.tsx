@@ -42,10 +42,8 @@ import {
   type Theme,
   type Toast,
 } from "@paperboatlab/ui";
-import { checkSaveBindings, renameDefinitions } from "./flow/variableBindings.ts";
-import { ordinaryDocument } from "./flow/liveGraph.ts";
+import { checkSaveBindings, renameDefinitions, renameBindings } from "./flow/variableBindings.ts";
 import { useLiveFlow } from "./flow/liveFlow.ts";
-import { useProjectHistory } from "./flow/projectHistory.ts";
 import { engineListen, makeMachine } from "./engineNotices.ts";
 import { useScreenshot } from "@paperboatlab/ui/annotate";
 import {
@@ -410,31 +408,29 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     [nodes, edges, state.loaded, state.engine, changes, kept, saved, runSettings],
     file?.path ?? "Untitled",
     (s) => {
-      load(s.project, s.name === "Untitled" ? null : { path: s.name });
-      if (s.project.paperboat === 1) setOriginal({ ...s.project, flow: collapseLinks(s.project.flow) });
+      load(
+        s.expanded ? { ...s.project, flow: s.expanded } : s.project,
+        s.name === "Untitled" ? null : { path: s.name },
+      );
+      if (s.project.paperboat === 1)
+        setOriginal(s.expanded ? s.project : { ...s.project, flow: collapseLinks(s.project.flow) });
       setUntitled(s.name === "Untitled");
     },
-    (baseline, view) => {
-      // The recovery copy opens without a hub, so keep linked children expanded.
-      if (!original || baseline.flow.groups?.some((g) => g.source)) return view;
-      return ordinaryDocument(original, baseline, { ...view, station: original.station }, history.source);
+    original,
+    {
+      view: { nodes, edges, variables: state.variables },
+      restore: (next) => {
+        setNodes(next.nodes);
+        setEdges(next.edges);
+        if (next.variables !== state.variables) send({ type: "variables.set", variables: next.variables });
+      },
+      locked: !!lock,
+      live: liveFlow ? sharing.history : null,
     },
-    !!liveFlow,
+    !!copyTaken.current,
   );
   const project = liveFlow ? { ...localProject, dirty: sharing.dirty } : localProject;
-  const history = useProjectHistory(
-    { nodes, edges, variables: state.variables },
-    project.view.flow,
-    original?.flow,
-    (next) => {
-      setNodes(next.nodes);
-      setEdges(next.edges);
-      if (next.variables !== state.variables) send({ type: "variables.set", variables: next.variables });
-    },
-    !!project.baseline,
-    !!lock,
-    liveFlow ? sharing.history : null,
-  );
+  const { history } = project;
   /** The flow is saved: the browser's old Board layout it took, if any, has found its home. */
   const savedProject = () => {
     const clean = project.saved();
@@ -794,19 +790,15 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           : undefined;
       const station = before && !project.changed ? before.station : writtenRef(ref, place, path);
       const psf = { ...project.view, station };
-      const collapsed = (doc: StationFlow) => ({ ...doc, flow: collapseLinks(doc.flow) });
       let outgoing: StationFlow;
       if (liveFlow) outgoing = liveFlow.copy(psf);
       else {
-        if (original && !project.baseline) throw new Error("Wait for the flow to finish opening.");
-        outgoing =
-          original && project.baseline
-            ? ordinaryDocument(original, collapsed(project.baseline), collapsed(psf), history.source)
-            : collapsed(psf);
-        if (copyTaken.current) outgoing.board = psf.board;
-        if (!WITHOUT) checkSaveBindings(outgoing, bindable(state.starter.variables, live), psf.flow.groups);
+        outgoing = { ...project.document(), station };
+        if (!WITHOUT) checkSaveBindings(outgoing, bindable(state.starter.variables, live), psf.flow);
       }
-      await writeFlow(root, path, outgoing, before);
+      if (project.copyOnly && listedAt(root, path))
+        throw new Error("This draft may be missing file details. Save a copy under a new name.");
+      await writeFlow(root, path, outgoing, before, project.copyOnly);
       if (!ticket.current()) return false;
       setOriginal(outgoing);
       setRef(station);
@@ -1517,6 +1509,17 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                   }
                 }}
                 onChange={(variables, rename) => {
+                  if (liveFlow && variables.length < state.variables.length) {
+                    try {
+                      for (const { name } of state.variables)
+                        if (!variables.some((v) => v.name === name)) {
+                          renameDefinitions(variables, name);
+                          renameBindings(project.view.flow, name);
+                        }
+                    } catch (error) {
+                      return failed("simplicial.msg.not-saved", error, { name: fileName });
+                    }
+                  }
                   if (rename) setNodes(renamedIn(nodes, rename.from, rename.to));
                   send({ type: "variables.set", variables });
                 }}

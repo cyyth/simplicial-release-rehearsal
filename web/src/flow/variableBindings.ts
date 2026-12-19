@@ -1,4 +1,5 @@
 import { isRef, parseInputs, refersTo, renameInFormula, renameRef } from "@paperboatlab/ui/canvas";
+import { resolveMasks } from "./pss.ts";
 import type { Graph, GraphGroup, ParamValue, StationFlow, Variables } from "../protocol.ts";
 
 // Match resolveMasks: a block starts in its own group. An instance value
@@ -35,11 +36,33 @@ function scopes(groups: GraphGroup[], linked?: GraphGroup[]) {
   return { owner, local, byId };
 }
 
+// Sibling assignments can feed back into one another. Only the names
+// left on blocks after the same ordered substitutions as Run are global.
+// Use the current instance values with the read-only, expanded .pss children.
+function resolved(flow: Graph, expanded?: Graph) {
+  if (!expanded || !flow.groups?.some((g) => g.source)) return resolveMasks(flow).nodes;
+  const links = new Map(flow.groups.filter((g) => g.source).map((g) => [g.id, g]));
+  const child = (id: string) => id.includes("/") && links.has(id.split("/")[0]);
+  return resolveMasks({
+    ...flow,
+    nodes: [...flow.nodes, ...expanded.nodes.filter((n) => child(n.id))],
+    groups: [
+      ...flow.groups.filter((g) => !g.source),
+      ...(expanded.groups ?? [])
+        .filter((g) => links.has(g.id) || child(g.id))
+        .map((g) => {
+          const instance = links.get(g.id);
+          return instance ? { ...g, values: instance.values, parent: instance.parent } : g;
+        }),
+    ],
+  }).nodes;
+}
+
 // A restored document (including older autosaves) has no list of retired
 // names. Check the actual references, using the same scopes as a rename.
-export function checkSaveBindings(file: StationFlow, external: Variables = [], linked?: GraphGroup[]) {
+export function checkSaveBindings(file: StationFlow, external: Variables = [], expanded?: Graph) {
   const globals = new Set([...external, ...(file.variables ?? [])].map((v) => v.name));
-  const { owner, local, byId } = scopes(file.flow.groups ?? [], linked);
+  const { owner, local, byId } = scopes(file.flow.groups ?? [], expanded?.groups);
   function check(value: unknown, where: string, group?: string, except?: string) {
     if (!isRef(value)) return;
     for (const name of "var" in value ? [value.var] : parseInputs(value.expr)) {
@@ -62,6 +85,9 @@ export function checkSaveBindings(file: StationFlow, external: Variables = [], l
         check({ expr: m.expr }, `${g.id}.${m.name}`, g.id, m.name);
     }
   }
+  // Report a bad instance assignment at its editable field first.
+  for (const n of resolved(file.flow, expanded))
+    for (const [key, value] of Object.entries(n.params ?? {})) check(value, `${n.id}.${key}`);
 }
 
 export function renameFormula(expr: string, from: string, to?: string) {
@@ -81,8 +107,8 @@ export function renameDefinitions(list: Variables, from: string, to?: string): V
 
 /** With no replacement, check that a removed variable has no remaining uses.
  * Mask declarations and defaults are part of the subsystem definition. */
-export function renameBindings(flow: Graph, from: string, to?: string, linked?: GraphGroup[]): Graph {
-  const { owner, local } = scopes(flow.groups ?? [], linked);
+export function renameBindings(flow: Graph, from: string, to?: string, expanded?: Graph): Graph {
+  const { owner, local } = scopes(flow.groups ?? [], expanded?.groups);
   const binding = (value: ParamValue, id?: string, key?: string): ParamValue => {
     if (to && refersTo(value, to) && !local(id, to, key))
       throw new Error(`The flow already uses "${to}". Choose another name.`);
@@ -101,7 +127,7 @@ export function renameBindings(flow: Graph, from: string, to?: string, linked?: 
     }
     return result;
   };
-  return {
+  const result = {
     ...flow,
     nodes: flow.nodes.map((n) => (n.params ? { ...n, params: map(n.params, owner.get(n.id)) } : n)),
     groups: flow.groups?.map((g) => {
@@ -114,4 +140,9 @@ export function renameBindings(flow: Graph, from: string, to?: string, linked?: 
       return g.values ? { ...g, values: map(g.values, g.id, true) } : g;
     }),
   };
+  for (const n of resolved(result, expanded))
+    for (const [key, value] of Object.entries(n.params ?? {}))
+      if (refersTo(value, from))
+        throw new Error(`${n.id}.${key} still uses "${from}". Change the subsystem bindings first.`);
+  return result;
 }

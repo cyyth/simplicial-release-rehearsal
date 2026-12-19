@@ -145,7 +145,7 @@ function removed(before: LiveDocument, after: LiveDocument) {
   return (before.variables ?? []).map((v) => v.name).filter((name) => !kept.has(name));
 }
 
-function renamed(doc: LiveDocument, from: string, to?: string, linked?: Graph["groups"]): LiveDocument {
+function renamed(doc: LiveDocument, from: string, to?: string, linked?: Graph): LiveDocument {
   const variableOverrides =
     doc.variableOverrides &&
     Object.fromEntries(
@@ -164,7 +164,7 @@ function renamed(doc: LiveDocument, from: string, to?: string, linked?: Graph["g
 
 // A rename is one gesture. Derive its complete result independently of what
 // was submitted, including local bindings that must stay exactly as they were.
-function checkBindings(before: LiveDocument, after: LiveDocument, linked?: Graph["groups"]) {
+function checkBindings(before: LiveDocument, after: LiveDocument, linked?: Graph) {
   const gone = removed(before, after);
   const added = removed(after, before);
   if (gone.length && added.length) {
@@ -235,7 +235,7 @@ export function ordinaryDocument(
 // Drafts record the base and final document only. Split a combined
 // rename and move only if positions account for the entire remaining delta.
 // Both steps must still pass the ordinary live adapter and writer checks.
-export function recoveryEdits(before: LiveDocument, after: LiveDocument, linked?: Graph["groups"]): Edit[] {
+export function recoveryEdits(before: LiveDocument, after: LiveDocument, linked?: Graph): Edit[] {
   const gone = removed(before, after);
   const added = removed(after, before);
   if (gone.length === 1 && added.length === 1) {
@@ -255,12 +255,7 @@ export function recoveryEdits(before: LiveDocument, after: LiveDocument, linked?
   return [{ before, after }];
 }
 
-export function applyEdit(
-  { before, after }: Edit,
-  onto: LiveDocument,
-  strict = true,
-  linked?: Graph["groups"],
-): LiveDocument {
+export function applyEdit({ before, after }: Edit, onto: LiveDocument, strict = true, linked?: Graph): LiveDocument {
   const rename = checkBindings(before, after, linked);
   if (rename && !strict) return renamed(onto, rename.from, rename.to, linked);
   const { flow: from, variableOverrides: prev, ...oldDefinitions } = before;
@@ -294,7 +289,7 @@ export function applyEdit(
 export function flowAdapter(
   check: (g: Graph) => void,
   reject: (error: unknown) => void,
-  linked?: Graph["groups"],
+  linked?: Graph,
 ): Adapter<LiveDocument, Edit> {
   const guarded = <T>(fn: () => T): T => {
     try {
@@ -336,9 +331,9 @@ export class FlowHistory {
   future: Edit[] = [];
   private current?: LiveDocument;
   private readonly check: (g: Graph) => void;
-  private readonly linked?: Graph["groups"];
+  private readonly linked?: Graph;
 
-  constructor(check: (g: Graph) => void, linked?: Graph["groups"]) {
+  constructor(check: (g: Graph) => void, linked?: Graph) {
     this.linked = linked;
     this.check = check;
   }

@@ -347,6 +347,55 @@ test("a peer binding invalidates rename history across both undo and redo, but a
   assert.deepEqual(history.step(undone, true)?.after, moved);
 });
 
+test("mask substitution can leave a global dependency through siblings", () => {
+  const variable = { name: "hold", type: "number" as const, value: 52 };
+  const mask = [variable, { ...variable, name: "localGain" }];
+  const group: GraphGroup = {
+    id: "g",
+    kind: "subsystem",
+    nodes: ["y"],
+    mask,
+    values: { hold: { var: "localGain" }, localGain: { var: "hold" } },
+  };
+  for (const value of [{ var: "localGain" }, { expr: "localGain + 2" }]) {
+    const flow: Graph = { nodes: [{ id: "y", type: "constant", params: { value } }], edges: [], groups: [group] };
+    const file: StationFlow = { paperboat: 1, station: { name: "scratchpad" }, flow };
+    const before = { flow, variables: [variable] };
+    checkSaveBindings({ ...file, ...before });
+    assert.throws(() => checkSaveBindings(file), /y.value still uses "hold"/);
+    assert.throws(() => renameBindings(flow, "hold", "changed"), /still uses "hold"/);
+    for (const variables of [[], [{ ...variable, name: "changed" }]]) {
+      const after = { flow, variables };
+      assert.throws(() => applyEdit({ before, after }, before), /still uses "hold"/);
+      assert.throws(
+        () => flowAdapter(topology, () => {}).apply(before, { before, after }, "local"),
+        /still uses "hold"/,
+      );
+    }
+    const source = { path: "part.pss", name: "part" };
+    const linked: Graph = { nodes: [], edges: [], groups: [{ ...group, nodes: [], mask: undefined, source }] };
+    const expanded: Graph = {
+      ...flow,
+      nodes: [{ ...flow.nodes[0], id: "g/y" }],
+      groups: [{ ...group, source, nodes: ["g/y"], values: { hold: 19 } }],
+    };
+    assert.throws(() => checkSaveBindings({ ...file, flow: linked }, [], expanded), /g\/y.value still uses "hold"/);
+    assert.throws(() => renameBindings(linked, "hold", "changed", expanded), /still uses "hold"/);
+    const nested = {
+      ...flow,
+      groups: [
+        { ...group, parent: "outer" },
+        { id: "outer", kind: "subsystem" as const, nodes: [], mask: [variable] },
+      ],
+    };
+    checkSaveBindings({ ...file, flow: nested });
+    assert.deepEqual(renameBindings(nested, "hold", "changed"), nested);
+    const sibling = { ...flow, groups: [{ ...group, values: { hold: 19, localGain: { var: "hold" } } }] };
+    checkSaveBindings({ ...file, flow: sibling });
+    assert.deepEqual(renameBindings(sibling, "hold", "changed"), sibling);
+  }
+});
+
 test("saving a recovered file checks each binding even without any rename history", () => {
   const file: StationFlow = {
     paperboat: 1,
@@ -391,13 +440,15 @@ test("saving a recovered file checks each binding even without any rename histor
   const local = { name: "hold", type: "number" as const, expr: "hold * 2" };
   const linked = { ...group, source: { name: "part", path: "part.pss" }, mask: undefined, values: { gain: formula } };
   const doc = { ...file, flow: { ...file.flow, groups: [linked] } };
-  checkSaveBindings(doc, [], [{ ...linked, mask: group.mask }]);
-  assert.throws(() => checkSaveBindings(doc, [], [{ ...linked, mask: [local] }]), /g.hold still uses "hold"/);
-  checkSaveBindings(
-    { ...doc, flow: { ...doc.flow, groups: [{ ...linked, values: { hold: 3 } }] } },
-    [],
-    [{ ...linked, mask: [local] }],
+  checkSaveBindings(doc, [], { ...file.flow, groups: [{ ...linked, mask: group.mask }] });
+  assert.throws(
+    () => checkSaveBindings(doc, [], { ...file.flow, groups: [{ ...linked, mask: [local] }] }),
+    /g.hold still uses "hold"/,
   );
+  checkSaveBindings({ ...doc, flow: { ...doc.flow, groups: [{ ...linked, values: { hold: 3 } }] } }, [], {
+    ...file.flow,
+    groups: [{ ...linked, mask: [local] }],
+  });
 });
 
 test("ordinary Save keeps extensions and blocks a canvas-only reversal of a pending rename", () => {

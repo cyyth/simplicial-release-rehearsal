@@ -224,6 +224,11 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
   if (editing_live(*file))
     return refuse(409, say("simplicial.msg.bad-request",
                            {{"why", "This flow is being edited live. Save a copy or join the live flow."}}));
+  // A legacy linked draft may have only the visible fields. It can be
+  // rescued under a new name but must never replace a complete file.
+  if (file->extension() == ".psf" && query(request->uri, "create") == "1" && (fs::exists(*file, ec) || ec))
+    return refuse(409, say("simplicial.msg.bad-request",
+                           {{"why", "This draft may be missing file details. Save a copy under a new name."}}));
   // A window that opened the file before a live session must not
   // overwrite that session's work even after its last editor leaves.
   if (!hub.empty() && file->extension() == ".psf" && query(request->uri, "compare") == "1") {

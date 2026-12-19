@@ -187,9 +187,9 @@ export async function askLive(
 // refusal from the writer lets us keep trusting the previous baseline.
 export class UnconfirmedWrite extends Error {}
 
-export async function writeFlow(r: Root, path: string, flow: StationFlow, before?: StationFlow) {
+export async function writeFlow(r: Root, path: string, flow: StationFlow, before?: StationFlow, createOnly = false) {
   const text = JSON.stringify(flow, null, 2);
-  const url = `/__paperboat/hub/file${q(r, path)}`;
+  const url = `/__paperboat/hub/file${q(r, path)}${createOnly ? "&create=1" : ""}`;
   const request =
     r.hub && before ? served(`${url}&compare=1`, page({ before, text })) : served(url, { ...page(), body: text });
   const response = await request.catch(() => {

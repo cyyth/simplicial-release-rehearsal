@@ -307,6 +307,12 @@ export type Stored = {
   hub?: string;
   folder?: string;
   savedAt: number;
+  /** Disk may already differ even if this draft matches the opening view. */
+  pendingWrite?: boolean;
+  /** Offline children of linked subsystems. The project keeps the complete .psf records. */
+  expanded?: Graph;
+  /** An older or incomplete view must never replace a file. */
+  copyOnly?: boolean;
   project: StationFlow | StationFlow0;
 };
 

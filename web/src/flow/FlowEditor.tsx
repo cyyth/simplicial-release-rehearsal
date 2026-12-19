@@ -102,6 +102,7 @@ export type FlowControls = {
 };
 
 type Props = {
+  live?: boolean;
   blocks: BlockDef[];
   connectors?: Connectors;
   nodes: FlowNode[];
@@ -131,6 +132,7 @@ type Props = {
 };
 
 export function FlowEditor({
+  live = false,
   blocks,
   connectors = NO_CONNECTORS,
   nodes,
@@ -333,7 +335,7 @@ export function FlowEditor({
   const place = (def: BlockDef, screen: { x: number; y: number }) => {
     if (lock) return;
     const at = screenToFlowPosition(screen);
-    setNodes((ns) => withBlock(ns, def, { x: at.x - BLOCK_SIZE.w / 2, y: at.y - 16 }, level)[0]);
+    setNodes((ns) => withBlock(ns, def, { x: at.x - BLOCK_SIZE.w / 2, y: at.y - 16 }, level, live)[0]);
   };
   controls.current = {
     copy: () => void copySelected(false),
@@ -357,6 +359,7 @@ export function FlowEditor({
     setNodes,
     setEdges,
     screenToFlowPosition,
+    live,
   );
   const geometry = useStore((st) => wholePixels(nodeGeometry(st.nodeLookup)));
   // `geometry` stands for the lookup, which React Flow changes in place

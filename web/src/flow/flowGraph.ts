@@ -119,8 +119,9 @@ export function withBlock(
   def: BlockDef,
   at: { x: number; y: number },
   level: string | null = null,
+  live = false,
 ): [FlowNode[], string] {
-  const id = freeId(def.type, nodes);
+  const id = live ? `${def.type}-${crypto.randomUUID()}` : freeId(def.type, nodes);
   const node = { ...inLevel(makeNode(def, id, Math.round(at.x), Math.round(at.y)), level, nodes), selected: true };
   return [[...nodes.map((n) => (n.selected ? { ...n, selected: false } : n)), node], id];
 }

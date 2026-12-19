@@ -327,7 +327,7 @@ export function spawnBrowser(tmp: string) {
   const found = browser();
   assert.ok(found, "no Chromium");
   const [bin, pre] = found;
-  const flatpak = bin === "flatpak" ? [`--filesystem=${tmp}`] : [];
+  const flatpak = path.basename(bin) === "flatpak" ? [`--filesystem=${tmp}`] : [];
   const child = spawn(
     bin,
     [

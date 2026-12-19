@@ -23,6 +23,7 @@ export function FlowPanel({
   file,
   where,
   dirty,
+  sharing,
   locked,
   onLibrary,
   body,
@@ -39,6 +40,7 @@ export function FlowPanel({
   file: string;
   where: string;
   dirty: boolean;
+  sharing?: { label: string; title: string; click: () => void };
   locked: string;
   onLibrary: () => void;
   body: RefObject<HTMLDivElement | null>;
@@ -72,6 +74,11 @@ export function FlowPanel({
         }
         tools={
           <>
+            {sharing && (
+              <Key size="sm" kind="quiet" title={sharing.title} onClick={sharing.click}>
+                {sharing.label}
+              </Key>
+            )}
             <span title={locked || "Arrange the blocks along their wires"}>
               <Key
                 size="sm"

@@ -42,7 +42,8 @@ import {
   type Theme,
   type Toast,
 } from "@paperboatlab/ui";
-import { useUndo } from "@paperboatlab/ui/canvas";
+import { checkSaveBindings, renameDefinitions, renameBindings } from "./flow/variableBindings.ts";
+import { useLiveFlow } from "./flow/liveFlow.ts";
 import { engineListen, makeMachine } from "./engineNotices.ts";
 import { useScreenshot } from "@paperboatlab/ui/annotate";
 import {
@@ -125,6 +126,7 @@ import {
   stem,
   TYPES,
   writeFlow,
+  UnconfirmedWrite,
   writeShot,
   type Finding,
   type OpenedFile,
@@ -266,7 +268,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   }, [state.workspace, state.connection, ws?.root, send]);
   const example = !!EXAMPLE || !!ws?.example;
   const opened = EXAMPLE ?? (ws?.example?.id ? { id: ws.example.id, name: ws.example.name, to: undefined } : null);
-  const lock = editLock({ running, noStation: WITHOUT, example });
+  const editReason = editLock({ running, noStation: WITHOUT, example });
   // The Flow canvas: its blocks and wires (what a run sends), the level open on it, undo, and what its menus do.
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Wire>([]);
@@ -274,8 +276,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const flow = useRef<FlowControls | null>(null);
   const { fitView, screenToFlowPosition } = useReactFlow();
   const fitFlow = useCallback(() => void fitView(FIT), [fitView]);
-  useCanvasSync(state, nodes, edges, setNodes, setEdges, fitFlow);
-  const history = useUndo(nodes, edges, setNodes, setEdges, state.loaded, !lock);
+
   // The Board: its instruments are the monitor blocks; its layout the flow's (in the project: arranging is a change,
   // Save writes it in the .psf), else the station's.
   const { monitors, taps, tap } = useBoardWiring(nodes, edges, setNodes, setEdges, log);
@@ -284,6 +285,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
 
   // The workspace's file open in it, and the store every app shares.
   // A flow is a child of its station (format 1, project.ts): it opens on it, found by its path, else by name (E1–E9 below).
+  const [original, setOriginal] = useState<StationFlow | null>(null);
   const [file, setFile] = useState<OpenedFile | null>(null);
   // New flow: the canvas, with no file yet; a window opened on a station alone (Articula's Start in Simplicial) starts on its starter
   const [untitled, setUntitled] = useState(!!OPENING.station && !OPENING.open && !WITHOUT);
@@ -374,27 +376,67 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     copyTaken.current = board.fromBrowser ? state.engine : "";
     setBoard(board.layout);
     setFile(at);
+    setOriginal(null);
     if (board.unreadable)
       notes.show(toast("simplicial.msg.board-unreadable", { name: at ? baseName(at.path) : "the flow" }));
     return { misfits, browserBoard: board.fromBrowser };
   };
   // Whether the project is saved, and unsaved work kept for a reload.
   // (its station by name only: where the station is found is not an edit; a move is marked changed on open, E2)
-  const project = useProject(
+  const sharing = useLiveFlow({
+    file,
+    original,
+    root: ws?.root,
+    nodes,
+    edges,
+    setNodes,
+    setEdges,
+    blocks: state.blocks,
+    connectors: state.connectors,
+    locked: !!editReason,
+    variables: state.variables,
+    starter: state.starter.variables,
+    setVariables: (variables) => send({ type: "variables.set", variables }),
+    settings: { overrides: { ...changes.overrides, variables: undefined }, saved, runSettings },
+  });
+  const { live: liveFlow } = sharing;
+  const lock = editReason || liveFlow?.lock || "";
+  useCanvasSync(state, nodes, edges, setNodes, setEdges, fitFlow, !!liveFlow);
+  const localProject = useProject(
     state.engine,
     () => flowFile({ name: state.engine }),
-    [nodes, edges, state.loaded, changes, kept, saved, runSettings],
+    [nodes, edges, state.loaded, state.engine, changes, kept, saved, runSettings],
     file?.path ?? "Untitled",
     (s) => {
-      load(s.project, s.name === "Untitled" ? null : { path: s.name });
+      load(
+        s.expanded ? { ...s.project, flow: s.expanded } : s.project,
+        s.name === "Untitled" ? null : { path: s.name },
+      );
+      if (s.project.paperboat === 1)
+        setOriginal(s.expanded ? s.project : { ...s.project, flow: collapseLinks(s.project.flow) });
       setUntitled(s.name === "Untitled");
     },
+    original,
+    {
+      view: { nodes, edges, variables: state.variables },
+      restore: (next) => {
+        setNodes(next.nodes);
+        setEdges(next.edges);
+        if (next.variables !== state.variables) send({ type: "variables.set", variables: next.variables });
+      },
+      locked: !!lock,
+      live: liveFlow ? sharing.history : null,
+    },
+    !!copyTaken.current,
   );
+  const project = liveFlow ? { ...localProject, dirty: sharing.dirty } : localProject;
+  const { history } = project;
   /** The flow is saved: the browser's old Board layout it took, if any, has found its home. */
   const savedProject = () => {
-    project.saved();
+    const clean = project.saved();
     if (copyTaken.current) dropBrowserLayout(copyTaken.current);
     copyTaken.current = "";
+    return clean;
   };
   /** A failure as a toast: the catalogue's message (its `{error}`: what failed said), Learn more on its page. */
   const failed = (id: MessageId, err: unknown, params: Values = {}) => notes.show(failure(id, err, params));
@@ -463,6 +505,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
    *  station starts, no word; `started` (the window a switch started it in, ?start=): a station that still calls itself
    *  another name is offered as it is, never started again (#263). */
   const take = async (doc: StationFlow | StationFlow0, at: OpenedFile, use = false, auto = false, started = false) => {
+    const disk = doc;
     const made = stationOf(doc);
     const name = baseName(at.path);
     const root = rootOf(at);
@@ -492,6 +535,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     const place = f && "found" in f ? f.found : null;
     guard(() => {
       const { misfits, browserBoard } = load(doc, at, place ? named(place) : state.engine);
+      if (disk.paperboat === 1 && root && !WITHOUT) setOriginal(disk);
       const inThis = place && root && (place.where === "path" || place.where === "workspace");
       if (place) {
         setHome({ ...place, ...(inThis ? { at: root } : {}) });
@@ -691,6 +735,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     const a = document.createElement("a");
     const { path: _path, ...station } = ref;
     const psf = downloadable(flowFile(station));
+    try {
+      if (!liveFlow && !WITHOUT) checkSaveBindings(psf, bindable(state.starter.variables, live));
+    } catch (e) {
+      return failed("simplicial.msg.not-saved", e, { name: saveName(file, state.engine) });
+    }
     a.href = URL.createObjectURL(new Blob([JSON.stringify(psf, null, 2)], { type: "application/json" }));
     a.download = saveName(file, state.engine);
     a.click();
@@ -718,32 +767,63 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     }
   };
   /** Write the flow to `path` in a hub or folder: its station's path from there (that place's station of its name), else by name (E8). */
-  const writeIn = async (root: Root, path: string): Promise<Note | null> => {
+  const writeIn = async (root: Root, path: string): Promise<Note | null | false> => {
     if (example) throw new Error(READ_ONLY);
-    let f: Finding | null = null;
-    try {
-      f = await findStation({ ...root, name: state.engine, version: ref.version });
-    } catch {
-      /* by name */
+    if (liveFlow && root.hub === file?.hub && path === file?.path) {
+      await sharing.save();
+      return null;
     }
-    const place = f && "found" in f && (f.found.where === "path" || f.found.where === "workspace") ? f.found : null;
-    const station = writtenRef(ref, place, path);
-    const psf = flowFile(station);
-    await writeFlow(root, path, { ...psf, flow: collapseLinks(psf.flow) });
-    setRef(station);
-    savedProject();
-    loadRecent();
-    if (place) setHome({ ...place, at: root });
-    const nameOf = (r: Root) => (r.hub ? hubOf(r.hub).name : baseName(r.folder!));
-    const apart = apartFrom(home, place, root);
-    return apart ? apartNote(stem(path), state.engine, nameOf(apart), nameOf(root)) : null;
+    const ticket = project.beginSave();
+    let uncertain = false;
+    try {
+      let f: Finding | null = null;
+      try {
+        f = await findStation({ ...root, name: state.engine, version: ref.version });
+      } catch {
+        /* by name */
+      }
+      const place = f && "found" in f && (f.found.where === "path" || f.found.where === "workspace") ? f.found : null;
+      if (!ticket.current()) return false;
+      const before =
+        original && root.hub === file?.hub && root.folder === file?.folder && path === file?.path
+          ? original
+          : undefined;
+      const station = before && !project.changed ? before.station : writtenRef(ref, place, path);
+      const psf = { ...project.view, station };
+      let outgoing: StationFlow;
+      if (liveFlow) outgoing = liveFlow.copy(psf);
+      else {
+        outgoing = { ...project.document(), station };
+        if (!WITHOUT) checkSaveBindings(outgoing, bindable(state.starter.variables, live), psf.flow);
+      }
+      if (project.copyOnly && listedAt(root, path))
+        throw new Error("This draft may be missing file details. Save a copy under a new name.");
+      await writeFlow(root, path, outgoing, before, project.copyOnly);
+      if (!ticket.current()) return false;
+      setOriginal(outgoing);
+      setRef(station);
+      setFile({ ...root, path });
+      setUntitled(false);
+      const clean = savedProject();
+      loadRecent();
+      if (place) setHome({ ...place, at: root });
+      if (!clean) return false;
+      const nameOf = (r: Root) => (r.hub ? hubOf(r.hub).name : baseName(r.folder!));
+      const apart = apartFrom(home, place, root);
+      return apart ? apartNote(stem(path), state.engine, nameOf(apart), nameOf(root)) : null;
+    } catch (error) {
+      if (!ticket.current()) return false;
+      uncertain = error instanceof UnconfirmedWrite;
+      throw error;
+    } finally {
+      ticket.finish(uncertain);
+    }
   };
   const saveIn = async (root: Root, path: string) => {
     setFilePick(null);
     try {
       const apart = await writeIn(root, path);
-      setFile({ ...root, path });
-      setUntitled(false);
+      if (apart === false) return;
       notes.show(apart ? shown(apart) : toast("simplicial.msg.saved", { name: baseName(path) }));
     } catch (e) {
       failed("simplicial.msg.not-saved", e, { name: baseName(path) });
@@ -1344,6 +1424,12 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                     file={file ? fileName : "untitled.psf"}
                     where={file ? [ws?.name, file.path].filter(Boolean).join(" · ") : "Not saved yet"}
                     dirty={project.dirty}
+                    live={!!liveFlow}
+                    sharing={
+                      original && file?.hub && ws?.hub === file.hub && !example && !WITHOUT
+                        ? sharing.control(project)
+                        : undefined
+                    }
                     locked={lock}
                     onLibrary={() => open("library")}
                     body={flowBody}
@@ -1411,15 +1497,37 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                 values={state.varValues}
                 error={state.varError}
                 locked={running || WITHOUT || example}
-                readOnly={example ? READ_ONLY : undefined}
+                readOnly={example ? READ_ONLY : liveFlow?.lock || undefined}
                 onHover={setHoverVar}
-                onChange={(variables) => send({ type: "variables.set", variables })}
+                renameError={(from, to) => {
+                  try {
+                    renameDefinitions(state.variables, from, to);
+                    renamedIn(nodes, from, to);
+                    return "";
+                  } catch (e) {
+                    return e instanceof Error ? e.message : String(e);
+                  }
+                }}
+                onChange={(variables, rename) => {
+                  if (liveFlow && variables.length < state.variables.length) {
+                    try {
+                      for (const { name } of state.variables)
+                        if (!variables.some((v) => v.name === name)) {
+                          renameDefinitions(variables, name);
+                          renameBindings(project.view.flow, name);
+                        }
+                    } catch (error) {
+                      return failed("simplicial.msg.not-saved", error, { name: fileName });
+                    }
+                  }
+                  if (rename) setNodes(renamedIn(nodes, rename.from, rename.to));
+                  send({ type: "variables.set", variables });
+                }}
                 starter={state.starter.variables}
                 changed={changedVars}
                 station={state.engine}
                 live={live}
                 liveFrom={state.remoteSource || state.pageSource}
-                onRename={(from, to) => setNodes((ns) => renamedIn(ns, from, to))}
               />
             </div>
           </>
@@ -1607,7 +1715,10 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
             return root && file ? writeIn(root, file.path) : null;
           }}
           saveAs={() => void saveFileAs()}
-          discard={() => project.opened()}
+          discard={() => {
+            liveFlow?.discard();
+            project.discard();
+          }}
           failed={failed}
         />
         {project.notice && <ProjectNotice notice={project.notice} onClose={project.close} />}

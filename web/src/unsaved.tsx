@@ -51,7 +51,8 @@ export function UnsavedAsk({
           const writing = write();
           if (!writing) return void saveAs(); // a new flow: Save as… asks where; closing waits for another go
           writing.then(
-            () => {
+            (saved) => {
+              if (saved === false) return; // the file changed or was replaced during Save
               dirty.current = false;
               u.then();
             },

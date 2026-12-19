@@ -40,8 +40,8 @@ export function Variables({
   locked,
   readOnly,
   onChange,
-  onRename,
   onHover,
+  renameError,
   starter,
   changed,
   station,
@@ -65,9 +65,9 @@ export function Variables({
   locked: boolean;
   /** Why nothing can change, a tunable one included: an example's window (paperboat#75). */
   readOnly?: string;
-  onChange: (next: List) => void;
-  /** A variable renamed: the Flow's params bound to it follow. */
-  onRename: (from: string, to: string) => void;
+  /** One gesture, including the rename the Flow's bound params must follow. */
+  onChange: (next: List, rename?: { from: string; to: string }) => void;
+  renameError: (from: string, to: string) => string;
   /** The pointer is on a variable's row (null: off them all): the Flow marks the blocks that use it. */
   onHover: (name: string | null) => void;
   /** The station's own variables as it started, the names this flow changed (a dot; Reset to the station's), its name. */
@@ -152,13 +152,12 @@ export function Variables({
                     <Editor
                       v={v}
                       list={list}
+                      renameError={renameError}
                       locked={fixed(v)}
                       onChange={(next) => {
-                        onChange(withVariable(list, v.name, next));
-                        if (next.name !== v.name) {
-                          onRename(v.name, next.name);
-                          setOpen(next.name);
-                        }
+                        const rename = next.name !== v.name ? { from: v.name, to: next.name } : undefined;
+                        onChange(withVariable(list, v.name, next), rename);
+                        if (rename) setOpen(next.name);
                       }}
                       onRemove={() => {
                         onChange(list.filter((x) => x.name !== v.name));
@@ -205,6 +204,7 @@ function Editor({
   list,
   locked,
   onChange,
+  renameError,
   onRemove,
   onReset,
 }: {
@@ -212,11 +212,12 @@ function Editor({
   list: List;
   locked: boolean;
   onChange: (v: Variable) => void;
+  renameError: (from: string, to: string) => string;
   onRemove: () => void;
   onReset?: () => void;
 }) {
   const [name, setName] = useState(v.name);
-  const nameError = name === v.name ? "" : badName(name, list, v.name);
+  const nameError = name === v.name ? "" : badName(name, list, v.name) || renameError(v.name, name);
   const formula = v.expr !== undefined;
   const set = (patch: Partial<Variable>) => onChange({ ...v, ...patch });
   const retype = (type: Variable["type"]) => {
@@ -233,7 +234,9 @@ function Editor({
           value={name}
           aria-invalid={!!nameError}
           onChange={(e) => setName(e.target.value)}
-          onBlur={() => (nameError || name === v.name ? setName(v.name) : set({ name }))}
+          onBlur={() => {
+            if (!nameError && name !== v.name) set({ name });
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") e.currentTarget.blur();
             if (e.key === "Escape") {
@@ -275,7 +278,7 @@ function Editor({
           <input
             className="well mono sm"
             defaultValue={v.expr}
-            key={`f${v.name}`}
+            key={`f${v.name}:${v.expr}`}
             placeholder="kp / 5"
             onBlur={(e) => set({ expr: e.target.value })}
             onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}

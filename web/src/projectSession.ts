@@ -2,7 +2,10 @@
 // as it happens and offered back after a reload. Opening, saving and the word before unsaved work is replaced (the kit's
 // Unsaved) are the page's (App.tsx, hubs.ts); they tell this what happened.
 import { ago } from "@paperboatlab/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { canonical, ordinaryDocument } from "./flow/liveGraph.ts";
+import { useProjectHistory, type HistoryOptions } from "./flow/projectHistory.ts";
+import { collapseLinks } from "./flow/pssLinks.ts";
 import type { StationFlow } from "./protocol.ts";
 import { clearAutosave, loadAutosave, saveAutosave, type Stored } from "./project.ts";
 
@@ -18,6 +21,8 @@ export type Notice = {
  *  edit by hand comes later. */
 const SETTLED_MS = 60;
 
+const collapsed = (doc: StationFlow) => ({ ...doc, flow: collapseLinks(doc.flow) });
+
 export function useProject(
   /** The station's name (hello.engine): unsaved work is kept per station. */
   engine: string,
@@ -28,92 +33,182 @@ export function useProject(
   name: string,
   /** Put back unsaved work from before a reload. */
   restore: (s: Stored) => void,
+  original: StationFlow | null,
+  canvas: HistoryOptions,
+  copyBoard: boolean,
 ) {
-  // `key` is the project as text a moment after the last change; it is unsaved while it differs from `baseline`:
-  // what the station started with, or what was last opened or saved (null: whatever it settles to next).
-  const [key, setKey] = useState("");
-  const [baseline, setBaseline] = useState<string | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const checked = useRef(""); // the station whose kept work was looked for
-  const dirty = baseline !== null && key !== "" && key !== baseline;
-  const take = useRef(snapshot);
-  take.current = snapshot;
-  /** The project as it is now is the one opened or saved. `key` is taken with it: the debounced one is still what was
-   *  there before, and a file just opened would count as changed until it caught up (#605). */
-  const settle = () => {
-    const now = JSON.stringify(take.current());
-    setKey(now);
-    setBaseline(now);
-  };
-
-  useEffect(() => {
-    if (!engine) return;
-    const t = window.setTimeout(() => setKey(JSON.stringify(take.current())), 250);
-    return () => window.clearTimeout(t);
-  }, [engine, ...parts]); // eslint-disable-line react-hooks/exhaustive-deps -- the parts are the snapshot's
-  // A file opened (or the starter put back): what it settles to is taken as soon as the canvas is still, not after the
-  // debounced `key` (#55: an edit in that wait was taken as what was opened, and never marked unsaved).
+  const view = useMemo(snapshot, parts);
+  const [baseline, setBaseline] = useState<{ view: StationFlow; key: string } | null>(null);
+  const savedView = baseline?.view;
+  const live = !!canvas.live;
+  const history = useProjectHistory(canvas, view.flow, original?.flow, !!baseline);
+  // One projection for Save, recovery and receipts. Identical canvas views
+  // can represent different records after deleting and recreating a wire.
+  const projection = useMemo(() => {
+    const next = collapsed(view);
+    if (!original || live) return { file: next };
+    if (!savedView) return { file: original };
+    try {
+      const file = ordinaryDocument(
+        original,
+        collapsed(savedView),
+        { ...next, station: original.station },
+        history.source,
+      );
+      if (copyBoard) file.board = view.board;
+      return { file };
+    } catch (error) {
+      // Preserve the view for recovery but never silently submit it in place
+      // of the file that could not be reconstructed.
+      return { file: next, error };
+    }
+  }, [original, live, savedView, view, history.source, copyBoard]);
+  const { file } = projection;
+  // Save as may change the station path. It isn't an editor change.
+  const key = useMemo(() => canonical([view, { ...file, station: view.station }]), [view, file]);
+  const latest = useRef(key);
+  latest.current = key;
+  const [copyOnly, setCopyOnly] = useState(false);
   const [opening, setOpening] = useState(false);
-  useEffect(() => {
+  const [changed, setChanged] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const checked = useRef("");
+  // Until a receipt arrives either the previous or the submitted view
+  // could be on disk. Undo can return to the former while the POST waits.
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const pendingWrite = submitted !== null || uncertain;
+  const dirty =
+    changed ||
+    uncertain ||
+    !!projection.error ||
+    (baseline !== null && key !== baseline.key) ||
+    (submitted !== null && key !== submitted);
+  // A file can be closed and reopened at the same path while a POST waits.
+  // Never reuse its save ticket, even if its contents also happen to match.
+  const owner = useRef({ writing: false });
+  const session = owner.current;
+  function reset() {
+    owner.current = { writing: false };
+    setSubmitted(null);
+    setUncertain(false);
     setBaseline(null);
+    setCopyOnly(false);
+  }
+  function opened(changed = false) {
+    reset();
+    setChanged(changed);
+    setOpening(true);
+    checked.current = engine;
+  }
+  useEffect(() => {
+    reset();
+    setChanged(false);
     setOpening(false);
   }, [engine]);
   useEffect(() => {
-    if (baseline !== null || key === "" || opening) return;
-    // the station's starter settles (graph.load, linked blocks, places); taken afresh
-    const t = window.setTimeout(() => setBaseline(JSON.stringify(take.current())), 500);
+    if (!engine || baseline !== null) return;
+    // Wait for the loaded canvas, linked blocks and wires to settle.
+    const t = window.setTimeout(
+      () => {
+        setBaseline({ view, key });
+        setOpening(false);
+      },
+      opening ? SETTLED_MS : 500,
+    );
     return () => window.clearTimeout(t);
-  }, [key, baseline, opening]);
+  }, [engine, key, baseline, opening]);
+
+  // Unsaved work is kept as it happens. Check for an older recovery copy
+  // before clearing anything on first load, including the render that offers it.
   useEffect(() => {
-    if (baseline !== null || !opening) return;
-    // the open settles in a few renders (the canvas from the file, linked blocks, loose wires): quiet for a moment
-    const t = window.setTimeout(() => {
-      settle();
-      setOpening(false);
-    }, SETTLED_MS);
-    return () => window.clearTimeout(t);
-  }, [baseline, opening, ...parts]); // eslint-disable-line react-hooks/exhaustive-deps -- the parts are the snapshot's
+    if (!savedView || live || checked.current !== engine || notice) return;
+    if (!dirty) return void clearAutosave(engine);
+    saveAutosave(engine, {
+      name,
+      savedAt: Date.now(),
+      project: file,
+      expanded: view.flow.groups?.some((g) => g.source) ? view.flow : undefined,
+      copyOnly: copyOnly || !!projection.error || undefined,
+      pendingWrite: pendingWrite || undefined,
+    });
+  }, [key, dirty, live, savedView, pendingWrite, copyOnly]);
 
   // After a reload: the work this station had unsaved, offered back once the starter has settled.
   useEffect(() => {
     if (baseline === null || checked.current === engine) return;
     checked.current = engine;
     const s = loadAutosave(engine);
-    if (!s || JSON.stringify(s.project) === baseline) return void clearAutosave(engine);
+    if (!s) return;
+    const incomplete = !!s.copyOnly || (!s.expanded && !!s.project.flow.groups?.some((g) => g.source));
+    if (!s.pendingWrite && !incomplete && canonical(s.project) === canonical(file)) return void clearAutosave(engine);
     setNotice({
       title: "Restore your last session?",
       text: [`“${s.name}” had changes that weren't saved (${ago(s.savedAt, Date.now())}).`],
       actions: [
-        { label: "Restore", primary: true, run: () => restore(s) },
+        {
+          label: "Restore",
+          primary: true,
+          run: () => {
+            opened(true);
+            setCopyOnly(incomplete);
+            restore(s);
+          },
+        },
         { label: "Discard", run: () => clearAutosave(engine) },
         { label: "Not now" },
       ],
     });
   }, [baseline, engine]); // eslint-disable-line react-hooks/exhaustive-deps -- once per station
-  // Unsaved work is kept as it happens; while the offer is up, what it offers stays.
-  useEffect(() => {
-    if (checked.current !== engine || notice) return;
-    if (dirty) saveAutosave(engine, { name, savedAt: Date.now(), project: JSON.parse(key) as StationFlow });
-    else clearAutosave(engine);
-  }, [key, dirty]); // eslint-disable-line react-hooks/exhaustive-deps -- when the project changes
 
   return {
     dirty,
+    view,
+    baseline: savedView,
+    history,
+    copyOnly,
+    document() {
+      if (original && !savedView) throw new Error("Wait for the flow to finish opening.");
+      if (projection.error) throw projection.error;
+      return file;
+    },
+    changed,
+    canJoin: () => !session.writing && owner.current === session && !dirty && baseline?.key === latest.current,
     notice,
     close: () => setNotice(null),
     /** Ask something of the page's own (E1, E5). */
     tell: setNotice,
-    /** A project was opened (or started): unsaved from what it settles to (`changed`: unsaved until saved, its station
-     *  found elsewhere, E2). */
-    opened: (changed = false) => {
-      setBaseline(changed ? "changed" : null);
-      setOpening(!changed);
-      checked.current = engine; // a file opened on purpose: no offer to restore what was there before
+    opened,
+    discard() {
+      if (!live) clearAutosave(engine);
+      opened();
     },
-    /** It was saved: saved from here on. */
-    saved: () => {
-      settle();
+    beginSave() {
+      if (owner.current !== session) throw new Error("Another flow is open.");
+      if (session.writing) throw new Error("A save is already in progress.");
+      session.writing = true;
+      setSubmitted(key);
+      return {
+        current: () => owner.current === session,
+        finish: (unconfirmed: boolean) => {
+          session.writing = false;
+          if (owner.current !== session) return;
+          setSubmitted(null);
+          if (unconfirmed) setUncertain(true);
+        },
+      };
+    },
+    // The closure belongs to the render submitted to the writer. Newer
+    // edits stay dirty and keep their recovery copy until their own Save.
+    saved() {
+      setBaseline({ view, key });
+      setCopyOnly(false);
+      setUncertain(false);
+      setOpening(false);
+      setChanged(false);
+      if (key !== latest.current) return false;
       clearAutosave(engine);
+      return true;
     },
   };
 }

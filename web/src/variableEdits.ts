@@ -1,34 +1,39 @@
 // What editing the Variables card does to the list, and to the blocks bound to it (Variables.tsx): pure, so it is tested.
-import { freeName, renameInFormula, renameRef } from "@paperboatlab/ui/canvas";
+import { freeName, refersTo, renameRef } from "@paperboatlab/ui/canvas";
 import { isBlock, type FlowNode } from "./flow/flowModel.ts";
+import { toGraph } from "./flow/flowGraph.ts";
+import { renameBindings, renameDefinitions } from "./flow/variableBindings.ts";
 import type { Variable, Variables } from "./protocol.ts";
 
 export { renameRef };
 
-/** The canvas after a variable's rename (the Variables card's): each block whose params use `from` has them bound to
- *  `to`; every other node as it was. */
-export const renamedIn = (nodes: FlowNode[], from: string, to: string): FlowNode[] =>
-  nodes.map((n) =>
-    isBlock(n) && Object.values(n.data.params).some((p) => JSON.stringify(p).includes(from))
-      ? {
-          ...n,
-          data: {
-            ...n.data,
-            params: Object.fromEntries(Object.entries(n.data.params).map(([k, p]) => [k, renameRef(p, from, to)])),
-          },
-        }
-      : n,
-  );
+/** Rewrite just the bindings. Keep canvas state, including selections and positions. */
+export function renamedIn(nodes: FlowNode[], from: string, to: string): FlowNode[] {
+  for (const n of nodes) {
+    if (
+      !isBlock(n) &&
+      n.data.lost &&
+      Object.values(n.data.values ?? {}).some((v) => refersTo(v, from) || refersTo(v, to))
+    )
+      throw new Error(`Locate the linked subsystem "${n.id}" before renaming.`);
+  }
+  const flow = renameBindings(toGraph(nodes, []), from, to);
+  const blocks = new Map(flow.nodes.map((n) => [n.id, n.params]));
+  const groups = new Map(flow.groups?.map((g) => [g.id, g.values]));
+  return nodes.map((n) => {
+    if (isBlock(n)) {
+      const params = blocks.get(n.id) ?? n.data.params;
+      return params === n.data.params ? n : { ...n, data: { ...n.data, params } };
+    }
+    const values = groups.get(n.id) ?? n.data.values;
+    return values === n.data.values ? n : { ...n, data: { ...n.data, values } };
+  });
+}
 
 /** A list with one variable changed: a rename also rewrites the formulas that use it. */
 export function withVariable(list: Variables, name: string, next: Variable): Variables {
-  return list.map((v) =>
-    v.name === name
-      ? next
-      : next.name !== name && v.expr
-        ? { ...v, expr: renameInFormula(v.expr, name, next.name) }
-        : v,
-  );
+  if (next.name !== name) return renameDefinitions(list, name, next.name);
+  return list.map((v) => (v.name === name ? next : v));
 }
 
 /** A new number variable, named so no other one has its name. */

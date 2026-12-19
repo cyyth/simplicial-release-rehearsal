@@ -163,8 +163,43 @@ export const pssFiles = (r: Root) => ({
 });
 export const writePss = async (r: Root, path: string, file: SubsystemFile) =>
   void (await ask(`/__paperboat/hub/file${q(r, path)}`, { ...page(), body: JSON.stringify(file, null, 2) }));
-export const writeFlow = async (r: Root, path: string, flow: StationFlow) =>
-  void (await ask(`/__paperboat/hub/file${q(r, path)}`, { ...page(), body: JSON.stringify(flow, null, 2) }));
+/** Live requests use the same page and server identity checks as Save. */
+export async function askLive(
+  hub: string,
+  path: string,
+  body: Record<string, unknown>,
+  keepalive = false,
+  signal?: AbortSignal,
+) {
+  const r = await served(`/__paperboat/hub/live${q({ hub }, path)}`, {
+    ...page(body),
+    keepalive,
+    signal: AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]),
+  });
+  return {
+    status: r.status,
+    body: r.headers.get("content-type")?.includes("application/json")
+      ? await r.json()
+      : { why: (await refusal(r)).message },
+  };
+}
+// A lost response can mean a successful replacement. Only an explicit
+// refusal from the writer lets us keep trusting the previous baseline.
+export class UnconfirmedWrite extends Error {}
+
+export async function writeFlow(r: Root, path: string, flow: StationFlow, before?: StationFlow, createOnly = false) {
+  const text = JSON.stringify(flow, null, 2);
+  const url = `/__paperboat/hub/file${q(r, path)}${createOnly ? "&create=1" : ""}`;
+  const request =
+    r.hub && before ? served(`${url}&compare=1`, page({ before, text })) : served(url, { ...page(), body: text });
+  const response = await request.catch(() => {
+    throw new UnconfirmedWrite("The server did not confirm the save. Check the file before retrying.");
+  });
+  if (!response.ok) {
+    if (response.status < 500 || response.headers.has("x-paperboat-msg")) throw await refusal(response);
+    throw new UnconfirmedWrite(`The server did not confirm the save (HTTP ${response.status}).`);
+  }
+}
 /** Screenshot and annotate's Save (the kit's): an image or the scene into screenshots/, by the route a flow is
  *  written by (hub_routes.cpp takes only screenshots/<name>.webp, .png or .scene.toml there). */
 export const writeShot = async (r: Root, path: string, data: Blob) =>

@@ -671,28 +671,32 @@ function gate() {
 
 // Hold delivery after the real server has replaced the file or refused it.
 async function duringSave(p: Page, edit: () => Promise<void>, receipt: "success" | "refused" | "lost" = "success") {
-  const held = gate();
+  let held = false;
   const release = gate();
   await p.route(
     "**/__paperboat/hub/file?*",
     async (route) => {
       const response = await route.fetch();
-      held.resolve();
+      held = true;
       await release.promise;
       if (receipt === "lost") return route.abort();
       await route.fulfill({ response });
     },
     { times: 1 },
   );
-  const reply =
+  // Reload can cancel the request during the edit itself.
+  const lost =
     receipt === "lost"
       ? p.waitForEvent("requestfailed", (r) => r.method() === "POST" && r.url().includes("/hub/file?"))
-      : fileReply(p);
+      : undefined;
+  let reply;
   await p.keyboard.press("Control+s");
   try {
-    await held.promise;
+    await waitFor("server to finish the intercepted Save", () => held, 12_000);
     await edit();
     await p.waitForTimeout(350);
+    // Start the delivery timeout only when the test is ready to release the reply.
+    reply = lost ?? fileReply(p);
   } finally {
     release.resolve();
   }

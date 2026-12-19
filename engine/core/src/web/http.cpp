@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <map>
 #include <sstream>
 
@@ -120,6 +121,99 @@ bool this_computer(const ix::WebSocketHttpHeaders& headers) { return local_host(
 
 bool from_page(const ix::HttpRequestPtr& request) {
   return request->headers.find("X-Paperboat-Page") != request->headers.end();
+}
+
+std::string header_value(const ix::WebSocketHttpHeaders& headers, std::string_view name) {
+  for (const auto& [k, v] : headers) {
+    if (k.size() != name.size()) continue;
+    bool eq = true;
+    for (std::size_t i = 0; i < k.size(); ++i) {
+      if (std::tolower(static_cast<unsigned char>(k[i])) != std::tolower(static_cast<unsigned char>(name[i]))) {
+        eq = false;
+        break;
+      }
+    }
+    if (eq) return v;
+  }
+  return "";
+}
+
+bool constant_time_eq(std::string_view a, std::string_view b) {
+  const std::size_t max_len = std::max(a.size(), b.size());
+  volatile unsigned int diff = a.size() == b.size() ? 0U : 1U;
+  for (std::size_t i = 0; i < max_len; ++i) {
+    const unsigned char ca = i < a.size() ? static_cast<unsigned char>(a[i]) : 0U;
+    const unsigned char cb = i < b.size() ? static_cast<unsigned char>(b[i]) : 0U;
+    diff = diff | static_cast<unsigned int>(ca ^ cb);
+  }
+  return diff == 0U;
+}
+
+std::string escape_html_attr(std::string_view value) {
+  std::string out;
+  out.reserve(value.size());
+  for (const char ch : value) {
+    switch (ch) {
+      case '&': out += "&amp;"; break;
+      case '"': out += "&quot;"; break;
+      case '\'': out += "&#39;"; break;
+      case '<': out += "&lt;"; break;
+      case '>': out += "&gt;"; break;
+      default: out += ch; break;
+    }
+  }
+  return out;
+}
+
+namespace {
+
+std::string safe_base_path(std::string_view raw) {
+  while (raw.size() > 1 && raw.back() == '/') raw.remove_suffix(1);
+  if (raw.empty() || raw == "/") return "";
+  if (raw.front() != '/' || raw.starts_with("//")) return "";
+  for (const unsigned char c : raw) {
+    if (c <= 0x20 || c >= 0x7f || c == '\\' || c == '"' || c == '\'' || c == '<' || c == '>') return "";
+  }
+  // Reject ".." segments so the base path stays clean and normalized.
+  std::size_t pos = 1;
+  while (pos <= raw.size()) {
+    const auto slash = raw.find('/', pos);
+    const auto seg = raw.substr(pos, slash == std::string_view::npos ? raw.size() - pos : slash - pos);
+    if (seg.empty() || seg == "." || seg == "..") return "";
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  return std::string(raw);
+}
+
+int parse_person_color(const std::string& raw) {
+  if (raw.empty() || raw.size() > 2 || raw.find_first_not_of("0123456789") != std::string::npos) return 1;
+  const int v = std::stoi(raw);
+  return (v >= 1 && v <= 5) ? v : 1;
+}
+
+}  // namespace
+
+GatewayContext gateway_context(const ix::HttpRequestPtr& request, const std::string& remote) {
+  const std::string token = header_value(request->headers, "X-Paperboat-Gateway");
+  const char* expected = std::getenv("PAPERBOAT_GATEWAY_TOKEN");
+  if (token.empty() && !expected) return {};
+  if (!from_here(remote) || !expected || !*expected || !constant_time_eq(token, expected)) {
+    GatewayContext ctx;
+    ctx.rejected = true;
+    return ctx;
+  }
+  GatewayContext ctx;
+  ctx.active = true;
+  ctx.hub_id = header_value(request->headers, "X-Paperboat-Hub-Id");
+  ctx.hub_name = decode(header_value(request->headers, "X-Paperboat-Hub-Name"));
+  ctx.session_id = header_value(request->headers, "X-Paperboat-Session-Id");
+  ctx.person_id = header_value(request->headers, "X-Paperboat-Person-Id");
+  ctx.person_name = decode(header_value(request->headers, "X-Paperboat-Person-Name"));
+  ctx.person_color = parse_person_color(header_value(request->headers, "X-Paperboat-Person-Color"));
+  ctx.base_path = safe_base_path(header_value(request->headers, "X-Paperboat-Base"));
+  ctx.hub_base = safe_base_path(header_value(request->headers, "X-Paperboat-Hub-Base"));
+  return ctx;
 }
 
 }  // namespace paperboat::core::web

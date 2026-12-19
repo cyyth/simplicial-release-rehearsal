@@ -2,7 +2,7 @@
 // (Simplicial has no Files panel), and Switch app… (Alt A) this workspace's apps and recent files. A flow or a station
 // opens here; another app's file in that app. Make a package from these… (#282) takes the files chosen in the flyout.
 import { HelpScope, type useToasts } from "@paperboatlab/ui";
-import type { FileEntry } from "@paperboatlab/ui/files";
+import type { FileEntry, FilePerson } from "@paperboatlab/ui/files";
 import {
   AppSwitcher,
   baseName,
@@ -35,6 +35,7 @@ import { useWorkflow } from "./state/page.tsx";
  *  `guard`, `settled`: unsaved work first; `openIn`: open a flow or a station here; `example`: the window is an
  *  example's; `active`: the file open here; `notes`, `failed`: say it, or an error, as a toast. */
 export function useHubFiles({
+  people,
   ws,
   recent,
   shared,
@@ -46,6 +47,7 @@ export function useHubFiles({
   notes,
   failed,
 }: {
+  people: Readonly<Record<string, readonly FilePerson[]>>;
   ws: Served["workspace"];
   recent: RecentEntry[];
   shared: SharedSettings;
@@ -123,6 +125,7 @@ export function useHubFiles({
     /** The flyout over the bay, while a folder or hub is open. */
     flyout: ws && (
       <HubFiles
+        people={people}
         open={fly}
         onClose={() => setFly(false)}
         name={ws.name}

@@ -23,8 +23,16 @@ import type { MakeDry as Dry } from "@paperboatlab/ui/packages";
 import type { ShelfPss } from "./flow/librarySearch.ts";
 import { docsUrl } from "./docs.ts";
 import { messageSpec } from "./messages.ts";
+import type { PresenceResponse } from "./presence.ts";
 
 export { parseFlow };
+
+/** Shared-hub gateway context injected on <html> by page_server.cpp (paperboat#724). */
+const docData = typeof document !== "undefined" ? document.documentElement.dataset : undefined;
+export const GUEST = docData?.guest === "1";
+export const APP_BASE = (docData?.base ?? "").replace(/\/+$/, "");
+export const HUB_BASE = (docData?.hubBase ?? "").replace(/\/+$/, "");
+export const appUrl = (path: string) => `${APP_BASE}${path}`;
 
 /** What File › Open shows: flows and stations. Save as writes the first. */
 export const TYPES = ["psf", "pst"] as const;
@@ -106,8 +114,11 @@ export const stem = (path: string) => path.slice(path.lastIndexOf("/") + 1).repl
 
 /** What the page asks of its own server: that server only (the kit's serverFetch). One that took its port after it
  *  stopped (another session's, another Paperboat home's) is asked nothing, and the window says so (ServerGone, #395). */
-export const PAGE_SERVER = "/";
-const served = (url: string, init?: RequestInit) => serverFetch(url, { cache: "no-store", ...init }, PAGE_SERVER);
+// Shared servers may be temporarily unreachable. Keep the kit's server ID guard, but
+// use a logical key so a network outage doesn't trigger the local port shutdown probe.
+export const PAGE_SERVER = GUEST ? "hub:" + APP_BASE : "/";
+const served = (url: string, init?: RequestInit) =>
+  serverFetch(appUrl(url), { cache: "no-store", ...init }, PAGE_SERVER);
 
 /** A refusal of the engine's as an Error: its words, and its message's id (X-Paperboat-Msg, web/http.cpp's refuse) with
  *  Learn more on its page, which the toast that says it (docs.ts failed) takes. */
@@ -131,8 +142,9 @@ const page = (body?: unknown): RequestInit => ({
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
-/** The hubs this machine knows; none without Malachite, or when the page has no server of its own. */
+/** The hubs this machine knows; none without Malachite, for shared-hub guests, or when the page has no server. */
 export async function listHubs(): Promise<Hub[]> {
+  if (GUEST) return [];
   try {
     const list = (await (await ask("/__paperboat/hubs")).json()) as ServedHub[];
     return Array.isArray(list) ? list.map(toHub) : [];
@@ -183,6 +195,21 @@ export async function askLive(
       : { why: (await refusal(r)).message },
   };
 }
+
+/** Hub-wide presence heartbeat / leave (#632). */
+export async function postPresence(
+  hub: string,
+  body: { window: string; flow?: string | null; action?: "heartbeat" | "leave" | "disconnect" },
+  keepalive = false,
+): Promise<PresenceResponse | null> {
+  const r = await served(`/__paperboat/hub/presence${q({ hub })}`, {
+    ...page(body),
+    keepalive,
+  });
+  if (!r.ok) return null;
+  const data = (await r.json()) as Partial<PresenceResponse>;
+  return data && data.self && Array.isArray(data.participants) ? (data as PresenceResponse) : null;
+}
 // A lost response can mean a successful replacement. Only an explicit
 // refusal from the writer lets us keep trusting the previous baseline.
 export class UnconfirmedWrite extends Error {}
@@ -223,6 +250,7 @@ export async function listApps(): Promise<AppEntry[]> {
 }
 /** What runs now (`paperboat session list`), for Switch app…; none without the CLI. */
 export const listSessions = async (): Promise<AppSession[]> => {
+  if (GUEST) return [];
   try {
     const list = await (await ask("/__paperboat/hub/sessions")).json();
     return Array.isArray(list) ? list : [];
@@ -304,6 +332,7 @@ export const packPackage = async (folder: string, to: string): Promise<string> =
 /** The block library's Subsystems shelf: the .pss files packages installed (paperboat#259, #282), each read as a .pss
  *  is (one this page can't open is left out); none when the page has no server of its own. */
 export async function listSubsystems(): Promise<ShelfPss[]> {
+  if (GUEST) return [];
   try {
     const rows = (await (await ask("/__paperboat/subsystems")).json()) as ShelfPss[];
     return (Array.isArray(rows) ? rows : []).flatMap((r) => {
@@ -320,6 +349,7 @@ export async function listSubsystems(): Promise<ShelfPss[]> {
 /** Paperboat's examples for Simplicial (`paperboat example list`, paperboat#72): Ctrl+K's Open example: <name>. None
  *  without Paperboat, or when the page has no server of its own. */
 export async function listExamples(): Promise<Example[]> {
+  if (GUEST) return [];
   try {
     const list = (await (await ask("/__paperboat/examples")).json()) as Example[];
     return Array.isArray(list) ? list : [];
@@ -365,36 +395,44 @@ export const getWorkspace = async (): Promise<Served> => (await ask("/__paperboa
 export const setWorkspace = async (
   to: { folder: string } | { hub: string } | { file: string } | Record<string, never>,
 ): Promise<Served> => (await ask("/__paperboat/workspace", page(to))).json();
-export const getRecent = async (): Promise<RecentStore> => (await ask("/__paperboat/recent")).json();
+export const getRecent = async (): Promise<RecentStore> =>
+  GUEST ? { version: 1, recent: [] } : (await ask("/__paperboat/recent")).json();
 export const clearRecent = async (): Promise<RecentStore> =>
-  (await ask("/__paperboat/recent", page({ clear: true }))).json();
+  GUEST ? { version: 1, recent: [] } : (await ask("/__paperboat/recent", page({ clear: true }))).json();
 /** settings.json (every app's settings, the kit's schema): read, a patch written by `paperboat settings set` (its lock),
  *  and live: the server holds `?after=<rev>` until the file changes, then answers it. */
-export const settingsIO: SettingsIO = {
-  get: async () => (await ask("/__paperboat/settings")).json(),
-  put: async (patch) => (await ask("/__paperboat/settings", page(patch))).json(),
-  // the page going (a morph, a close): what is picked and not yet written, in a request that outlives the page
-  flush: (patch) => void served("/__paperboat/settings", { ...page(patch), keepalive: true }).catch(() => {}),
-  watch: (on) => {
-    let live = true,
-      rev = -1;
-    void (async () => {
-      while (live) {
-        try {
-          const s = await (await ask(`/__paperboat/settings?after=${rev}`)).json();
-          if (!live) return;
-          if (rev >= 0) on(s);
-          rev = Number.isInteger(s?.rev) ? s.rev : 0;
-        } catch {
-          await new Promise((r) => setTimeout(r, 1000));
-        } // the server restarting: try again
-      }
-    })();
-    return () => {
-      live = false;
+export const settingsIO: SettingsIO = GUEST
+  ? {
+      get: async () => ({}),
+      put: async (patch) => patch,
+      flush: () => {},
+      watch: () => () => {},
+    }
+  : {
+      get: async () => (await ask("/__paperboat/settings")).json(),
+      put: async (patch) => (await ask("/__paperboat/settings", page(patch))).json(),
+      // the page going (a morph, a close): what is picked and not yet written, in a request that outlives the page
+      flush: (patch) => void served("/__paperboat/settings", { ...page(patch), keepalive: true }).catch(() => {}),
+      watch: (on) => {
+        let live = true,
+          rev = -1;
+        void (async () => {
+          while (live) {
+            try {
+              const s = await (await ask(`/__paperboat/settings?after=${rev}`)).json();
+              if (!live) return;
+              if (rev >= 0) on(s);
+              rev = Number.isInteger(s?.rev) ? s.rev : 0;
+            } catch {
+              await new Promise((r) => setTimeout(r, 1000));
+            } // the server restarting: try again
+          }
+        })();
+        return () => {
+          live = false;
+        };
+      },
     };
-  },
-};
 
 // ---- A flow's station (station/find, station/start): plans/2026-11-26_12-55_psf_pst_rework.md ----
 
@@ -406,6 +444,7 @@ export type Place = {
   version?: string;
   sha256?: string;
   port?: number;
+  ws?: string;
 };
 export type Finding =
   | { found: Place }
@@ -417,9 +456,9 @@ const params = (w: Which) => `?${new URLSearchParams(Object.entries(w).filter((e
 
 /** The station a flow (or a name) resolves to. */
 export const findStation = async (w: Which): Promise<Finding> =>
-  (await ask(`/__paperboat/station/find${params(w)}`)).json();
+  GUEST ? { missing: { name: w.name ?? "" }, looked: [] } : (await ask(`/__paperboat/station/find${params(w)}`)).json();
 /** Start a station (a .pst or folder in a hub, or an installed one by name): its port, once it is on its way. */
-export const startStation = async (w: Which): Promise<{ port: number; url: string }> =>
+export const startStation = async (w: Which): Promise<{ port: number; url: string; ws?: string }> =>
   (await ask(`/__paperboat/station/start${params(w)}`, page())).json();
 /** What the start of the station on `port` wrote (its build). */
 export const stationLog = async (port: number): Promise<string> =>

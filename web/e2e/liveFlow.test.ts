@@ -38,7 +38,11 @@ const initial: StationFlow = {
   },
 };
 const node = (p: Page, id: string) => p.locator(`.pg-flow .react-flow__node[data-id="${id}"]`);
-const live = (p: Page, count: number) => p.getByText(`Live · ${count} · saved`, { exact: true }).waitFor();
+const live = (p: Page, count: number) =>
+  p
+    .getByText("Live · saved", { exact: true })
+    .and(p.getByTitle(` ${count} connected window`))
+    .waitFor();
 async function open(p: Page, url: string) {
   await p.goto(url);
   await node(p, "n").waitFor();
@@ -472,7 +476,7 @@ test("a peer advancing between reopen and recovery cannot replace a refused draf
   for (let attempt = 0; attempt < 2; attempt++) {
     await a.evaluate(() => {
       new MutationObserver(() => {
-        if (/Live · \d+ · saved/.test(document.body.textContent ?? "")) document.body.dataset.saidSaved = "yes";
+        if (/Live · saved/.test(document.body.textContent ?? "")) document.body.dataset.saidSaved = "yes";
       }).observe(document.body, { childList: true, subtree: true, characterData: true });
     });
     await button(a, "Recover live draft").click();
@@ -501,7 +505,7 @@ test("a peer advancing between reopen and recovery cannot replace a refused draf
   fs.chmodSync(file, 0o644);
   await waitFor("durable recovery", () => at("x").params?.value === 87);
   // Reload after a 403 can leave the old window's lease until it expires.
-  await button(a, "Live · 2 · saved").waitFor({ timeout: 20000 });
+  await live(a, 2);
   assert.deepEqual(disk(), document);
   assert.equal(await draft(a), undefined);
   await node(b, "x").getByText("87", { exact: true }).waitFor();
@@ -667,28 +671,32 @@ function gate() {
 
 // Hold delivery after the real server has replaced the file or refused it.
 async function duringSave(p: Page, edit: () => Promise<void>, receipt: "success" | "refused" | "lost" = "success") {
-  const held = gate();
+  let held = false;
   const release = gate();
   await p.route(
     "**/__paperboat/hub/file?*",
     async (route) => {
       const response = await route.fetch();
-      held.resolve();
+      held = true;
       await release.promise;
       if (receipt === "lost") return route.abort();
       await route.fulfill({ response });
     },
     { times: 1 },
   );
-  const reply =
+  // Reload can cancel the request during the edit itself.
+  const lost =
     receipt === "lost"
       ? p.waitForEvent("requestfailed", (r) => r.method() === "POST" && r.url().includes("/hub/file?"))
-      : fileReply(p);
+      : undefined;
+  let reply;
   await p.keyboard.press("Control+s");
   try {
-    await held.promise;
+    await waitFor("server to finish the intercepted Save", () => held, 12_000);
     await edit();
     await p.waitForTimeout(350);
+    // Start the delivery timeout only when the test is ready to release the reply.
+    reply = lost ?? fileReply(p);
   } finally {
     release.resolve();
   }
@@ -1187,7 +1195,7 @@ test("recover a queued rename and move as separate steps after reload", { skip: 
     if (r.url().includes("/hub/live?") && r.postDataJSON().steps) batches.push(r.postDataJSON().steps);
   });
   await button(a, "Recover live draft").click();
-  await button(a, /Live conflict|Live · \d+ · saved/).waitFor();
+  await button(a, /Live conflict|Live · saved/).waitFor();
   assert.deepEqual(disk(), target);
   const shared = ({ flow, variables }: StationFlow) => ({ flow, variables });
   assert.deepEqual(batches, [
@@ -1835,4 +1843,108 @@ test("undo skips a disconnected wire when a peer occupies its input and stays li
   await node(b, "x").getByText("15", { exact: true }).waitFor();
   assert.equal(at("y").params?.value, 88);
   assert.deepEqual(disk().flow.edges, peer);
+});
+
+test("hub presence requires the gateway, groups windows by actor and revokes only the intended session", {
+  skip: missing,
+}, async (t) => {
+  const tmp = tempDir("people"),
+    cli = path.join(tmp, "paperboat"),
+    folder = path.join(tmp, "demo");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "demo.psf"), JSON.stringify(initial));
+  const apps = path.join(tmp, "apps.json");
+  fs.writeFileSync(
+    cli,
+    `#!/bin/sh
+if [ "$*" = "app list --json" ]; then cat "${apps}"; exit; fi
+[ "$*" = "hub list --json" ] || exit 1
+echo '${JSON.stringify([{ id: "one", path: folder }])}'
+`,
+    { mode: 0o755 },
+  );
+  const web = await port(),
+    base = `http://127.0.0.1:${web}`,
+    token = "x".repeat(48);
+  const child = spawnServer(web, folder, testEnv(tmp, { PAPERBOAT_BIN: cli, PAPERBOAT_GATEWAY_TOKEN: token }));
+  t.after(() => stopAll([child]).then(() => removeTemp(tmp)));
+  await waitForServer(web);
+  const headers = (actor: string) => ({
+    "X-Paperboat-Gateway": token,
+    "X-Paperboat-Page": "1",
+    "X-Paperboat-Hub-Id": "one",
+    "X-Paperboat-Session-Id": "s" + actor,
+    "X-Paperboat-Person-Id": actor,
+    "X-Paperboat-Person-Name": "Alex",
+    "X-Paperboat-Person-Color": actor === "a" ? "2" : "3",
+    "content-type": "application/json",
+  });
+  const url = base + "/__paperboat/hub/presence?hub=one";
+  const post = (actor: string, window: string, flow = "demo.psf", action = "heartbeat") =>
+    fetch(url, { method: "POST", headers: headers(actor), body: JSON.stringify({ window, flow, action }) });
+  assert.equal((await fetch(base)).status, 403);
+  assert.equal((await fetch(base, { headers: { ...headers("a"), "X-Paperboat-Gateway": "bad" } })).status, 403);
+  assert.equal((await fetch(base + "/__paperboat/hub/files?hub=two", { headers: headers("a") })).status, 403);
+  const descriptor = { name: "malachite", label: "Malachite", opens: ["md"] };
+  for (const installed of [{ path: "/private/app", version: "0.12.0" }, null, true, false]) {
+    fs.writeFileSync(
+      apps,
+      JSON.stringify([
+        { ...descriptor, installed },
+        { name: "other", installed: true },
+      ]),
+    );
+    const response = await fetch(base + "/__paperboat/hub/apps", { headers: headers("a") });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), [{ ...descriptor, installed: !!installed }]);
+  }
+  assert.equal((await post("a", "w1")).status, 200);
+  assert.equal((await post("b", "w1")).status, 403);
+  await post("a", "w2");
+  const report = async () =>
+    (await (await post("b", "w3", "../hidden.psf")).json()) as {
+      participants: { name: string; actor: string; color: number; online: boolean; documents: (string | null)[] }[];
+    };
+  const first = await report();
+  assert.equal(first.participants.filter((p) => p.actor === "a" && p.color === 2).length, 2);
+  assert.deepEqual(first.participants.find((p) => p.actor === "b")?.documents, [null]);
+  await post("a", "w1", "", "disconnect");
+  assert.equal((await report()).participants.filter((p) => !p.online).length, 1);
+  await post("a", "w1");
+  assert.ok((await report()).participants.every((p) => p.online));
+  assert.equal(
+    (
+      await fetch(base + "/_paperboat/revoke", {
+        method: "POST",
+        headers: headers("a"),
+        body: JSON.stringify({ sessionId: "sa" }),
+      })
+    ).status,
+    200,
+  );
+  assert.deepEqual(
+    (await report()).participants.map((p) => p.actor),
+    ["b"],
+  );
+});
+
+test("Replace keeps the restored station when station lookup is unavailable", { skip: missing }, async (t) => {
+  const { a, file, disk } = await ordinary(t, numbered(34));
+  await setValue(a, "y", "86");
+  const failed = fileReply(a);
+  await a.route("**/__paperboat/hub/file?*", (route) => route.fulfill({ status: 500, body: "No space left" }), {
+    times: 1,
+  });
+  await a.keyboard.press("Control+s");
+  assert.equal((await failed).status(), 500);
+  assert.deepEqual(disk(), numbered(34));
+  await a.route("**/__paperboat/station/find?*", (route) =>
+    route.fulfill({ json: { missing: { name: "scratchpad" }, looked: [] } }),
+  );
+  await restoreDraft(a, numbered(86));
+  await a.keyboard.press("Control+s");
+  const written = fileReply(a);
+  await button(a, "Replace").click();
+  assert.equal((await written).status(), 200);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), numbered(86));
 });

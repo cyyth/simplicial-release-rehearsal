@@ -106,13 +106,36 @@ ix::HttpResponsePtr hub_list(const Ask& a) { return respond(200, "application/js
 // the hub's other apps (paperboat-ui#129): the installed ones and the types each opens (`app list`, apps.toml
 // `opens`), and what runs now (`session list`, Switch app…); [] without the CLI
 ix::HttpResponsePtr hub_apps_or_sessions(const Ask& a) {
+  if (a.gateway.active && !a.path.ends_with("/apps")) return refuse(403, say("simplicial.msg.not-here"));
   const auto r = ProcessRunner::run_sync({a.cli, a.path.ends_with("/apps") ? "app" : "session", "list", "--json"}, {},
                                          {}, std::chrono::seconds(10));
   const json list = r.ok() ? json::parse(r.stdout_text, nullptr, false) : json::array();
-  return respond(200, "application/json", list.is_array() ? list.dump() : "[]");
+  if (!list.is_array()) return respond(200, "application/json", "[]");
+  if (!a.gateway.active) return respond(200, "application/json", list.dump());
+  // For shared-hub guests, expose only safe app descriptors without host paths.
+  json safe = json::array();
+  for (const auto& item : list) {
+    if (!item.is_object()) continue;
+    const std::string name = item.value("name", "");
+    if (name != "malachite" && name != "simplicial") continue;
+    // The CLI reports an installation record or null. Never send that record to a guest.
+    const auto installed = item.find("installed");
+    const bool present = installed != item.end() && (installed->is_object() || *installed == true);
+    json row = {{"name", name}, {"label", item.value("label", name)}, {"installed", present}};
+    if (item.contains("opens") && item["opens"].is_array()) row["opens"] = item["opens"];
+    safe.push_back(std::move(row));
+  }
+  return respond(200, "application/json", safe.dump());
 }
 
 ix::HttpResponsePtr hub_files(const Ask& a) {
+  if (a.gateway.active) {
+    json visible = json::array();
+    for (const auto& entry : hubs::files(a.root)) {
+      if (guest_path_allowed(a.root, entry.value("path", ""), false)) visible.push_back(entry);
+    }
+    return respond(200, "application/json", visible.dump());
+  }
   return respond(200, "application/json", hubs::entries(a.root, hubs::elsewhere()).dump());
 }
 
@@ -137,6 +160,10 @@ ix::HttpResponsePtr page_of(const Ask& a, const std::string& app, std::string& u
 // it opened a second window and server, whatever the setting said)
 ix::HttpResponsePtr hub_malachite(const Ask& a) {
   if (!posted(a.request)) return not_from_page();
+  if (a.gateway.active) {
+    if (a.gateway.hub_base.empty()) return refuse(403, say("simplicial.msg.not-here"));
+    return respond(200, "application/json", json{{"url", a.gateway.hub_base + "/malachite/"}}.dump());
+  }
   std::string url;
   if (auto refused = page_of(a, "malachite", url)) return refused;
   return respond(200, "application/json", json{{"url", url}}.dump());
@@ -150,12 +177,20 @@ ix::HttpResponsePtr hub_open(const Ask& a) {
   const bool named = !app.empty() && std::all_of(app.begin(), app.end(), [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
   });
+  if (a.gateway.active && !guest_path_allowed(a.root, rel, false))
+    return refuse(403, say("simplicial.msg.not-this-folder"));
   std::error_code ec;
   const auto at = hubs::inside(a.root, rel);
   if (!named || !at || !fs::is_regular_file(*at, ec))
     return refuse(400, say("simplicial.msg.request", {{"why", "an app and a file in the hub or folder"}}));
   std::string url;
-  if (auto refused = page_of(a, app, url)) return refused;
+  if (a.gateway.active) {
+    if (a.gateway.hub_base.empty() || (app != "malachite" && app != "simplicial"))
+      return refuse(403, say("simplicial.msg.not-here"));
+    url = a.gateway.hub_base + "/" + app + "/";
+  } else if (auto refused = page_of(a, app, url)) {
+    return refused;
+  }
   std::string open;  // the path, percent-encoded but for what a path keeps
   for (const char ch : at->lexically_relative(fs::weakly_canonical(a.root, ec)).generic_string()) {
     const auto c = static_cast<unsigned char>(ch);
@@ -170,7 +205,10 @@ ix::HttpResponsePtr hub_preview(const Ask& a) {
   if (a.request->method != "GET" || !from_page(a.request)) return not_from_page();
   if (const fs::path open = opened_root(); open.empty() || canonical_or_normal(a.root) != open)
     return refuse(403, say("simplicial.msg.not-this-folder"));
-  const auto file = hubs::inside(a.root, query(a.request->uri, "path"));
+  const std::string rel = query(a.request->uri, "path");
+  if (a.gateway.active && !guest_path_allowed(a.root, rel, false))
+    return refuse(403, say("simplicial.msg.not-this-folder"));
+  const auto file = hubs::inside(a.root, rel);
   std::error_code ec;
   if (!file || !fs::is_regular_file(*file, ec) ||
       !hubs::inside(a.root, file->lexically_relative(canonical_or_normal(a.root)).generic_string()))
@@ -193,15 +231,18 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
   const auto& request = a.request;
   const fs::path& root = a.root;
   std::error_code ec;
-  const auto file = hubs::inside(root, query(request->uri, "path"));
+  const std::string rel = query(request->uri, "path");
+  if (a.gateway.active && !guest_path_allowed(root, rel, request->method == "POST"))
+    return refuse(403, say("simplicial.msg.not-this-folder"));
+  const auto file = hubs::inside(root, rel);
   // a screenshot Save writes (only a write: what it writes isn't a file Simplicial opens or remembers)
-  const bool shot = request->method == "POST" && screenshot_file(query(request->uri, "path"), request->body);
+  const bool shot = request->method == "POST" && screenshot_file(rel, request->body);
   if (!file ||
       (!shot && file->extension() != ".psf" && file->extension() != ".pss"))  // a flow, or a subsystem file (#235)
     return refuse(400, say("simplicial.msg.not-a-flow-file"));
   if (shot && request->body.size() > kShotMax)
     return refuse(413, say("simplicial.msg.bad-request", {{"why", "a screenshot is at most 32 MiB"}}));
-  if (shot && fs::is_symlink(fs::symlink_status(root / query(request->uri, "path"), ec)))
+  if (shot && fs::is_symlink(fs::symlink_status(root / rel, ec)))
     return refuse(400, say("simplicial.msg.bad-request", {{"why", "a screenshot isn't written through a link"}}));
   const std::string hub = query(request->uri, "folder").empty() ? query(request->uri, "hub") : "";
   if (request->method == "GET") {
@@ -209,7 +250,7 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
     if (!in) return refuse(404, say("simplicial.msg.not-found"));
     std::stringstream body;
     body << in.rdbuf();
-    workspace::remember("file", *file, hub);
+    if (!a.gateway.active) workspace::remember("file", *file, hub);
     return respond(200, "application/json", body.str());
   }
   if (request->method != "POST" || !from_page(request))
@@ -239,7 +280,7 @@ ix::HttpResponsePtr hub_file(const Ask& a) {
           409, say("simplicial.msg.bad-request", {{"why", "This flow changed on disk. Save a copy or reopen it."}}));
     if (auto failure = write_file(*file, body.at("text").get<std::string>())) return failure;
   } else if (auto failure = write_file(*file, request->body)) return failure;
-  if (!shot) workspace::remember("file", *file, hub);
+  if (!shot && !a.gateway.active) workspace::remember("file", *file, hub);
   return respond(200, "application/json", "{}");
 }
 
@@ -425,27 +466,28 @@ std::vector<Route> hub_routes() {
         return [route](const Ask& a) { return route(a.path, a.request, a.cli); };
       };
   return {
-      {"/__paperboat/launcher", exact, here, launcher},
-      {"/__paperboat/examples", exact, here, example_list},
-      {"/__paperboat/example/open", exact, here, example_open_or_copy},
-      {"/__paperboat/example/copy", exact, here, example_open_or_copy},
-      {"/__paperboat/station/", prefix, here, subject(station_route)},
-      {"/__paperboat/package/", prefix, here, subject(package_route)},
-      {"/__paperboat/subsystems", exact, here, subsystem_shelf},
-      {"/__paperboat/workspace", exact, here, subject(workspace_route)},
-      {"/__paperboat/recent", exact, here, subject(workspace_route)},
-      {"/__paperboat/settings", exact, here, subject(workspace_route)},
-      {"/__paperboat/hubs", exact, here, hub_list},
-      {"/__paperboat/hub/apps", exact, here, hub_apps_or_sessions},
-      {"/__paperboat/hub/sessions", exact, here, hub_apps_or_sessions},
-      {"/__paperboat/hub/files", exact, in_root, hub_files},
-      {"/__paperboat/hub/malachite", exact, in_root, hub_malachite},
-      {"/__paperboat/hub/open", exact, in_root, hub_open},
-      {"/__paperboat/hub/preview", exact, in_root, hub_preview},
-      {"/__paperboat/hub/live", exact, in_root, live_flow},
-      {"/__paperboat/hub/file", exact, in_root, hub_file},
-      {"/__paperboat/results/save", exact, in_root, results_save},
-      {"/__paperboat/hub", prefix, in_root, not_found},
+      {"/__paperboat/launcher", exact, here, launcher, false},
+      {"/__paperboat/examples", exact, here, example_list, false},
+      {"/__paperboat/example/open", exact, here, example_open_or_copy, false},
+      {"/__paperboat/example/copy", exact, here, example_open_or_copy, false},
+      {"/__paperboat/station/", prefix, here, subject(station_route), false},
+      {"/__paperboat/package/", prefix, here, subject(package_route), false},
+      {"/__paperboat/subsystems", exact, here, subsystem_shelf, false},
+      {"/__paperboat/workspace", exact, here, workspace_route, true},
+      {"/__paperboat/recent", exact, here, workspace_route, false},
+      {"/__paperboat/settings", exact, here, workspace_route, false},
+      {"/__paperboat/hubs", exact, here, hub_list, false},
+      {"/__paperboat/hub/apps", exact, here, hub_apps_or_sessions, true},
+      {"/__paperboat/hub/sessions", exact, here, hub_apps_or_sessions, false},
+      {"/__paperboat/hub/files", exact, in_root, hub_files, true},
+      {"/__paperboat/hub/malachite", exact, in_root, hub_malachite, true},
+      {"/__paperboat/hub/open", exact, in_root, hub_open, true},
+      {"/__paperboat/hub/preview", exact, in_root, hub_preview, true},
+      {"/__paperboat/hub/presence", exact, in_root, hub_presence, true},
+      {"/__paperboat/hub/live", exact, in_root, live_flow, true},
+      {"/__paperboat/hub/file", exact, in_root, hub_file, true},
+      {"/__paperboat/results/save", exact, in_root, results_save, false},
+      {"/__paperboat/hub", prefix, in_root, not_found, false},
   };
 }
 

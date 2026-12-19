@@ -1,6 +1,7 @@
 import { DocumentSession, type Ask, type LiveOptions } from "@paperboatlab/collab/session";
 import { useLayoutEffect, useRef, useState } from "react";
 import { askLive, stem, type OpenedFile } from "../hubs.ts";
+import { WINDOW_ID } from "../presence.ts";
 import { applyOverrides, diff } from "../project.ts";
 import type { Notice } from "../projectSession.ts";
 import type { BlockDef, Connectors, Graph, StationFlow, Variables } from "../protocol.ts";
@@ -113,7 +114,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   const { hub, path } = o.file!;
   const initial = asGraph(o);
   const opened = shared(original);
-  const windowId = crypto.randomUUID();
+  const windowId = WINDOW_ID;
   const settings = canonical(o.settings);
   let view: View = o;
   const starter = { station: null, variables: o.starter };
@@ -126,7 +127,8 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     joined = "",
     failure = "",
     why = "",
-    peers = 0,
+    windows = 0,
+    closing = false,
     requests = 0;
   let pending = false;
   const controller = new AbortController();
@@ -162,7 +164,8 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     }
   };
 
-  function stop() {
+  function stop(isClosing = false) {
+    closing = closing || isClosing;
     alive = false;
     controller.abort();
     resume();
@@ -189,6 +192,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
         {
           ...body,
           route,
+          ...(route === "leave" && closing ? { closing: true } : {}),
           ...(joined ? { session: joined } : { header: header(original), expected: session.recovery && opened }),
         },
         keepalive,
@@ -200,13 +204,12 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       if (!alive) return { status: 412, body: null };
       if (answer.status === 200) {
         if (route === "steps") why = "";
-        if (route === "here" && peers !== b.windows - 1) {
-          peers = b.windows - 1;
-          render();
+        if ((route === "here" || route === "join") && windows !== b.windows) {
+          windows = b.windows;
+          if (route === "here") render();
         }
         if (route === "join") {
           joined = b.session;
-          peers = b.windows - 1;
           const state = JSON.parse(b.text) as LiveDocument;
           const graph = state.flow;
           try {
@@ -375,10 +378,14 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       if (failure) return "Live conflict";
       if (why || session.status().away) return pending ? "Not saved · retrying" : "Reconnecting";
       if (!session.status().joined) return "Joining…";
-      return `Live · ${peers + 1} · ${pending ? "saving" : "saved"}`;
+      return pending ? "Live · saving" : "Live · saved";
     },
     get detail() {
-      return failure || why || "Live windows including this one. The Flow canvas and variables save live.";
+      return (
+        failure ||
+        why ||
+        `The Flow canvas and variables save live. ${windows} connected window${windows === 1 ? "" : "s"}.`
+      );
     },
     discard: () => {
       stop();
@@ -461,7 +468,7 @@ export function useLiveFlow(o: Options) {
     url.searchParams.set("open", open);
     window.history.replaceState(window.history.state, "", url);
     const leaving = (event: PageTransitionEvent) => {
-      if (!event.persisted) live.stop();
+      if (!event.persisted) live.stop(true);
     };
     window.addEventListener("pagehide", leaving);
     return () => {

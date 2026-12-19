@@ -39,6 +39,7 @@ export function Bar({
   booted,
   commands,
   well,
+  people,
   mode,
   onMode,
   station,
@@ -52,6 +53,7 @@ export function Bar({
   booted: boolean;
   commands: Command[];
   well: ReactNode;
+  people?: ReactNode;
   mode: Mode;
   onMode: (m: Mode) => void;
   station: boolean;
@@ -86,6 +88,7 @@ export function Bar({
                 options={MODE_KEYS.map(([value, name, hint]) => ({ value, label: modeLabel(value, name), hint }))}
               />
             </span>
+            {people}
             <button
               ref={conKey}
               type="button"

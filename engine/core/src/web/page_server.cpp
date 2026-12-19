@@ -2,6 +2,7 @@
 // workspace_routes.cpp), the toolkits' web parts, and Julix's variables for a page with no station.
 
 #include "page_server.hpp"
+#include "live_flow.hpp"
 
 #include <csignal>
 #include <cstdlib>
@@ -52,8 +53,19 @@ ix::HttpResponsePtr station_list(const Ask&) {
 
 // What each station is doing, starting ones included (pb#332), as `paperboat status --json` gives it:
 // the wait screen polls it while its station builds.
-ix::HttpResponsePtr station_status(const Ask&) {
-  return respond(200, "application/json", StationManager::status_json());
+ix::HttpResponsePtr station_status(const Ask& a) {
+  if (!a.gateway.active) return respond(200, "application/json", StationManager::status_json());
+  const json raw = json::parse(StationManager::status_json(), nullptr, false);
+  json out = {{"stations", json::array()}};
+  if (raw.is_object() && raw.contains("stations") && raw["stations"].is_array()) {
+    for (const auto& s : raw["stations"]) {
+      if (!s.is_object()) continue;
+      json row = {{"name", s.value("name", "")}, {"state", s.value("state", "")}, {"port", s.value("port", 0)}};
+      if (s.contains("stage") && s["stage"].is_string()) row["stage"] = s["stage"];
+      out["stations"].push_back(std::move(row));
+    }
+  }
+  return respond(200, "application/json", out.dump());
 }
 
 // The toolkits' web parts (pb#353, simplicial#400), which the page loads at startup (board/toolkits.ts), and their
@@ -62,8 +74,9 @@ ix::HttpResponsePtr station_status(const Ask&) {
 constexpr std::string_view kToolkits = "/__paperboat/toolkits";
 constexpr std::string_view kToolkitFiles = "/__paperboat/toolkits/";
 
-ix::HttpResponsePtr toolkit_list(const Ask&) {
-  const std::string tk_prefix(kToolkits);
+ix::HttpResponsePtr toolkit_list(const Ask& a) {
+  const std::string tk_prefix =
+      a.gateway.active ? (a.gateway.base_path + std::string(kToolkits)) : std::string(kToolkits);
   nlohmann::json out = nlohmann::json::array();
   std::error_code te;
   for (const auto& part : toolkit::web_parts(toolkit::find_repo_root())) {
@@ -129,10 +142,10 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
                                                  json{{"source", live.label}, {"variables", live.merged}}.dump());
                                 }}};
   for (auto& route : hub_routes()) routes.push_back(std::move(route));
-  routes.insert(routes.end(), {{"/__paperboat/stations", Match::exact, Guard::page, station_list},
-                               {"/__paperboat/status", Match::exact, Guard::page, station_status},
-                               {kToolkits, Match::exact, Guard::page, toolkit_list},
-                               {kToolkitFiles, Match::prefix, Guard::page, toolkit_file}});
+  routes.insert(routes.end(), {{"/__paperboat/stations", Match::exact, Guard::page, station_list, false},
+                               {"/__paperboat/status", Match::exact, Guard::page, station_status, false},
+                               {kToolkits, Match::exact, Guard::page, toolkit_list, true},
+                               {kToolkitFiles, Match::prefix, Guard::page, toolkit_file, true}});
   server.setOnClientMessageCallback(
       guarded_ws([&](std::shared_ptr<ix::ConnectionState> conn, ix::WebSocket& ws, const ix::WebSocketMessagePtr& msg) {
         const std::string& id = conn->getId();
@@ -142,7 +155,8 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
           return ws.close(4404, "not a station");
         // what Julix shares is this computer's own (#174)
         if (msg->type == ix::WebSocketMessageType::Open &&
-            (!from_here(conn->getRemoteIp()) || !this_computer(msg->openInfo.headers)))
+            (std::getenv("PAPERBOAT_GATEWAY_TOKEN") || !from_here(conn->getRemoteIp()) ||
+             !this_computer(msg->openInfo.headers)))
           return ws.close(4403, "only for this computer");
         std::lock_guard lock(live_mutex);
         if (msg->type == ix::WebSocketMessageType::Close) {
@@ -154,30 +168,55 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
             live.set(id, m.value("variables", json::array()), m["source"].get<std::string>());
         }
       }));
-  server.setOnConnectionCallback(guarded_http(
-      [&root, &routes](const ix::HttpRequestPtr& request, const std::shared_ptr<ix::ConnectionState>& conn) {
-        if (!this_computer(request->headers)) return refuse(403, say("simplicial.msg.not-here"));
-        std::string path = decode(request->uri.substr(0, request->uri.find('?')));
-        if (auto answered = answer(routes, path, request, conn->getRemoteIp())) return answered;
-        std::error_code e;
-        fs::path file = fs::weakly_canonical(root / (path.size() > 1 ? path.substr(1) : "index.html"), e);
-        const auto inside = file.lexically_relative(root);
-        if (e || inside.empty() || *inside.begin() == "..") return refuse(404, say("simplicial.msg.not-found"));
-        if (!fs::is_regular_file(file)) file = root / "index.html";  // the app's own routes
-        std::ifstream in(file, std::ios::binary);
-        if (!in) return refuse(404, say("simplicial.msg.not-found"));
-        std::stringstream body;
-        body << in.rdbuf();
-        std::string text = body.str();
-        // the page's first frame in the user's theme (a picked light or dark; system: the browser's own), before its script
-        if (file.filename() == "index.html") {
+  server.setOnConnectionCallback(guarded_http([&root, &routes](const ix::HttpRequestPtr& request,
+                                                               const std::shared_ptr<ix::ConnectionState>& conn) {
+    const GatewayContext gateway = gateway_context(request, conn->getRemoteIp());
+    if (gateway.rejected) return refuse(403, say("simplicial.msg.not-here"));
+    std::string path = decode(request->uri.substr(0, request->uri.find('?')));
+    // Loopback revocation endpoint for Paperboat's shared-hub gateway (paperboat#724).
+    if (path == "/_paperboat/revoke") {
+      if (!gateway.active) return refuse(403, say("simplicial.msg.not-here"));
+      if (request->method != "POST") return refuse(405, say("simplicial.msg.post-from-page", {{"what", ""}}));
+      return revoke_live(request->body);
+    }
+    if (gateway.active) {
+      if (gateway.hub_id.empty() || gateway.person_id.empty() || gateway.session_id.empty())
+        return refuse(403, say("simplicial.msg.not-here"));
+    } else if (!this_computer(request->headers)) {
+      return refuse(403, say("simplicial.msg.not-here"));
+    }
+    if (auto answered = answer(routes, path, request, conn->getRemoteIp(), gateway)) return answered;
+    if (gateway.active && path.starts_with("/__paperboat/")) return refuse(403, say("simplicial.msg.not-here"));
+    std::error_code e;
+    fs::path file = fs::weakly_canonical(root / (path.size() > 1 ? path.substr(1) : "index.html"), e);
+    const auto inside = file.lexically_relative(root);
+    if (e || inside.empty() || *inside.begin() == "..") return refuse(404, say("simplicial.msg.not-found"));
+    if (!fs::is_regular_file(file)) file = root / "index.html";  // the app's own routes
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return refuse(404, say("simplicial.msg.not-found"));
+    std::stringstream body;
+    body << in.rdbuf();
+    std::string text = body.str();
+    if (file.filename() == "index.html") {
+      if (const auto at = text.find("<html"); at != std::string::npos) {
+        if (gateway.active) {
+          std::string attrs = " data-guest=\"1\"";
+          const auto station = request->headers.find("X-Paperboat-Station");
+          if (station != request->headers.end() && station->second.find_first_not_of("0123456789") == std::string::npos)
+            attrs += " data-station=\"" + station->second + "\"";
+          if (!gateway.base_path.empty()) attrs += " data-base=\"" + escape_html_attr(gateway.base_path) + "\"";
+          if (!gateway.hub_base.empty()) attrs += " data-hub-base=\"" + escape_html_attr(gateway.hub_base) + "\"";
+          text.insert(at + 5, attrs);
+        } else {
+          // the page's first frame in the user's theme (a picked light or dark; system: the browser's own), before its script
           const json s = workspace::settings(paperboat_cli());
           const std::string theme = s.contains("theme") && s["theme"].is_string() ? s["theme"].get<std::string>() : "";
-          if (const auto at = text.find("<html"); (theme == "light" || theme == "dark") && at != std::string::npos)
-            text.insert(at + 5, " data-theme=\"" + theme + "\"");
+          if (theme == "light" || theme == "dark") text.insert(at + 5, " data-theme=\"" + theme + "\"");
         }
-        return respond(200, content_type(file), text);
-      }));
+      }
+    }
+    return respond(200, content_type(file), text);
+  }));
   if (auto [ok, error] = server.listen(); !ok) {
     std::cerr << "error: cannot serve the web app on port " << port << ": " << error << '\n';
     return 1;

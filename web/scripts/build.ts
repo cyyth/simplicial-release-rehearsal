@@ -19,7 +19,7 @@ fs.cpSync(
 );
 // The modules the installed toolkits' web parts share with the page (board/toolkits.ts, #400): their bundles keep React
 // and the kit external, and the import map points each at the page's own copy, served from dist/shared/.
-const shared = await sharedModules({ esbuild, resolveDir: web });
+const shared = await sharedModules({ esbuild, resolveDir: web, base: "./shared/" });
 fs.writeFileSync(
   path.join(dist, "index.html"),
   `<!doctype html>

@@ -4,12 +4,15 @@
 
 #include <chrono>
 #include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <map>
 #include <limits>
 #include <set>
 #include <sstream>
+#include <vector>
 
 #include "paperboat/core/examples.hpp"
 #include "paperboat/core/hubs.hpp"
@@ -22,6 +25,44 @@ std::mutex file_writer;
 
 namespace {
 using Clock = std::chrono::steady_clock;
+
+std::chrono::milliseconds env_ms(const char* name, std::int64_t fallback) {
+  const char* raw = std::getenv(name);
+  if (!raw || !*raw) return std::chrono::milliseconds(fallback);
+  char* end = nullptr;
+  const long long v = std::strtoll(raw, &end, 10);
+  if (!end || *end != '\0' || v <= 0 || v > 3600000) return std::chrono::milliseconds(fallback);
+  return std::chrono::milliseconds(v);
+}
+
+std::chrono::milliseconds presence_lost_ms() { return env_ms("SIMPLICIAL_PRESENCE_LOST_MS", 15000); }
+std::chrono::milliseconds presence_gone_ms() { return env_ms("SIMPLICIAL_PRESENCE_GONE_MS", 120000); }
+
+std::int64_t wall_now_ms() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+struct ActorIdentity {
+  std::string actor;
+  std::string session_id;
+  std::string name;
+  int color = 1;
+  bool is_guest = false;
+};
+
+struct PresenceWindow {
+  std::string actor;
+  std::string session_id;
+  std::string name;
+  int color = 1;
+  std::string flow;
+  bool online = true;
+  Clock::time_point last_seen;
+  Clock::time_point lost_at;
+  std::int64_t lost_at_ms = 0;
+};
+
 struct FlowRoom {
   std::string session = fresh_server_id();
   std::string bytes;
@@ -31,11 +72,105 @@ struct FlowRoom {
   std::map<std::string, Clock::time_point> windows;
 };
 std::map<fs::path, FlowRoom> rooms;
+std::map<fs::path, std::map<std::string, PresenceWindow>> hub_windows;
+
+std::string local_owner_name(const fs::path& root) {
+  std::ifstream in(root / ".malachite" / "hub.toml", std::ios::binary);
+  if (in) {
+    std::string line;
+    while (std::getline(in, line)) {
+      const auto eq = line.find('=');
+      if (eq == std::string::npos) continue;
+      std::string key = line.substr(0, eq);
+      key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char c) { return std::isspace(c); }), key.end());
+      if (key != "author") continue;
+      const auto q1 = line.find_first_of("\"'", eq + 1);
+      if (q1 == std::string::npos) continue;
+      const auto q2 = line.find(line[q1], q1 + 1);
+      if (q2 != std::string::npos && q2 > q1 + 1) return line.substr(q1 + 1, q2 - q1 - 1);
+    }
+  }
+  if (const char* u = std::getenv("USER"); u && *u) return u;
+  if (const char* u = std::getenv("USERNAME"); u && *u) return u;
+  return "Owner";
+}
+
+int local_owner_color(const fs::path& root, const std::string& name) {
+  std::ifstream in(root / ".malachite" / "people.json", std::ios::binary);
+  if (in) {
+    const json list = json::parse(in, nullptr, false);
+    if (list.is_array()) {
+      for (std::size_t i = 0; i < list.size(); ++i) {
+        if (list[i].is_string() && list[i].get<std::string>() == name) return static_cast<int>(i % 5) + 1;
+      }
+    }
+  }
+  return 1;
+}
+
+ActorIdentity actor_of(const Ask& a, const fs::path& root) {
+  if (a.gateway.active) {
+    return ActorIdentity{
+        a.gateway.person_id,
+        a.gateway.session_id,
+        a.gateway.person_name.empty() ? "Guest" : a.gateway.person_name,
+        a.gateway.person_color,
+        true,
+    };
+  }
+  const std::string name = local_owner_name(root);
+  return ActorIdentity{"__local__", "", name, local_owner_color(root, name), false};
+}
 
 void expire() {
-  const auto stale = Clock::now() - std::chrono::seconds(15);
-  for (auto& [file, room] : rooms) std::erase_if(room.windows, [&](const auto& entry) { return entry.second < stale; });
+  const auto now = Clock::now();
+  const auto lost_cutoff = now - presence_lost_ms();
+  const auto gone_cutoff = now - presence_gone_ms();
+  const auto wall_ms = wall_now_ms();
+  for (auto& [file, room] : rooms)
+    std::erase_if(room.windows, [&](const auto& entry) { return entry.second < lost_cutoff; });
   std::erase_if(rooms, [](const auto& entry) { return entry.second.windows.empty(); });
+  for (auto& [root, windows] : hub_windows) {
+    for (auto it = windows.begin(); it != windows.end();) {
+      auto& w = it->second;
+      if (w.online && w.last_seen < lost_cutoff) {
+        w.online = false;
+        w.lost_at = now;
+        w.lost_at_ms = wall_ms;
+      }
+      if (!w.online && w.lost_at < gone_cutoff) it = windows.erase(it);
+      else ++it;
+    }
+  }
+  std::erase_if(hub_windows, [](const auto& entry) { return entry.second.empty(); });
+}
+
+bool touch_presence(const fs::path& root, const std::string& window, const ActorIdentity& who,
+                    const std::string& flow) {
+  auto& map = hub_windows[root];
+  if (const auto it = map.find(window); it != map.end() && it->second.actor != who.actor) return false;
+  auto& w = map[window];
+  w.actor = who.actor;
+  w.session_id = who.session_id;
+  w.name = who.name;
+  w.color = who.color;
+  w.flow = flow;
+  w.online = true;
+  w.last_seen = Clock::now();
+  w.lost_at_ms = 0;
+  return true;
+}
+
+bool visible_flow(const fs::path& root, const std::string& rel, bool viewer_is_guest) {
+  if (!rel.ends_with(".psf")) return false;
+  std::error_code ec;
+  if (viewer_is_guest) {
+    if (!guest_path_allowed(root, rel, false)) return false;
+    const auto at = hubs::inside(root, rel);
+    return at && fs::is_regular_file(*at, ec);
+  }
+  const auto at = hubs::inside(root, rel);
+  return at && fs::is_regular_file(*at, ec) && !examples::inside(*at);
 }
 
 std::string read_flow(const fs::path& file) {
@@ -365,10 +500,17 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
   if (!current_workspace.is_object() || current_workspace.value("hub", "") != hub ||
       canonical_or_normal(current_workspace.value("root", "")) != root)
     return reply(403);
+  if (a.gateway.active && !guest_path_allowed(root, path, true)) return reply(403);
   const auto at = hubs::inside(root, path);
   if (!at || at->extension() != ".psf" || *at != root / path || examples::inside(*at)) return reply(403);
   const auto& file = *at;
   expire();
+  const ActorIdentity who = actor_of(a, root);
+  if (const auto wit = hub_windows.find(root); wit != hub_windows.end()) {
+    if (const auto existing = wit->second.find(window);
+        existing != wit->second.end() && existing->second.actor != who.actor)
+      return reply(403);
+  }
   const auto disk = read_flow(file);
   if (disk.empty()) return reply(404);
   auto it = rooms.find(file);
@@ -399,6 +541,7 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
       if (request.contains("header") && request["header"] != header) return reply(412);
       if (request.contains("expected") && request["expected"] != shared(room.document)) return reply(412);
     }
+    if (!touch_presence(root, window, who, path)) return reply(403);
     room.windows[window] = Clock::now();
     return reply(200, {{"session", room.session},
                        {"epoch", 1},
@@ -410,8 +553,15 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
   if (!room.windows.contains(window)) return reply(409);
   if (route == "leave") {
     room.windows.erase(window);
+    if (request.value("closing", false)) {
+      if (const auto wit = hub_windows.find(root); wit != hub_windows.end()) {
+        wit->second.erase(window);
+        if (wit->second.empty()) hub_windows.erase(wit);
+      }
+    }
     return reply(200, {{"saved", true}});
   }
+  if (!touch_presence(root, window, who, path)) return reply(403);
   room.windows[window] = Clock::now();
   if (route == "here") return reply(200, {{"version", room.version}, {"windows", room.windows.size()}});
   if (route == "save") return reply(200, {{"saved", true}});
@@ -468,6 +618,126 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
     if (room.log.size() > 64) room.log.pop_front();
   }
   return reply(200, {{"version", room.version}});
+}
+
+ix::HttpResponsePtr hub_presence(const Ask& a) {
+  if (a.request->method != "POST" || !from_page(a.request)) return reply(403);
+  const auto hub = query(a.request->uri, "hub");
+  if (hub.empty() || !query(a.request->uri, "folder").empty()) return reply(403);
+  const auto request = json::parse(a.request->body, nullptr, false);
+  if (!request.is_object()) return reply(400);
+  const auto window = request.value("window", "");
+  if (window.empty() || window.size() > 128) return reply(400);
+  const auto action = request.value("action", "heartbeat");
+
+  std::scoped_lock lock(file_writer, workspace_lock);
+  const auto root = canonical_or_normal(a.root);
+  if (!current_workspace.is_object() || current_workspace.value("hub", "") != hub ||
+      canonical_or_normal(current_workspace.value("root", "")) != root)
+    return reply(403);
+  expire();
+  const ActorIdentity who = actor_of(a, root);
+  if (const auto wit = hub_windows.find(root); wit != hub_windows.end()) {
+    if (const auto existing = wit->second.find(window);
+        existing != wit->second.end() && existing->second.actor != who.actor)
+      return reply(403);
+  }
+  if (action == "leave") {
+    if (const auto wit = hub_windows.find(root); wit != hub_windows.end()) {
+      wit->second.erase(window);
+      if (wit->second.empty()) hub_windows.erase(wit);
+    }
+    for (auto& [file, room] : rooms) {
+      if (canonical_or_normal(file).generic_string().starts_with(root.generic_string() + "/"))
+        room.windows.erase(window);
+    }
+    std::erase_if(rooms, [](const auto& entry) { return entry.second.windows.empty(); });
+    return reply(200, {{"ok", true}});
+  }
+  if (action == "disconnect") {
+    if (const auto wit = hub_windows.find(root); wit != hub_windows.end()) {
+      if (const auto existing = wit->second.find(window); existing != wit->second.end()) {
+        existing->second.online = false;
+        existing->second.lost_at = Clock::now();
+        existing->second.lost_at_ms = wall_now_ms();
+      }
+    }
+    for (auto& [file, room] : rooms) {
+      if (canonical_or_normal(file).generic_string().starts_with(root.generic_string() + "/"))
+        room.windows.erase(window);
+    }
+    std::erase_if(rooms, [](const auto& entry) { return entry.second.windows.empty(); });
+    return reply(200, {{"ok", true}});
+  }
+
+  std::string flow;
+  if (request.contains("flow") && request["flow"].is_string()) {
+    const std::string candidate = request["flow"].get<std::string>();
+    if (!candidate.empty()) {
+      std::error_code ec;
+      const auto at = hubs::inside(root, candidate);
+      if (at && fs::is_regular_file(*at, ec) && (!who.is_guest || guest_path_allowed(root, candidate, false))) {
+        flow = at->lexically_relative(root).generic_string();
+      }
+    }
+  }
+  if (!touch_presence(root, window, who, flow)) return reply(403);
+
+  json participants = json::array();
+  if (const auto wit = hub_windows.find(root); wit != hub_windows.end()) {
+    for (const auto& [wid, w] : wit->second) {
+      (void)wid;
+      const bool can_see = visible_flow(root, w.flow, who.is_guest);
+      json docs = json::array();
+      if (can_see) docs.push_back(w.flow);
+      else docs.push_back(nullptr);
+      participants.push_back({{"actor", w.actor},
+                              {"name", w.name},
+                              {"color", w.color},
+                              {"documents", std::move(docs)},
+                              {"online", w.online},
+                              {"lostAt", w.online ? 0 : w.lost_at_ms}});
+    }
+  }
+  return reply(200, {{"self", {{"actor", who.actor}, {"name", who.name}, {"color", who.color}}},
+                     {"participants", std::move(participants)}});
+}
+
+ix::HttpResponsePtr revoke_live(const std::string& body) {
+  const json req = json::parse(body, nullptr, false);
+  if (!req.is_object()) return reply(400);
+  const std::string session_id =
+      req.contains("sessionId") && req["sessionId"].is_string() ? req["sessionId"].get<std::string>() : "";
+  const std::string person_id =
+      req.contains("personId") && req["personId"].is_string() ? req["personId"].get<std::string>() : "";
+  const bool all = req.contains("all") && req["all"].is_boolean() && req["all"].get<bool>();
+  if (!all && session_id.empty() && person_id.empty()) return reply(400);
+
+  std::lock_guard lock(file_writer);
+  std::set<std::string> dropped;
+  for (auto& [root, windows] : hub_windows) {
+    (void)root;
+    for (auto it = windows.begin(); it != windows.end();) {
+      const auto& w = it->second;
+      const bool match = (all && !w.session_id.empty()) || (!session_id.empty() && w.session_id == session_id) ||
+                         (!person_id.empty() && w.actor == person_id);
+      if (match) {
+        dropped.insert(it->first);
+        it = windows.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  std::erase_if(hub_windows, [](const auto& entry) { return entry.second.empty(); });
+  if (!dropped.empty()) {
+    for (auto& [file, room] : rooms) {
+      (void)file;
+      for (const auto& wid : dropped) room.windows.erase(wid);
+    }
+    std::erase_if(rooms, [](const auto& entry) { return entry.second.windows.empty(); });
+  }
+  return reply(200, {{"ok", true}});
 }
 
 }  // namespace paperboat::core::web

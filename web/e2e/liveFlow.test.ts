@@ -1853,9 +1853,11 @@ test("hub presence requires the gateway, groups windows by actor and revokes onl
     folder = path.join(tmp, "demo");
   fs.mkdirSync(folder);
   fs.writeFileSync(path.join(folder, "demo.psf"), JSON.stringify(initial));
+  const apps = path.join(tmp, "apps.json");
   fs.writeFileSync(
     cli,
     `#!/bin/sh
+if [ "$*" = "app list --json" ]; then cat "${apps}"; exit; fi
 [ "$*" = "hub list --json" ] || exit 1
 echo '${JSON.stringify([{ id: "one", path: folder }])}'
 `,
@@ -1883,6 +1885,19 @@ echo '${JSON.stringify([{ id: "one", path: folder }])}'
   assert.equal((await fetch(base)).status, 403);
   assert.equal((await fetch(base, { headers: { ...headers("a"), "X-Paperboat-Gateway": "bad" } })).status, 403);
   assert.equal((await fetch(base + "/__paperboat/hub/files?hub=two", { headers: headers("a") })).status, 403);
+  const descriptor = { name: "malachite", label: "Malachite", opens: ["md"] };
+  for (const installed of [{ path: "/private/app", version: "0.12.0" }, null, true, false]) {
+    fs.writeFileSync(
+      apps,
+      JSON.stringify([
+        { ...descriptor, installed },
+        { name: "other", installed: true },
+      ]),
+    );
+    const response = await fetch(base + "/__paperboat/hub/apps", { headers: headers("a") });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), [{ ...descriptor, installed: !!installed }]);
+  }
   assert.equal((await post("a", "w1")).status, 200);
   assert.equal((await post("b", "w1")).status, 403);
   await post("a", "w2");

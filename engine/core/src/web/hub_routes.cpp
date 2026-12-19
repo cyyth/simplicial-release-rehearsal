@@ -118,7 +118,10 @@ ix::HttpResponsePtr hub_apps_or_sessions(const Ask& a) {
     if (!item.is_object()) continue;
     const std::string name = item.value("name", "");
     if (name != "malachite" && name != "simplicial") continue;
-    json row = {{"name", name}, {"label", item.value("label", name)}, {"installed", item.value("installed", false)}};
+    // The CLI reports an installation record or null. Never send that record to a guest.
+    const auto installed = item.find("installed");
+    const bool present = installed != item.end() && (installed->is_object() || *installed == true);
+    json row = {{"name", name}, {"label", item.value("label", name)}, {"installed", present}};
     if (item.contains("opens") && item["opens"].is_array()) row["opens"] = item["opens"];
     safe.push_back(std::move(row));
   }

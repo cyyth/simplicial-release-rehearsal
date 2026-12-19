@@ -1125,7 +1125,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           index: e.index ?? undefined,
         }),
     ),
-    ...hubCommands({ onFiles: showFiles, onSwitch: openSwitcher }).map((c) => ({
+    ...(GUEST ? [] : hubCommands({ onFiles: showFiles, onSwitch: openSwitcher })).map((c) => ({
       ...c,
       enabled: !!ws,
       why: "no folder open",
@@ -1311,11 +1311,12 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                 hubs={hubs}
                 opening={opener.opening}
                 onOpenFolder={() => void openFolder()}
-                onConnect={hubs.length ? () => void askConnect() : undefined}
+                onConnect={!GUEST && hubs.length ? () => void askConnect() : undefined}
                 onClose={closeWorkspace}
-                onSwitchHub={(id) => connect(id)}
-                onNewHub={newHub}
+                onSwitchHub={GUEST ? undefined : (id) => connect(id)}
+                onNewHub={GUEST ? undefined : newHub}
                 onFiles={showFiles}
+                onHubFiles={GUEST && ws.hub ? showFiles : undefined}
                 filesOpen={fly}
                 barFold={1}
                 onOpenInMalachite={
@@ -1328,7 +1329,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                         ).catch((e) => failed("simplicial.msg.malachite-not-opened", e))
                     : undefined
                 }
-                onUseFolder={() => void openFolder()}
+                onUseFolder={GUEST ? undefined : () => void openFolder()}
               />
             )
           }

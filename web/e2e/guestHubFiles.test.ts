@@ -28,7 +28,7 @@ test("the shared hub Files key toggles its tree and gets Escape focus", { skip: 
   fs.writeFileSync(
     cli,
     `#!/bin/sh
-case "$1 $2" in
+case "$*" in
   "hub list --json") echo '${hubs}';;
   "settings --json") echo '{}';;
   "app list") echo '[]';;

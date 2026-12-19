@@ -10,9 +10,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { missing, ROOT, type Page, shot, startApp, tempDir, testEnv, waitFor } from "./harness.ts";
+import { shortcutModifier } from "./shortcuts.ts";
 
 const ALT = 1,
-  CTRL = 2;
+  CTRL = shortcutModifier().mask;
 
 const FLOW = {
   paperboat: 1,

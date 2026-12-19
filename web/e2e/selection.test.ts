@@ -8,8 +8,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { missing, shot, sleep, startApp, tempDir, testEnv } from "./harness.ts";
+import { shortcutModifier } from "./shortcuts.ts";
 
-const CTRL = 2;
+const primary = shortcutModifier();
+const CTRL = primary.mask;
 
 /** The page's accent, ink and --accent-select as computed colours, --radius-sm, and what width Chromium draws 1.5 px at. */
 const TOKENS = `(() => {
@@ -79,7 +81,7 @@ test("a selection: the marquee only while dragging, no box after, a thin accent 
       const t = await run<Tokens>(TOKENS);
       assert.notEqual(t.accent, t.ink, `${scheme}: the accent is not the ink`);
 
-      // Ctrl-drag round sine and scope, from the empty canvas above and left of sine (a click there first: nothing picked)
+      // The platform shortcut modifier drags round sine and scope from the empty canvas (a click there first: nothing picked).
       const [a, b] = [await box("sine"), await box("scope")];
       const from = [a.x - 40, a.y - 40],
         to = [b.r + 30, Math.max(a.b, b.b) + 30];
@@ -89,9 +91,9 @@ test("a selection: the marquee only while dragging, no box after, a thin accent 
       await until(`${scheme}: nothing picked`, `!document.querySelector(".pg-flow .selected")`);
       await cmd("Input.dispatchKeyEvent", {
         type: "rawKeyDown",
-        key: "Control",
-        code: "ControlLeft",
-        windowsVirtualKeyCode: 17,
+        key: primary.key,
+        code: primary.code,
+        windowsVirtualKeyCode: primary.virtualKeyCode,
         modifiers: CTRL,
       });
       await move(from[0], from[1], 0, CTRL);
@@ -130,9 +132,9 @@ test("a selection: the marquee only while dragging, no box after, a thin accent 
       });
       await cmd("Input.dispatchKeyEvent", {
         type: "keyUp",
-        key: "Control",
-        code: "ControlLeft",
-        windowsVirtualKeyCode: 17,
+        key: primary.key,
+        code: primary.code,
+        windowsVirtualKeyCode: primary.virtualKeyCode,
       });
       await until(
         `${scheme}: sine and scope picked`,

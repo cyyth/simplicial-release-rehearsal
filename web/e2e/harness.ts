@@ -9,6 +9,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { findBrowser } from "./browser.ts";
+import { platformModifiers } from "./shortcuts.ts";
 
 // The page server's own scratchpad (51301) would outlive the test (#71): the tests start their own stations.
 process.env.PAPERBOAT_NO_SCRATCHPAD = "1";
@@ -218,7 +219,13 @@ export async function connect(child: ChildProcess) {
     ).then((ok) => assert.ok(ok, `no ${sel} ${text}`));
   const key = async (key: string, code: string, vk: number, modifiers = 0) => {
     for (const type of ["keyDown", "keyUp"])
-      await cmd("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: vk, modifiers });
+      await cmd("Input.dispatchKeyEvent", {
+        type,
+        key,
+        code,
+        windowsVirtualKeyCode: vk,
+        modifiers: platformModifiers(modifiers),
+      });
   };
   /** Where `expr`'s element is, `fx` and `fy` of the way across it, once it holds still (a notch glides to its new room
    *  after a page slides, say: a person clicks where a thing is, not where it was); null when there's nothing. */

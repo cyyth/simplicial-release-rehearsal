@@ -4,11 +4,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { BUILD, missing, type Page, sleep, startApp, tempDir, testEnv } from "./harness.ts";
+import { shortcutModifier } from "./shortcuts.ts";
 export const SOLVER = path.join(BUILD, "tests/paperboat_solver_station");
 export const skip = missing || (!fs.existsSync(SOLVER) && "no solver station (PAPERBOAT_BUILD_TESTS)");
 
 // The scratchpad with a toolkit installed whose Integrator is in continuous form, as the control toolkit's (tests/plugins/continuous.cpp).
 export const TOOLKITS = path.join(BUILD, "tests/e2e-toolkits");
+const CTRL = shortcutModifier().mask;
 export const skipScratch =
   missing || (!fs.existsSync(TOOLKITS) && "no e2e toolkit (PAPERBOAT_BUILD_TESTS, shared libraries)");
 
@@ -79,7 +81,7 @@ export async function wholeRunPicture(page: Page) {
     y: over[1],
     deltaX: 0,
     deltaY: -400,
-    modifiers: 2, // Ctrl
+    modifiers: CTRL,
   });
   assert.notEqual(await scopePicture(page), drawn, "the wheel zooms in");
   await page.run(`document.querySelector(".pg-board .scope").focus()`);
@@ -93,7 +95,7 @@ export async function openNotch(page: Page) {
   for (let i = 0; i < 3 && !(await page.run<boolean>(`!!(${held})`)); i++) {
     if (await page.run<boolean>(`!!document.querySelector(".notch[data-open]")`))
       await page.run(`document.querySelector(".notch-content button:not(:disabled)")?.focus()`);
-    else await page.key(".", "Period", 190, 2);
+    else await page.key(".", "Period", 190, CTRL);
     await page.until("the run notch open", held, 3000).catch(() => {});
   }
   await page.until("the run notch open, its focus in", held);

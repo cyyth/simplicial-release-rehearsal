@@ -1,7 +1,8 @@
 // The flow the window's address asks for (src/openOnStart.ts): when it opens, and the address after.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterOpen, openNow } from "../src/openOnStart.ts";
+import { afterOpen, openNow, startupTarget } from "../src/openOnStart.ts";
+import { fromSearch } from "../src/stationLink.ts";
 
 const open = { path: "flows/cart.psf" };
 const waiting = { booted: false, engine: "", starter: undefined };
@@ -34,4 +35,16 @@ test("the address after: the flow asked for once; without a station it stays", (
   assert.ok(kept.has("nostation"));
   assert.ok(kept.get("open")?.includes("f.psf"));
   assert.equal(kept.get("other"), "1");
+});
+
+test("package links start the station in the served folder or the explicitly named hub", () => {
+  const target = (query: string) => {
+    const file = fromSearch(query).open;
+    assert.ok(file);
+    return startupTarget(file, { kind: "folder", root: "/demo" });
+  };
+  assert.deepEqual(target("?open=Cart.pst"), { station: { folder: "/demo", path: "Cart.pst" } });
+  assert.deepEqual(target("?open=h_demo%3ACart.pst"), { station: { hub: "h_demo", path: "Cart.pst" } });
+  assert.deepEqual(target("?open=Cart.pst.psf"), { flow: { folder: "/demo", path: "Cart.pst.psf" } });
+  assert.throws(() => startupTarget({ path: "Cart.pst" }, null), /no folder open/);
 });

@@ -3,6 +3,8 @@
 // without a station.
 import { baseName, reloadAt } from "@paperboatlab/ui/workspace";
 import {
+  APP_BASE,
+  GUEST,
   findStation,
   listedAt,
   listHub,
@@ -25,10 +27,16 @@ export function stationSwitch(failed: (id: MessageId, err: unknown, params?: Val
   ) => {
     const start = "where" in to ? startOf(to, rootOf(open)) : to;
     try {
-      const port = "where" in to && to.port ? to.port : (await startStation(start!)).port;
+      let station: string;
+      if ("where" in to && to.port) {
+        station = to.ws ?? (GUEST ? `${APP_BASE}/ws/station/${to.port}` : `ws://localhost:${to.port}`);
+      } else {
+        const started = await startStation(start!);
+        station = started.ws ?? (GUEST ? `${APP_BASE}/ws/station/${started.port}` : `ws://localhost:${started.port}`);
+      }
       const search = toSearch(
         {
-          station: `ws://localhost:${port}`,
+          station,
           open: open ? { hub: open.hub, path: open.path } : undefined,
           use: o.use,
           start: start ?? undefined,

@@ -31,8 +31,21 @@ namespace paperboat::core::web {
 // work in that folder (or the hub whose folder holds it), that hub, the folder or hub of that file ({workspace,
 // path}: the file's path in it), or nothing (Close folder, Close hub). The store every app shares:
 // GET /__paperboat/recent and /__paperboat/settings; POST {clear: true} and {theme} (from the page).
-ix::HttpResponsePtr workspace_route(const std::string& path, const ix::HttpRequestPtr& request,
-                                    const std::string& cli) {
+ix::HttpResponsePtr workspace_route(const Ask& a) {
+  const std::string& path = a.path;
+  const auto& request = a.request;
+  const std::string& cli = a.cli;
+  if (a.gateway.active) {
+    if (path != "/__paperboat/workspace" || request->method != "GET")
+      return refuse(403, say("simplicial.msg.not-here"));
+    std::lock_guard lock(workspace_lock);
+    if (!current_workspace.is_object() || current_workspace.value("hub", "") != a.gateway.hub_id)
+      return refuse(403, say("simplicial.msg.not-this-folder"));
+    const std::string name = a.gateway.hub_name.empty() ? current_workspace.value("name", "") : a.gateway.hub_name;
+    json ws = {{"kind", "hub"}, {"root", name}, {"name", name}, {"hub", a.gateway.hub_id}};
+    if (current_workspace.contains("example")) ws["example"] = current_workspace["example"];
+    return respond(200, "application/json", json{{"workspace", std::move(ws)}, {"home", ""}}.dump());
+  }
   const bool post = request->method == "POST";
   if (post && !from_page(request)) return refuse(405, say("simplicial.msg.post-from-page", {{"what", ""}}));
   const json body = post ? json::parse(request->body, nullptr, /*allow_exceptions=*/false) : json::object();

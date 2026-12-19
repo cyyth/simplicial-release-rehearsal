@@ -1,7 +1,7 @@
 import type { Entity as StageEntity } from "@paperboatlab/ui/stage";
 import { heardServer, serverFetch, serverReplaced } from "@paperboatlab/ui/workspace";
 import { useCallback, useEffect, useReducer, useRef } from "react";
-import { PAGE_SERVER } from "./hubs.ts";
+import { PAGE_SERVER, GUEST } from "./hubs.ts";
 import { TraceStore } from "./traces.ts";
 import { ReplayStore, runSpan, type Playback, type ReplayRecord, type ReplayState } from "./replay.ts";
 import type {
@@ -707,6 +707,7 @@ export function useEngine(url: string) {
   // Julix's variables through the page's server, which Julix shares with as with a station: the page has them with no
   // station, and its station gets them as soon as it connects (a station Julix hasn't found yet, or never will).
   useEffect(() => {
+    if (GUEST) return;
     let stopped = false;
     const poll = async () => {
       try {

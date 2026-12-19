@@ -3,6 +3,7 @@
 // server is web/page_server.cpp; this file and web/ are the only ones that know sockets.
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -37,6 +38,13 @@ extern const char* const kStationJs;  // web/station.js, embedded at build time
 using namespace web;
 
 namespace {
+
+// Shared scratchpads serve the authenticated gateway only, including after a browser signs out.
+bool station_access(const ix::WebSocketHttpHeaders& headers) {
+  if (!this_computer(headers)) return false;
+  const char* secret = std::getenv("PAPERBOAT_STATION_TOKEN");
+  return !secret || (*secret && constant_time_eq(header_value(headers, "X-Paperboat-Station-Token"), secret));
+}
 
 // GET /paperboat/station.js: the bridge. GET /<page's folder>/…: a file of the web station,
 // only from inside that folder. Everything else is 404: the engine is not a file server.
@@ -125,7 +133,7 @@ Server::Server(Pages pages, int port) : state_(std::make_unique<State>(std::move
   auto& s = *state_;
   s.server.setOnConnectionCallback(
       guarded_http([&s](const ix::HttpRequestPtr& request, const std::shared_ptr<ix::ConnectionState>&) {
-        if (!this_computer(request->headers)) return refuse(403, say("simplicial.msg.not-here"));
+        if (!station_access(request->headers)) return refuse(403, say("simplicial.msg.not-here"));
         const std::string path = decode(request->uri.substr(0, request->uri.find('?')));
         if (path == "/variables.remote") {
           json variables;
@@ -142,7 +150,7 @@ Server::Server(Pages pages, int port) : state_(std::make_unique<State>(std::move
   s.server.setOnClientMessageCallback(guarded_ws([&s](std::shared_ptr<ix::ConnectionState> conn, ix::WebSocket& ws,
                                                       const ix::WebSocketMessagePtr& msg) {
     const std::string& id = conn->getId();
-    if (msg->type == ix::WebSocketMessageType::Open && !this_computer(msg->openInfo.headers)) {
+    if (msg->type == ix::WebSocketMessageType::Open && !station_access(msg->openInfo.headers)) {
       ws.close(4403, "not from a page on this computer");  // no session: what it sends next goes nowhere
     } else if (msg->type == ix::WebSocketMessageType::Open) {
       // sendText is thread-safe in IXWebSocket, so runs can send from their own thread.

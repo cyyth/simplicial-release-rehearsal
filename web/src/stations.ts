@@ -2,7 +2,7 @@
 // the examples' station.toml give them). Each is asked for its hello; the ones that answer are listed with
 // the name they give.
 import { readStored, writeStored } from "@paperboatlab/ui";
-import { runningStations, type Running } from "./hubs.ts";
+import { GUEST, runningStations, type Running } from "./hubs.ts";
 
 export type Found = { url: string; name: string; version?: string };
 
@@ -32,6 +32,7 @@ export function candidates(recentUrls: string[], host = "localhost"): string[] {
 
 /** Ask one address for its hello (a busy station can take a second or two); undefined when nothing answers in time. */
 export function probe(url: string, ms = 4000): Promise<Found | undefined> {
+  if (GUEST) return Promise.resolve(undefined);
   return new Promise((done) => {
     let ws: WebSocket;
     try {

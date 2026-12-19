@@ -9,7 +9,13 @@ export type FilePick = "open" | "save" | "find" | "pss";
 /** Open's dialogs: Open asks, Connect to a hub (then Open), a typed folder or file in a browser, Copy to. */
 export type AskFor = "open" | "connect" | "connect-open" | "folder" | "file" | "copy-to";
 /** The page asks before the open work goes: what is closing, and what follows. */
-export type UnsavedAsk = { closing?: string; then: () => void };
+export type UnsavedAsk = { closing?: string; proceed: () => void; cancel?: () => void };
+
+/** Wait for the unsaved-work question before leaving; cancellation keeps the caller in place. */
+export function settleUnsaved(dirty: boolean, ask: (unsaved: UnsavedAsk) => void): Promise<boolean> {
+  if (!dirty) return Promise.resolve(true);
+  return new Promise((ok) => ask({ proceed: () => ok(true), cancel: () => ok(false) }));
+}
 /** A folder asked for by typing it (a browser has no folder dialog), and what waits on it. */
 export type FolderAsk = { title: string; done: (path: string | null) => void };
 

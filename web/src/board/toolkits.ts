@@ -12,6 +12,7 @@
 // webPartsLoader takes each part once (paperboat-ui#279).
 import { useWebPartsVersion, webPartsLoader, type WebPartLoad } from "@paperboatlab/ui/webparts";
 import parts from "toolkit-web";
+import { appUrl } from "../hubs.ts";
 import { toolkitWebHost } from "./host.ts";
 
 for (const [path, part] of parts) {
@@ -20,7 +21,7 @@ for (const [path, part] of parts) {
 }
 
 /** The installed toolkits' parts, loaded; one that failed says why in the console (its kinds draw as the fallback). */
-const installed = webPartsLoader({ list: "/__paperboat/toolkits", host: toolkitWebHost });
+const installed = webPartsLoader({ list: appUrl("/__paperboat/toolkits"), host: toolkitWebHost });
 const loadParts = (): Promise<WebPartLoad[]> =>
   typeof location === "undefined"
     ? Promise.resolve([])

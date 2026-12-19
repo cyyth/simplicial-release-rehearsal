@@ -25,12 +25,32 @@ ix::HttpResponsePtr respond(int status, const std::string& type, std::string bod
 ix::HttpResponsePtr refuse(int status, const Said& said);
 std::string decode(const std::string& uri);
 std::string query(const std::string& uri, const std::string& name);
+std::string header_value(const ix::WebSocketHttpHeaders& headers, std::string_view name);
+bool constant_time_eq(std::string_view a, std::string_view b);
+std::string escape_html_attr(std::string_view value);
 bool from_here(const std::string& remote);
 bool local_name(std::string_view host);
 bool local_host(const ix::WebSocketHttpHeaders& headers);
 bool local_origin(const ix::WebSocketHttpHeaders& headers);
 bool this_computer(const ix::WebSocketHttpHeaders& headers);
 bool from_page(const ix::HttpRequestPtr& request);
+
+// Trusted loopback gateway context (paperboat#724): populated only when the remote peer is loopback and
+// X-Paperboat-Gateway matches PAPERBOAT_GATEWAY_TOKEN in constant time. Never set in normal local sessions.
+struct GatewayContext {
+  bool active = false;
+  bool rejected = false;
+  std::string hub_id;
+  std::string hub_name;
+  std::string session_id;
+  std::string person_id;
+  std::string person_name;
+  int person_color = 1;
+  std::string base_path;
+  std::string hub_base;
+};
+
+GatewayContext gateway_context(const ix::HttpRequestPtr& request, const std::string& remote);
 
 // An exception that leaves an IXWebSocket callback ends the process (its threads catch nothing): a request
 // the server can't handle is refused, and a message it can't take is dropped.

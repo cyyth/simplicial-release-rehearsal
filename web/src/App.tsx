@@ -173,6 +173,9 @@ import {
   startedOtherNotice,
 } from "./flowNotices.ts";
 import { useWorkspace } from "./workspace.ts";
+import { GUEST, APP_BASE, HUB_BASE } from "./hubs.ts";
+import { People } from "./People.tsx";
+import { useHubPresence, filePeopleMap } from "./presence.ts";
 import { useHubFiles } from "./hubFiles.tsx";
 import { apartFrom, downloadable, saveName, writtenRef } from "./saving.ts";
 import { stationSwitch } from "./stationSwitch.ts";
@@ -181,7 +184,16 @@ import { useSubsystemFiles } from "./flow/subsystemFiles.tsx";
 import { useLayout, usePage, useWorkflow } from "./state/page.tsx";
 
 /** What the address asks for (stationLink.ts): the station, a flow to open on it (`?open=`), or the flow without one. */
-const OPENING = fromSearch(location.search);
+const requested = fromSearch(location.search);
+const stationPort = document.documentElement.dataset.station;
+const OPENING = GUEST
+  ? {
+      ...requested,
+      start: undefined,
+      station: stationPort ? APP_BASE + "/ws/station/" + stationPort : undefined,
+      nostation: !stationPort || requested.nostation,
+    }
+  : requested;
 /** The example this window opened where it is, as its address says (`paperboat example open`, paperboat#75). */
 const EXAMPLE = exampleFromUrl(location.search);
 const WITHOUT = !!OPENING.nostation;
@@ -245,7 +257,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     if (state.connection === "closed") setRetrying(true);
   }, [state.connection]);
   useEffect(() => {
-    if (state.engine) remember(URL_);
+    if (!GUEST && state.engine) remember(URL_);
   }, [state.engine]);
   // the run notch: Run › Run controls opens or closes it as its own Ctrl . does (hover, focus and its key open it too)
   const player = useRef<NotchHandle>(null);
@@ -964,8 +976,12 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
 
   // the hub's files (the well's Files key: the kit's flyout over the bay) and its other apps (Switch app…, Alt A),
   // paperboat-ui#129: hubFiles.tsx
+  const hub = ws?.hub;
+  const people = useHubPresence({ hub, flow: hub && file?.hub === hub ? file.path : null });
+  const filePeople = useMemo(() => filePeopleMap(people), [people]);
   const { fly, showFiles, openSwitcher, chosenFiles, makeFrom, appLabels, flyout, previewWindow, switcherDialog } =
     useHubFiles({
+      people: filePeople,
       ws,
       recent,
       shared,
@@ -1123,6 +1139,24 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       meta: chosenFiles.length ? `${chosenFiles.length} file${chosenFiles.length === 1 ? "" : "s"}` : undefined,
       run: () => makeFrom(chosenFiles),
     },
+    ...(GUEST
+      ? [
+          {
+            id: "file.signOut",
+            label: "Sign out of shared hub",
+            menu: "file",
+            group: "session",
+            run: () =>
+              guard(() => {
+                const form = document.createElement("form");
+                form.method = "post";
+                form.action = HUB_BASE + "/auth/sign-out";
+                document.body.append(form);
+                form.submit();
+              }),
+          },
+        ]
+      : []),
     ...shot.commands,
   ];
   // none while Save results is open: the kit's Dialog is modal and the registry waits (Ctrl R started a run behind it, simplicial#554)
@@ -1263,6 +1297,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           <ServerGone app="Simplicial" url={URL_ ? [PAGE_SERVER, URL_] : PAGE_SERVER} />
         </HelpScope>
         <Bar
+          people={hub && <People people={people} open={(path) => guard(() => void openIn({ hub }, path))} />}
           booted={booted}
           commands={commands}
           well={

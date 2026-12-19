@@ -1927,3 +1927,24 @@ echo '${JSON.stringify([{ id: "one", path: folder }])}'
     ["b"],
   );
 });
+
+test("Replace keeps the restored station when station lookup is unavailable", { skip: missing }, async (t) => {
+  const { a, file, disk } = await ordinary(t, numbered(34));
+  await setValue(a, "y", "86");
+  const failed = fileReply(a);
+  await a.route("**/__paperboat/hub/file?*", (route) => route.fulfill({ status: 500, body: "No space left" }), {
+    times: 1,
+  });
+  await a.keyboard.press("Control+s");
+  assert.equal((await failed).status(), 500);
+  assert.deepEqual(disk(), numbered(34));
+  await a.route("**/__paperboat/station/find?*", (route) =>
+    route.fulfill({ json: { missing: { name: "scratchpad" }, looked: [] } }),
+  );
+  await restoreDraft(a, numbered(86));
+  await a.keyboard.press("Control+s");
+  const written = fileReply(a);
+  await button(a, "Replace").click();
+  assert.equal((await written).status(), 200);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), numbered(86));
+});

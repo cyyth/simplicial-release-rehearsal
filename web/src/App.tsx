@@ -424,6 +424,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         s.expanded ? { ...s.project, flow: s.expanded } : s.project,
         s.name === "Untitled" ? null : { path: s.name },
       );
+      // A shared page cannot look up host stations. Restore the draft's identity with its graph.
+      setRef(s.project.paperboat === 1 ? s.project.station : { name: s.project.station });
       if (s.project.paperboat === 1)
         setOriginal(s.expanded ? s.project : { ...s.project, flow: collapseLinks(s.project.flow) });
       setUntitled(s.name === "Untitled");

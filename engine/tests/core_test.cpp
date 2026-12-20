@@ -587,9 +587,15 @@ edges = []
   const core::Station station{.engine = "rig", .catalog = &catalog, .run = {.duration = 0.01, .real_time = false}};
   const auto path = fs::relative(psf, fs::current_path()).string();
   const char* argv[] = {"station", "--run", "--psf", path.c_str()};
-  std::ofstream(psf) << R"({"paperboat":1})";
-  REQUIRE(core::main(station, 4, const_cast<char**>(argv), 0) == 0);
-  CHECK(seen.at("relative") == (descriptor.parent_path() / "starter.csv").string());
+  // read_flow keeps the descriptor starter unless the file supplies a flow object.
+  for (const char* saved :
+       {R"({"paperboat":1})", R"({"paperboat":1,"flow":null})", R"({"paperboat":1,"flow":"not a graph"})"}) {
+    CAPTURE(saved);
+    std::ofstream(psf) << saved;
+    seen.clear();
+    REQUIRE(core::main(station, 4, const_cast<char**>(argv), 0) == 0);
+    CHECK(seen.at("relative") == (descriptor.parent_path() / "starter.csv").string());
+  }
   const auto absolute = (root / "fixed.csv").string();
   json saved = json::parse(R"({"paperboat":1,"variables":[{"name":"data","type":"file","value":"../measurements.csv"}],
     "flow":{"nodes":[{"id":"p","type":"probe","params":{"relative":{"var":"data"},"text":"../literal"}}],"edges":[]}})");

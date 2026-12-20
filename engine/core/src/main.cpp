@@ -434,7 +434,8 @@ std::optional<int> start_up(int argc, char** argv, int default_port, Options& op
 // Both native pages and module hosts know the file's location. Keep it with the page,
 // including interactive sessions, without changing the flow file sent to the editor.
 std::unique_ptr<Page> started_page(std::unique_ptr<Page> page, const Options& options) {
-  if (!options.psf.empty() && page->info().initial_psf.contains("flow"))
+  const auto& psf = page->info().initial_psf;
+  if (!options.psf.empty() && psf.contains("flow") && psf["flow"].is_object())
     page->initial_flow = std::filesystem::absolute(options.psf);
   return page;
 }

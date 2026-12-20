@@ -145,6 +145,7 @@ import {
   movedNote,
   openedChanged,
   refOf,
+  sharedStation,
   named,
   otherWay,
   toSearch,
@@ -542,7 +543,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
    *  another name is offered as it is, never started again (#263). */
   const take = async (doc: StationFlow | StationFlow0, at: OpenedFile, use = false, auto = false, started = false) => {
     const disk = doc;
-    const made = stationOf(doc);
+    const reference = stationOf(doc);
+    const made = GUEST ? sharedStation(reference, state.engine) : reference;
     const name = baseName(at.path);
     const root = rootOf(at);
     if (root) doc = { ...doc, flow: await openLinks(doc.flow, root, at.path) };
@@ -572,6 +574,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     guard(() => {
       const { misfits, browserBoard } = load(doc, at, place ? named(place) : state.engine);
       if (disk.paperboat === 1 && root && !WITHOUT) setOriginal(disk);
+      if (GUEST && made.name === state.engine) setRef(made);
       const inThis = place && root && (place.where === "path" || place.where === "workspace");
       if (place) {
         setHome({ ...place, ...(inThis ? { at: root } : {}) });
@@ -824,7 +827,12 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         original && root.hub === file?.hub && root.folder === file?.folder && path === file?.path
           ? original
           : undefined;
-      const station = before && !project.changed ? before.station : writtenRef(ref, place, path);
+      // Guest pages have no host station lookup. The connection already
+      // identified the scratchpad, including for the first untitled Save as.
+      const unchanged = before && !project.changed ? before.station : undefined;
+      const station = GUEST
+        ? sharedStation(unchanged ?? ref, state.engine)
+        : (unchanged ?? writtenRef(ref, place, path));
       const psf = { ...project.view, station };
       let outgoing: StationFlow;
       if (liveFlow) outgoing = liveFlow.copy(psf);
@@ -879,6 +887,16 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     { booted, engine: state.engine, starter: state.starter.graph },
     { setWs, take, switchTo, done: () => setPending(false), failed },
   );
+  // A shared page has one hub. Keep the opened flow addressable across reloads
+  // and app switches, without carrying a transient station port in the URL.
+  useEffect(() => {
+    if (!GUEST || pending || WITHOUT) return;
+    const url = new URL(location.href);
+    if (file?.path) url.searchParams.set("open", file.path);
+    else url.searchParams.delete("open");
+    url.searchParams.delete("station");
+    if (url.href !== location.href) window.history.replaceState(window.history.state, "", url);
+  }, [file?.path, pending]);
   // E6: while the window waits for its station, what the station's start says: failed, and why; installing
   const start = useStationStart(PORT, !booted && !WITHOUT && !!PORT);
   const { failed: startFailed, installing } = start;
@@ -1258,7 +1276,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     if (search?.at) flow.current?.place(b, search.at);
   });
   // Ctrl K also lists the stations that answer: pick one to open the page on it.
-  const stations = useStations(!!search && !search.at, 0, URL_).found;
+  const connected =
+    GUEST && state.connection === "open" && state.engine
+      ? { url: URL_, name: state.engine, version: state.version }
+      : undefined;
+  const stations = useStations(!!search && !search.at, 0, URL_, connected).found;
   const searchList: SearchItem[] = search?.at
     ? blockList
     : searchItems({
@@ -1667,6 +1689,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         {(picker || (!booted && retrying && !startFailed && !OPENING.start && !pending)) && (
           <StationPicker
             current={URL_}
+            connected={connected}
             wait={!booted}
             onClose={() => close("picker")}
             onOpenPst={() => void openFile(["pst"])}

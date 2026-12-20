@@ -8,6 +8,12 @@ import type { StationRef } from "./protocol.ts";
 
 /** A station as the messages name it: "cart-pole 0.2.0". */
 export const named = (s: { name: string; version?: string }) => (s.version ? `${s.name} ${s.version}` : s.name);
+/** Older shared scratchpads wrote {name:""} when host lookup was unavailable.
+ * Only that unqualified reference can inherit the connected scratchpad. */
+export function sharedStation(ref: StationRef, engine: string): StationRef {
+  return engine === "scratchpad" && ref.name === "" && Object.keys(ref).length === 1 ? { name: engine } : ref;
+}
+
 /** The header a flow file gets for a station (`s`: as found, or as the file had it): its name, and its version and
  *  sha256 when it has them; `path`, when given, where the station is from the file. */
 export const refOf = (s: { name: string; version?: string; sha256?: string }, path?: string): StationRef => ({

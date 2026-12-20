@@ -476,8 +476,12 @@ class StartupEvents {
 
   void read_events(std::stop_token stop) {
     std::string pending;
+    constexpr std::size_t shutdown_attempts = 32;
+    std::size_t remaining_shutdown_attempts = shutdown_attempts;
     for (;;) {
       const bool stopping = stop.stop_requested();
+      if (stopping && remaining_shutdown_attempts == 0) return;
+      if (stopping) --remaining_shutdown_attempts;  // includes interrupted polls, not just reads
       pollfd ready{fd_, POLLIN, 0};
       const int status = ::poll(&ready, 1, stopping ? 0 : 200);
       if (status < 0) {

@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cerrno>
 #include <condition_variable>
 #include <csignal>
 #include <map>
@@ -18,6 +19,7 @@
 #include <regex>
 #include <string>
 #include <thread>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -132,6 +134,15 @@ bool send_bytes(int fd, std::string_view text) {
     text.remove_prefix(static_cast<std::size_t>(sent));
   }
   return true;
+}
+
+void suppress_sigpipe(int fd) {
+#ifdef SO_NOSIGPIPE
+  int one = 1;
+  ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+  (void)fd;
+#endif
 }
 
 std::string remote_frame(const json& message) {
@@ -539,8 +550,19 @@ TEST_CASE("a remote startup reads events off the lease and releases it normally"
   int event_fd = -1;
   bool acquire_seen = false;
   bool allow_acquire = false;
+  bool flood_ready = false;
+  bool flood_backpressure = false;
+  bool partial_mode = false;
+  bool partial_ready = false;
+  bool acquire_reply_sent = false;
+  bool flood_closed = false;
+  bool flood_timed_out = false;
+  std::size_t flood_bytes = 0;
+  std::chrono::steady_clock::time_point acquire_reply_at{};
+  std::chrono::steady_clock::duration close_after_reply{};
   bool released = false;
   std::string daemon_error;
+  std::jthread event_writer;
   std::jthread daemon_thread([&] {
     int lease_fd = -1;
     int subscribed_fd = -1;
@@ -562,6 +584,10 @@ TEST_CASE("a remote startup reads events off the lease and releases it normally"
       if (subscribed_fd >= 0) ::close(subscribed_fd);
       return;
     }
+    suppress_sigpipe(lease_fd);
+    suppress_sigpipe(subscribed_fd);
+    const int send_buffer = 8192;
+    ::setsockopt(subscribed_fd, SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof send_buffer);
     std::string line;
     if (!receive_line(subscribed_fd, line) || json::parse(line).value("op", "") != "subscribe") {
       fail("the second connection did not subscribe");
@@ -601,6 +627,18 @@ TEST_CASE("a remote startup reads events off the lease and releases it normally"
         ::close(subscribed_fd);
         return;
       }
+      partial_mode = true;
+      daemon_cv.notify_all();
+      daemon_cv.wait_for(lock, std::chrono::seconds(2), [&] { return partial_ready; });
+      if (!partial_ready) {
+        daemon_error = "the event writer did not reach its split-frame stream";
+        daemon_cv.notify_all();
+        ::close(lease_fd);
+        ::close(subscribed_fd);
+        return;
+      }
+      acquire_reply_at = std::chrono::steady_clock::now();
+      acquire_reply_sent = true;
     }
     const json lease = {
         {"id", "fake-lease"}, {"ipc", ipc.string()}, {"backend", "podman"}, {"instance", "fake-python"}};
@@ -610,6 +648,7 @@ TEST_CASE("a remote startup reads events off the lease and releases it normally"
       ::close(subscribed_fd);
       return;
     }
+    event_writer.join();  // the subscriber must close while the writer is still active
 
     if (!receive_line(lease_fd, line)) {
       fail("the lease connection closed before release");
@@ -711,8 +750,88 @@ TEST_CASE("a remote startup reads events off the lease and releases it normally"
     CHECK(stage(other_port) == "waiting");
   }
 
+  event_writer = std::jthread([&] {
+    int fd = -1;
+    {
+      std::lock_guard lock(daemon_mutex);
+      fd = event_fd;
+    }
+    if (fd < 0) return;
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);  // test watchdog
+    enum class WriteResult { sent, closed, timed_out };
+    bool announce_partial = false;
+    auto send_fragment = [&](std::string_view data) {
+      while (!data.empty()) {
+        if (std::chrono::steady_clock::now() >= deadline) return WriteResult::timed_out;
+        const ssize_t sent = ::send(fd, data.data(), data.size(), MSG_NOSIGNAL);
+        if (sent > 0) {
+          data.remove_prefix(static_cast<std::size_t>(sent));
+          {
+            std::lock_guard lock(daemon_mutex);
+            flood_bytes += static_cast<std::size_t>(sent);
+            if (flood_bytes >= 16 * 1024 && flood_backpressure) flood_ready = true;
+            daemon_cv.notify_all();
+          }
+          continue;
+        }
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+          std::lock_guard lock(daemon_mutex);
+          flood_backpressure = true;
+          if (flood_bytes >= 16 * 1024) flood_ready = true;
+          if (announce_partial) partial_ready = true;
+          daemon_cv.notify_all();
+          continue;
+        }
+        return WriteResult::closed;
+      }
+      return WriteResult::sent;
+    };
+    auto finish = [&](bool timed_out) {
+      if (timed_out) ::shutdown(fd, SHUT_RDWR);  // release a broken reader so the test itself stays bounded
+      std::lock_guard lock(daemon_mutex);
+      flood_timed_out = timed_out;
+      flood_closed = !timed_out;
+      if (acquire_reply_sent) close_after_reply = std::chrono::steady_clock::now() - acquire_reply_at;
+      daemon_cv.notify_all();
+    };
+    auto send_or_finish = [&](std::string_view data) {
+      const WriteResult result = send_fragment(data);
+      if (result == WriteResult::sent) return true;
+      finish(result == WriteResult::timed_out);
+      return false;
+    };
+
+    const std::string one_event = R"({"event":"packages.changed"})"
+                                  "\n";
+    std::string event_batch;
+    event_batch.reserve(64 * 1024);
+    while (event_batch.size() < 64 * 1024) event_batch += one_event;
+    while (true) {
+      {
+        std::lock_guard lock(daemon_mutex);
+        if (partial_mode) break;
+      }
+      if (!send_or_finish(event_batch)) return;
+    }
+
+    const std::string partial = R"({"event":"packages.changed"})";
+    const std::string partial_padding(64 * 1024, ' ');
+    if (!send_or_finish("\n") || !send_or_finish(partial)) return;
+    announce_partial = true;
+    if (!send_or_finish(partial_padding)) return;
+    while (true) {
+      if (!send_or_finish("\n") || !send_or_finish(event_batch)) return;
+    }
+  });
+
   {
-    std::lock_guard lock(daemon_mutex);
+    std::unique_lock lock(daemon_mutex);
+    daemon_cv.wait_for(lock, std::chrono::seconds(2), [&] { return flood_ready || !daemon_error.empty(); });
+    CHECK(flood_ready);
     allow_acquire = true;
     daemon_cv.notify_all();
   }
@@ -726,15 +845,40 @@ TEST_CASE("a remote startup reads events off the lease and releases it normally"
   }();
   CHECK(constructed);
 
-  bool subscriber_closed = false;
   {
-    std::lock_guard lock(daemon_mutex);
-    if (event_fd >= 0) {
-      pollfd ready{event_fd, POLLIN, 0};
-      if (::poll(&ready, 1, 1000) > 0) {
-        char c = 0;
-        subscriber_closed = ::recv(event_fd, &c, 1, MSG_PEEK) == 0;
+    std::unique_lock lock(daemon_mutex);
+    daemon_cv.wait_for(lock, std::chrono::seconds(1), [&] { return flood_closed || flood_timed_out; });
+    CHECK(flood_closed);
+    CHECK_FALSE(flood_timed_out);
+    CHECK(flood_backpressure);
+    CHECK(flood_bytes >= 16 * 1024);
+    CHECK(acquire_reply_sent);
+    CHECK(close_after_reply < std::chrono::milliseconds(1500));
+  }
+  CHECK(stage(station_port) == "connecting");  // closing its progress reader preserves the last useful stage
+  CHECK(stage(other_port) == "waiting");
+
+  bool subscriber_closed = false;
+  if (event_fd >= 0) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    char chunk[4096];
+    while (std::chrono::steady_clock::now() < deadline) {
+      const ssize_t count = ::recv(event_fd, chunk, sizeof chunk, 0);
+      if (count == 0) {
+        subscriber_closed = true;
+        break;
       }
+      if (count > 0) continue;  // queued events precede EOF on the subscriber
+      if (errno == ECONNRESET || errno == ENOTCONN) {
+        subscriber_closed = true;
+        break;
+      }
+      if (errno == EINTR) continue;
+      if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+      pollfd ready{event_fd, POLLIN | POLLHUP, 0};
+      const auto left =
+          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+      if (::poll(&ready, 1, static_cast<int>(left.count())) <= 0) break;
     }
   }
   CHECK(subscriber_closed);

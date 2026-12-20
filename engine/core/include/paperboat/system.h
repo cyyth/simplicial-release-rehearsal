@@ -209,6 +209,17 @@ PB_API(pb_page_values) const char* pb_page_values(int32_t page, const char* vari
 PB_API(pb_page_analyse) const char* pb_page_analyse(int32_t page, const char* request, size_t request_size, const char* station,
                                                     size_t station_size, const char* variables, size_t variables_size);
 PB_API(pb_page_flow_start) const char* pb_page_flow_start(int32_t page, const char* psf, size_t psf_size);
+/* Optional ABI 3 page-run data (no new host imports): stage a copy for one active series source on this page. As
+   pb_run_data, `times` has `rows` nondecreasing entries (equal times are events), and `values` has rows × columns
+   entries in row order; both dimensions are positive. Interpolation is PB_TABLE_LINEAR or PB_TABLE_HOLD. A second
+   successful call for the same node replaces its staged data. The page owns the batch until pb_page_run takes it,
+   pb_page_data_discard clears it, or pb_page_free destroys it. A staging error clears the whole batch. The executing
+   graph checks the receiver and its configured width before evaluation; pb_page_run consumes the batch at entry,
+   even when its run arguments are invalid. */
+PB_API(pb_page_data) int32_t pb_page_data(int32_t page, const char* node, size_t node_size, const double* times,
+                                          const double* values, uint32_t rows, uint32_t columns,
+                                          int32_t interpolation);
+PB_API(pb_page_data_discard) int32_t pb_page_data_discard(int32_t page);
 /* A run, as the page's graph.run asks (any flow the page runs: Step flows, run-once and a station's own executor too),
    to its end in this one call: settings (JSON) over the station's; paced in real time when the settings say so and
    `paced` != 0 (the module sleeps through its clock), never when it is 0 (a headless run). As it goes it calls the

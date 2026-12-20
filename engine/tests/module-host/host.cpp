@@ -190,6 +190,7 @@ class Module {
   };
 
   uint8_t* data() { return wasmtime_memory_data(context_, &memory_); }
+  size_t size() { return wasmtime_memory_data_size(context_, &memory_); }
   // Bytes into the module's memory (pb_alloc): their address there.
   int32_t put(const void* bytes, size_t size) {
     const int32_t at = i32("pb_alloc", {I(static_cast<int32_t>(size))});
@@ -566,6 +567,75 @@ int main(int argc, char** argv) {
       }
     EXPECT(!page_host.messages.empty() && page_host.messages.back().find("\"run.finished\"") != std::string::npos);
     EXPECT(!page_host.messages.empty() && page_host.messages.back().find("\"done\"") != std::string::npos);
+
+    // ABI 3's optional synchronous page data export copies the actual module memory before this host frees it.
+    const std::string probe_graph =
+        R"({"nodes":[{"id":"src","type":"probe"},{"id":"scope","type":"scope"}],"edges":[{"from":["src","y"],"to":["scope","a"]}]})";
+    const std::string empty_station = R"({"objects":[]})", probe_id = "series-page";
+    const int32_t probe_page = m.i32("pb_page_new", {M::I(0), M::I(0), M::I(0), M::I(0)});
+    if (probe_page <= 0) throw std::runtime_error("pb_page_new: " + m.error());
+    const int32_t probe_node = m.put("src");
+    const int32_t probe_times = m.put(std::vector<double>{0.0, 0.0, 1.0});
+    const int32_t probe_values = m.put(std::vector<double>{1.0, 11.0, 2.0, 22.0, 3.0, 33.0});
+    const int32_t staged = m.i32("pb_page_data", {M::I(probe_page), M::I(probe_node), M::I(3), M::I(probe_times),
+                                                  M::I(probe_values), M::I(3), M::I(2), M::I(PB_TABLE_HOLD)});
+    if (staged != PB_OK) throw std::runtime_error("pb_page_data: " + m.error());
+    std::memset(m.data() + probe_times, 0, 3 * sizeof(double));
+    std::memset(m.data() + probe_values, 0, 6 * sizeof(double));
+    m.free(probe_times);
+    m.free(probe_values);
+    page_host = PageHost{};
+    const int32_t probe_graph_at = m.put(probe_graph), empty_station_at = m.put(empty_station),
+                  probe_id_at = m.put(probe_id);
+    const auto run_probe_page = [&] {
+      const int32_t status =
+          m.i32("pb_page_run",
+                {M::I(probe_page), M::I(probe_id_at), M::I(static_cast<int32_t>(probe_id.size())), M::I(probe_graph_at),
+                 M::I(static_cast<int32_t>(probe_graph.size())), M::I(empty_station_at),
+                 M::I(static_cast<int32_t>(empty_station.size())), M::I(0), M::I(0), M::I(0), M::I(0), M::I(0)});
+      if (status != PB_OK) std::fprintf(stderr, "page probe run: %s\n", m.error().c_str());
+      return status;
+    };
+    EXPECT(run_probe_page() == PB_OK);
+    EXPECT(!page_host.levels.empty() &&
+           same_bits(page_host.levels.front(), 2.0));  // duplicate time chooses the right side
+    page_host = PageHost{};
+    EXPECT(run_probe_page() == PB_OK);
+    EXPECT(!page_host.levels.empty() && same_bits(page_host.levels.front(), 0.0));  // one use only
+    const int32_t linear_times = m.put(std::vector<double>{-1.0, 1.0});
+    const int32_t linear_values = m.put(std::vector<double>{0.0, 10.0, 2.0, 20.0});
+    EXPECT(m.i32("pb_page_data", {M::I(probe_page), M::I(probe_node), M::I(3), M::I(linear_times), M::I(linear_values),
+                                  M::I(2), M::I(2), M::I(PB_TABLE_LINEAR)}) == PB_OK);
+    m.free(linear_times);
+    m.free(linear_values);
+    page_host = PageHost{};
+    EXPECT(run_probe_page() == PB_OK);
+    EXPECT(!page_host.levels.empty() && same_bits(page_host.levels.front(), 1.0));  // linear interpolation at t = 0
+    const int32_t batch_times = m.put(std::vector<double>{0.0, 1.0});
+    const int32_t batch_values = m.put(std::vector<double>{4.0, 40.0, 5.0, 50.0});
+    EXPECT(m.i32("pb_page_data", {M::I(probe_page), M::I(probe_node), M::I(3), M::I(batch_times), M::I(batch_values),
+                                  M::I(2), M::I(2), M::I(PB_TABLE_HOLD)}) == PB_OK);
+    EXPECT(m.i32("pb_page_data",
+                 {M::I(probe_page), M::I(probe_node), M::I(3), M::I(static_cast<int32_t>(m.size() - sizeof(double))),
+                  M::I(batch_values), M::I(2), M::I(2), M::I(PB_TABLE_HOLD)}) == PB_E_ARGUMENT);
+    m.free(batch_times);
+    m.free(batch_values);
+    page_host = PageHost{};
+    EXPECT(run_probe_page() == PB_OK);
+    EXPECT(!page_host.levels.empty() &&
+           same_bits(page_host.levels.front(), 0.0));  // invalid second call clears the batch
+    const int32_t discard_times = m.put(std::vector<double>{0.0});
+    const int32_t discard_values = m.put(std::vector<double>{8.0, 80.0});
+    EXPECT(m.i32("pb_page_data", {M::I(probe_page), M::I(probe_node), M::I(3), M::I(discard_times),
+                                  M::I(discard_values), M::I(1), M::I(2), M::I(PB_TABLE_HOLD)}) == PB_OK);
+    EXPECT(m.i32("pb_page_data_discard", {M::I(probe_page)}) == PB_OK);
+    m.free(discard_times);
+    m.free(discard_values);
+    page_host = PageHost{};
+    EXPECT(run_probe_page() == PB_OK);
+    EXPECT(!page_host.levels.empty() && same_bits(page_host.levels.front(), 0.0));  // explicit abandon
+    m.free(probe_node);
+    EXPECT(m.i32("pb_page_free", {M::I(probe_page)}) == PB_OK);
 
     // the host stops it at its 20th poll: PB_CANCELLED, and the run says so
     page_host = PageHost{.stop_after = 20};

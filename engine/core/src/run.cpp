@@ -289,7 +289,8 @@ Run::Run(std::string id, const Station& spec, RunSettings settings, Emit emit, K
   ctx_.frame_fn = &frame_;
 }
 
-bool Run::start(const json& graph_given, const json& station_given, const json& variables) {
+bool Run::start(const json& graph_given, const json& station_given, const json& variables,
+                std::vector<SeriesInput> series) {
   pace_wall_ = std::chrono::steady_clock::now();
   pace_t_ = 0;
   paced_ = true;
@@ -320,6 +321,13 @@ bool Run::start(const json& graph_given, const json& station_given, const json& 
     if (spec_.state) state_ = spec_.state();
     ctx_.state = state_.get();
     g_ = prepare_graph(graph_json, *spec_.catalog, objects_);
+    for (SeriesInput& input : series) {
+      try {
+        set_series_data(input.node, input.columns, std::move(input.samples));
+      } catch (const std::exception& err) {
+        throw GraphError(input.node, std::string("series data: ") + err.what());
+      }
+    }
     plan();
     {  // what each random block draws from (simplicial#465): a results file keeps it, a run again with it is the same
       json seeds = json::array();
@@ -424,8 +432,8 @@ bool Run::start(const json& graph_given, const json& station_given, const json& 
   return true;
 }
 
-std::string Run::go(const json& graph, const json& station, const json& variables) {
-  if (!start(graph, station, variables)) return "failed";
+std::string Run::go(const json& graph, const json& station, const json& variables, std::vector<SeriesInput> series) {
+  if (!start(graph, station, variables, std::move(series))) return "failed";
   try {
     auto executor = spec_.executor ? spec_.executor(g_, settings_) : nullptr;
     if (!executor) executor = default_executor(g_, settings_);
@@ -433,6 +441,19 @@ std::string Run::go(const json& graph, const json& station, const json& variable
   } catch (const std::exception& err) {
     return end(err);
   }
+}
+
+void Run::set_series_data(std::string_view id, uint32_t columns, toolkit::SeriesData data) {
+  const auto it = g_.nodes.find(id);
+  if (it == g_.nodes.end()) throw std::out_of_range("no block " + std::string(id));
+  const Node& node = it->second;
+  auto* source = node.block ? dynamic_cast<toolkit::SeriesSource*>(node.block.get()) : nullptr;
+  if (!source || node.commented) throw std::invalid_argument(std::string(id) + " is not an active series source");
+  const std::size_t width = source->data_columns();
+  if (columns != width)
+    throw std::invalid_argument(std::string(id) + ": expected " + toolkit::integer_text(width) + " columns, got " +
+                                toolkit::integer_text(columns));
+  source->set_data(std::move(data));
 }
 
 std::string Run::end(const std::string& status) { return finish(status); }
@@ -2424,7 +2445,8 @@ json settings_json(const RunSettings& s) {
 
 std::string run(const std::string& id, const json& graph, const json& station, const Station& spec, const Emit& emit,
                 const KeysNow& keys, const std::stop_token& stop, const json& settings, const json& variables,
-                const VariablesNow& tune, const SpeedNow& speed, RunCache* cache, const Records& records) {
+                const VariablesNow& tune, const SpeedNow& speed, RunCache* cache, const Records& records,
+                std::vector<SeriesInput> series) {
   RunSettings s;
   try {
     s = with_overrides(spec.run, settings);
@@ -2439,7 +2461,8 @@ std::string run(const std::string& id, const json& graph, const json& station, c
     ~Restore() { toolkit::solve::set_defaults(before); }
   } restore;
   toolkit::solve::set_defaults({s.solver, s.solver_options});
-  return Run(id, spec, s, emit, keys, stop, tune, speed, cache, records).go(graph, station, variables);
+  return Run(id, spec, s, emit, keys, stop, tune, speed, cache, records)
+      .go(graph, station, variables, std::move(series));
 }
 
 namespace {

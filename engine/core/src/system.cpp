@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -167,6 +168,41 @@ const Port& port_at(const System& s, int32_t what, int32_t index) {
 
 void require(const void* p, const char* what) {
   if (!p) throw Refused{PB_E_ARGUMENT, std::string(what) + " is null"};
+}
+
+void require_buffer(const void* p, size_t bytes, const char* what) {
+  require(p, what);
+#if defined(__wasm__)
+  const uint64_t address = reinterpret_cast<uintptr_t>(p);
+  const uint64_t length = bytes;
+  const uint64_t memory_bytes = static_cast<uint64_t>(__builtin_wasm_memory_size(0)) * 65536;
+  if (address > memory_bytes || length > memory_bytes - address)
+    throw Refused{PB_E_ARGUMENT, std::string(what) + " is outside the module's memory"};
+#else
+  (void)bytes;
+#endif
+}
+
+tk::SeriesData copy_series_data(const char* node, size_t node_size, const double* times, const double* values,
+                                uint32_t rows, uint32_t columns, int32_t interpolation, std::string& id) {
+  if (node_size > id.max_size()) throw Refused{PB_E_ARGUMENT, "node is too long"};
+  require_buffer(node, node_size, "node");
+  id.assign(node, node_size);
+  if (interpolation != PB_TABLE_LINEAR && interpolation != PB_TABLE_HOLD)
+    throw Refused{PB_E_ARGUMENT, id + ": interpolation must be PB_TABLE_LINEAR or PB_TABLE_HOLD"};
+  const std::size_t width = columns;
+  const std::size_t max_rows = std::vector<double>().max_size();
+  if (rows == 0 || columns == 0 || rows > max_rows || width > max_rows ||
+      static_cast<std::size_t>(rows) > std::numeric_limits<std::size_t>::max() / width ||
+      static_cast<std::size_t>(rows) * width > max_rows)
+    throw Refused{PB_E_ARGUMENT, id + ": invalid series dimensions"};
+  require_buffer(times, static_cast<std::size_t>(rows) * sizeof(double), "times");
+  const std::size_t count = static_cast<std::size_t>(rows) * width;
+  require_buffer(values, count * sizeof(double), "values");
+  for (uint32_t i = 0; i < rows; ++i)
+    if (std::isnan(times[i]) || (i && times[i] < times[i - 1]))
+      throw Refused{PB_E_ARGUMENT, id + ": invalid series time at row " + tk::integer_text(i)};
+  return {.times = {times, times + rows}, .values = {values, values + count}, .hold = interpolation == PB_TABLE_HOLD};
 }
 
 // u as a NumericModel sees it: the host's array (#258).
@@ -400,6 +436,7 @@ struct PageState {
   Station spec;  // the open station, with the page's flow file (--psf)
   std::unique_ptr<Page> page;
   std::string out;  // the text it last returned
+  std::vector<SeriesInput> series;  // copied page inputs, consumed by the next pb_page_run
 };
 
 std::map<int32_t, std::unique_ptr<PageState>>& pages() {
@@ -758,29 +795,15 @@ int32_t pb_run_data(int32_t run, const char* node, size_t node_size, const doubl
     if (r.system != 0 || !r.run) throw Refused{PB_E_ARGUMENT, "only a pb_run_flow run takes block data"};
     if (r.stepped) throw Refused{PB_E_STATE, "give a flow its data before its first step"};
     if (!r.run->status().empty()) throw Refused{PB_E_FAILED, r.error};
-    require(node, "node");
-    const std::string id(node, node_size);
-    const auto& nodes = r.run->run()->graph().nodes;
-    const auto it = nodes.find(id);
-    if (it == nodes.end()) throw Refused{PB_E_NOT_FOUND, "no block " + id};
-    auto* source = dynamic_cast<tk::SeriesSource*>(it->second.block.get());
-    if (!source || it->second.commented) throw Refused{PB_E_ARGUMENT, id + " is not an active series source"};
-    if (interpolation != PB_TABLE_LINEAR && interpolation != PB_TABLE_HOLD)
-      throw Refused{PB_E_ARGUMENT, id + ": interpolation must be PB_TABLE_LINEAR or PB_TABLE_HOLD"};
-    if (rows == 0 || columns == 0 || rows > std::vector<double>().max_size() / columns)
-      throw Refused{PB_E_ARGUMENT, id + ": invalid series dimensions"};
-    const auto width = source->data_columns();
-    if (columns != width)
-      throw Refused{PB_E_ARGUMENT,
-                    id + ": expected " + tk::integer_text(width) + " columns, got " + tk::integer_text(columns)};
-    require(times, "times");
-    require(values, "values");
-    for (uint32_t i = 0; i < rows; ++i)
-      if (std::isnan(times[i]) || (i && times[i] < times[i - 1]))
-        throw Refused{PB_E_ARGUMENT, id + ": invalid series time at row " + tk::integer_text(i)};
-    source->set_data({.times = {times, times + rows},
-                      .values = {values, values + static_cast<std::size_t>(rows) * columns},
-                      .hold = interpolation == PB_TABLE_HOLD});
+    std::string id;
+    tk::SeriesData data = copy_series_data(node, node_size, times, values, rows, columns, interpolation, id);
+    try {
+      r.run->run()->set_series_data(id, columns, std::move(data));
+    } catch (const std::out_of_range& e) {
+      throw Refused{PB_E_NOT_FOUND, e.what()};
+    } catch (const std::invalid_argument& e) {
+      throw Refused{PB_E_ARGUMENT, e.what()};
+    }
     return PB_OK;
   });
 }
@@ -1010,11 +1033,38 @@ const char* pb_page_flow_start(int32_t page, const char* psf, size_t psf_size) {
   });
 }
 
+int32_t pb_page_data(int32_t page, const char* node, size_t node_size, const double* times, const double* values,
+                     uint32_t rows, uint32_t columns, int32_t interpolation) {
+  return guarded([&] {
+    PageState& p = page_of(page);
+    try {
+      std::string id;
+      tk::SeriesData samples = copy_series_data(node, node_size, times, values, rows, columns, interpolation, id);
+      const auto existing = std::ranges::find(p.series, id, &SeriesInput::node);
+      SeriesInput input{.node = std::move(id), .columns = columns, .samples = std::move(samples)};
+      if (existing == p.series.end()) p.series.push_back(std::move(input));
+      else *existing = std::move(input);
+      return PB_OK;
+    } catch (...) {
+      p.series.clear();
+      throw;
+    }
+  });
+}
+
+int32_t pb_page_data_discard(int32_t page) {
+  return guarded([&] {
+    page_of(page).series.clear();
+    return PB_OK;
+  });
+}
+
 int32_t pb_page_run(int32_t page, const char* id, size_t id_size, const char* graph, size_t graph_size,
                     const char* station, size_t station_size, const char* variables, size_t variables_size,
                     const char* settings, size_t settings_size, int32_t paced) {
   return guarded([&] {
     PageState& p = page_of(page);
+    std::vector<SeriesInput> series = std::exchange(p.series, {});
     if (id_size > 0) require(id, "id");
     const std::string run_id(id ? id : "", id_size);
     const json g = parsed(graph, graph_size, "graph"), st = parsed(station, station_size, "station"),
@@ -1047,7 +1097,8 @@ int32_t pb_page_run(int32_t page, const char* id, size_t id_size, const char* gr
       const int32_t count = r.hand_out();
       if (page_records && count > 0) page_records(page_user, r.handle, count);
     };
-    const std::string status = p.page->run(run_id, g, st, vars, set, emit, records, live, stop.get_token());
+    const std::string status =
+        p.page->run(run_id, g, st, vars, set, emit, records, live, stop.get_token(), std::move(series));
     if (status == "done") return PB_OK;
     if (status == "cancelled") return PB_CANCELLED;
     throw Refused{PB_E_FAILED, r.error.empty() ? "the run " + status : r.error};

@@ -74,11 +74,16 @@ class Run {
   // Makes the station and graph (references to `variables` resolved first, #36), runs them
   // with the station's executor (or the default) and reports the end. Returns "done",
   // "failed" or "cancelled".
-  std::string go(const json& graph, const json& station, const json& variables = nullptr);
+  std::string go(const json& graph, const json& station, const json& variables = nullptr,
+                 std::vector<SeriesInput> series = {});
   // go() in parts, for a run taken a step at a time (SteppedRun): start() makes the station and graph and plans
   // the run as go() does, and returns false when that failed (the run has then finished, failed); end() reports
   // the end as go() does: with a status, or "failed" with what a step threw.
-  bool start(const json& graph, const json& station, const json& variables = nullptr);
+  bool start(const json& graph, const json& station, const json& variables = nullptr,
+             std::vector<SeriesInput> series = {});
+  // Give data to a constructed series receiver. Throws std::out_of_range for a missing node and
+  // std::invalid_argument for a node that is not an active receiver or has a different width.
+  void set_series_data(std::string_view node, uint32_t columns, toolkit::SeriesData data);
   std::string end(const std::string& status);
   std::string end(const std::exception& error);
 

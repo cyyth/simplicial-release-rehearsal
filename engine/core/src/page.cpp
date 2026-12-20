@@ -77,14 +77,23 @@ class NativePage final : public Page {
 
   std::string run(const std::string& id, const json& graph, const json& station, const json& variables,
                   const json& settings, const Emit& emit, const Records& records, const LiveRun& live,
-                  const std::stop_token& stop) override {
+                  const std::stop_token& stop, std::vector<SeriesInput> series) override {
+    struct ClearDataCache {
+      RunCache& cache;
+      bool active;
+      ~ClearDataCache() {
+        if (active) cache.clear();
+      }
+    } clear{cache_, !series.empty()};
+    if (!series.empty()) cache_.clear();
+    RunCache* cache = series.empty() ? &cache_ : nullptr;
     if (live.paced)
       return core::run(id, graph, station, spec_, emit, live.keys, stop, settings, variables, live.tune, live.speed,
-                       &cache_, records);
+                       cache, records, std::move(series));
     Station headless = spec_;
     headless.run.real_time = false;
     return core::run(id, graph, station, headless, emit, live.keys, stop, settings, variables, live.tune, live.speed,
-                     &cache_, records);
+                     cache, records, std::move(series));
   }
 
  private:

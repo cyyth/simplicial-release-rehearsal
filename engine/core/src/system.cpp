@@ -224,7 +224,8 @@ class InputBlock final : public tk::Block {
   InputBlock(const Input& input, int32_t run, int32_t index) : input_(input), run_(run), index_(index) {}
   tk::Values step(const tk::Context& ctx, const tk::Values&) override {
     return {{"y", input_.kind == Input::Kind::Table
-                      ? tk::table_at(input_.times, input_.values, input_.interpolation == PB_TABLE_HOLD, ctx.t)
+                      ? tk::table_at<tk::TableUse::SystemInput>(input_.times, input_.values,
+                                                                input_.interpolation == PB_TABLE_HOLD, ctx.t)
                       : host_input(run_, index_, ctx.t)}};
   }
   bool stateless() const override { return true; }

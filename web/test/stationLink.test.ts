@@ -8,6 +8,7 @@ import {
   movedNote,
   openedChanged,
   refOf,
+  sharedStation,
   otherWay,
   startOf,
   startedNote,
@@ -182,4 +183,20 @@ test("a flow's station header: the name, its version and sha256 when it has them
   assert.deepEqual(refOf(place), { name: "cart", version: "0.2.0", sha256: "ab" });
   assert.deepEqual(Object.keys(refOf(place, "../cart.pst")), ["name", "version", "sha256", "path"]);
   assert.deepEqual(refOf({ name: "cart", version: "", sha256: undefined }, ""), { name: "cart", path: "" });
+});
+
+test("only an unqualified empty station can inherit the shared scratchpad", () => {
+  const empty = { name: "" };
+  assert.deepEqual(sharedStation(empty, "scratchpad"), { name: "scratchpad" });
+  assert.equal(sharedStation(empty, ""), empty);
+  assert.equal(sharedStation(empty, "cart"), empty);
+  for (const reference of [
+    { name: "cart" },
+    { name: "", path: "cart.pst" },
+    { name: "", version: "1" },
+    { name: "", sha256: "abc" },
+    { name: "scratchpad", path: "station.pst" },
+  ]) {
+    assert.equal(sharedStation(reference, "scratchpad"), reference);
+  }
 });

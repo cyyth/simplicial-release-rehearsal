@@ -4,13 +4,14 @@
 import { useEffect, useState } from "react";
 import { Dialog, Key } from "@paperboatlab/ui";
 import { baseName } from "@paperboatlab/ui/workspace";
-import { runningStations } from "./hubs.ts";
+import { GUEST, runningStations } from "./hubs.ts";
 import { say } from "./messages.ts";
 import { candidates, openStation, othersScratchpad, probe, recent, toAddress, type Found } from "./stations.ts";
 import { HELP } from "./docs.ts";
 
 export function StationPicker({
   current,
+  connected,
   wait,
   onClose,
   onOpenPst,
@@ -19,6 +20,7 @@ export function StationPicker({
 }: {
   /** The station this page is on, or trying. */
   current: string;
+  connected?: Found;
   /** No station yet: it can't be closed. */
   wait?: boolean;
   onClose: () => void;
@@ -29,7 +31,7 @@ export function StationPicker({
   onRecent?: (path: string) => void;
 }) {
   const [round, setRound] = useState(0);
-  const { found, others, looking } = useStations(true, round, current);
+  const { found, others, looking } = useStations(true, round, current, connected);
   const [typed, setTyped] = useState("");
   const address = toAddress(typed);
 
@@ -58,9 +60,11 @@ export function StationPicker({
       }
     >
       <p>
-        {wait
-          ? `Nothing answers at ${current}. Choose a station, or give its address.`
-          : "The stations on this machine, and the ones you used."}
+        {GUEST
+          ? "The station shared with this hub."
+          : wait
+            ? `Nothing answers at ${current}. Choose a station, or give its address.`
+            : "The stations on this machine, and the ones you used."}
       </p>
       <div className="stations-list" role="listbox" aria-label="Stations" aria-busy={looking}>
         {found.map((f) => (
@@ -70,7 +74,7 @@ export function StationPicker({
             role="option"
             aria-selected={f.url === current}
             className="stations-row"
-            onClick={() => openStation(f.url)}
+            onClick={() => (GUEST ? onClose() : openStation(f.url))}
           >
             <span className="stations-name">{f.name}</span>
             <span className="stations-url">{f.url.replace(/^ws:\/\//, "")}</span>
@@ -97,7 +101,9 @@ export function StationPicker({
         ) : (
           !found.length &&
           !others.length && (
-            <span className="stations-note">No station answers on this machine (ports 51301–51312)</span>
+            <span className="stations-note">
+              {GUEST ? "No station connected to this hub." : "No station answers on this machine (ports 51301–51312)"}
+            </span>
           )
         )}
         {others.map((port) => (
@@ -106,31 +112,33 @@ export function StationPicker({
           </span>
         ))}
       </div>
-      <form
-        className="stations-addr"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (address) openStation(address);
-        }}
-      >
-        <label className="well">
-          <input
-            aria-label="Station address"
-            placeholder="Address: 51302, host:51302, ws://host:51302"
-            spellCheck={false}
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-          />
-        </label>
-        <Key
-          kind="primary"
-          type="submit"
-          disabled={!address}
-          title={address ? `Open ${address}` : "Give a port, host:port or a ws:// address"}
+      {!GUEST && (
+        <form
+          className="stations-addr"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (address) openStation(address);
+          }}
         >
-          Open
-        </Key>
-      </form>
+          <label className="well">
+            <input
+              aria-label="Station address"
+              placeholder="Address: 51302, host:51302, ws://host:51302"
+              spellCheck={false}
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </label>
+          <Key
+            kind="primary"
+            type="submit"
+            disabled={!address}
+            title={address ? `Open ${address}` : "Give a port, host:port or a ws:// address"}
+          >
+            Open
+          </Key>
+        </form>
+      )}
     </Dialog>
   );
 }
@@ -142,12 +150,13 @@ export function useStations(
   active: boolean,
   round = 0,
   current?: string,
+  connected?: Found,
 ): { found: Found[]; others: string[]; looking: boolean } {
   const [found, setFound] = useState<Found[]>([]);
   const [others, setOthers] = useState<string[]>([]);
   const [looking, setLooking] = useState(active);
   useEffect(() => {
-    if (!active) return;
+    if (!active || GUEST) return;
     let live = true;
     setFound([]);
     setOthers([]);
@@ -169,5 +178,8 @@ export function useStations(
       live = false;
     };
   }, [active, round, current]);
+  // The host grants one station through the hub. Its hello is authoritative.
+  // Never query the host listing, the local ports or desktop history here.
+  if (GUEST) return { found: active && connected ? [connected] : [], others: [], looking: false };
   return { found, others, looking };
 }

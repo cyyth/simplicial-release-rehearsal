@@ -32,6 +32,7 @@ inline double wrap_large_time(double t, double first, double last) {
     return a;
   };
   auto units = [&](double x) {
+    // nan-ok: table_at checks that the repeat query and both endpoints are finite before reducing them.
     const auto bits = std::bit_cast<std::uint64_t>(x);
     const auto exponent = static_cast<std::size_t>((bits >> 52) & 2047);
     Bits magnitude(bits & ((1ULL << 52) - 1));

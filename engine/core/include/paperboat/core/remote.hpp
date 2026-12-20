@@ -35,9 +35,9 @@ toolkit::ObjectDef remote_object_def(const std::string& name, const nlohmann::or
 class RemoteRuntime {
  public:
   // `runtime`: "julia" or "python"; `project`: the station's folder (mounted read-only);
-  // `file`: the domain file, relative to it. Acquires the lease and loads the file (throws
+  // `file`: the domain file, relative to it; `port`: the starting station's status record. Acquires the lease and loads the file (throws
   // std::runtime_error with why not).
-  RemoteRuntime(std::string runtime, std::filesystem::path project, std::string file);
+  RemoteRuntime(std::string runtime, std::filesystem::path project, std::string file, int port);
   ~RemoteRuntime();  // ends the runtime (shutdown) and releases the lease
   RemoteRuntime(const RemoteRuntime&) = delete;
   RemoteRuntime& operator=(const RemoteRuntime&) = delete;

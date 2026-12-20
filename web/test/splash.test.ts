@@ -38,3 +38,37 @@ test("installing comes first, with its toolkits and its stage", () => {
     detail: "Built once, then the station starts · building",
   });
 });
+
+test("startup phases replace retrying while the station's runtime starts", () => {
+  assert.deepEqual(splashWords({ ...waiting, retrying: true, stage: "podman" }), {
+    say: "Starting Podman",
+    detail: url,
+  });
+  assert.deepEqual(splashWords({ ...waiting, retrying: true, stage: "runtime:python@3.12" }), {
+    say: "Starting Python 3.12",
+    detail: url,
+  });
+  assert.deepEqual(splashWords({ ...waiting, retrying: true, stage: "runtime:julia@1.11.9" }), {
+    say: "Starting Julia 1.11.9",
+    detail: url,
+  });
+  assert.deepEqual(splashWords({ ...waiting, retrying: true, stage: "connecting" }), {
+    say: "Connecting to the station",
+    detail: url,
+  });
+  assert.deepEqual(splashWords({ ...waiting, retrying: true, stage: "waiting" }), {
+    say: "Connecting to the station",
+    detail: url,
+  });
+});
+
+test("a failed start wins over a stale startup phase, and idle still says retrying", () => {
+  assert.deepEqual(splashWords({ ...waiting, retrying: true, stage: "podman", failed }), {
+    say: "lab didn't start",
+    detail: "exit 1",
+  });
+  assert.deepEqual(splashWords({ ...waiting, retrying: true, stage: undefined }), {
+    say: "Waiting for the station",
+    detail: `${url} · retrying`,
+  });
+});

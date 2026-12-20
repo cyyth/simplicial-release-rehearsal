@@ -22,6 +22,14 @@ export function splashWords(at: {
       detail: `Built once, then the station starts${at.stage ? ` · ${at.stage}` : ""}`,
     };
   if (failed) return { say: `${failed.name} didn't start`, detail: failed.error ?? "see the log" };
+  if (at.stage === "podman") return { say: "Starting Podman", detail: at.url };
+  if (at.stage === "connecting" || at.stage === "waiting") return { say: "Connecting to the station", detail: at.url };
+  if (at.stage?.startsWith("runtime:")) {
+    const id = at.stage.slice("runtime:".length);
+    const [runtime, version] = id.split("@", 2);
+    const name = runtime === "python" ? "Python" : runtime === "julia" ? "Julia" : runtime;
+    return { say: version ? `Starting ${name} ${version}` : `Starting the ${name} runtime`, detail: at.url };
+  }
   if (at.retrying) return { say: "Waiting for the station", detail: `${at.url} · retrying` };
   return { say: "Connecting to the station", detail: at.url };
 }

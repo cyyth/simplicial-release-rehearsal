@@ -496,6 +496,7 @@ struct RemoteRuntime::State {
   std::string runtime;
   fs::path project;
   std::string file;
+  int port = 0;
   std::mutex mutex;  // one request in flight
   int control = -1;  // paperboatd: the lease lives as long as this connection
   int sock = -1;     // <ipc>/runtime.sock
@@ -503,6 +504,49 @@ struct RemoteRuntime::State {
   long long next_id = 1;
   json lease;
   std::string body;  // the last frame read, as sent
+
+  void event(const json& message) {
+    if (!message.is_object() || !message.contains("event") || !message["event"].is_string()) return;
+    const std::string name = message["event"];
+    if (name == "engine.starting") {
+      StationManager::update_start_stage(port, "podman");
+      return;
+    }
+    if (name == "engine.started") {
+      StationManager::update_start_stage(port, "runtime:" + runtime);
+      return;
+    }
+    const std::string id = message.value("runtime", "");
+    if (name == "runtime.pulling" && (id == runtime || id.starts_with(runtime + "@"))) {
+      StationManager::update_start_stage(port, "runtime:" + id);
+    } else if (name == "runtime.started" && (id == runtime || id.starts_with(runtime + "@"))) {
+      StationManager::update_start_stage(port, "connecting");
+    }
+  }
+
+  // The host subscribes on its lease connection before acquire. That way the station's existing
+  // status record can follow the same engine events the running station later passes to the page.
+  void subscribe() {
+    const long long id = next_id++;
+    if (!write_all(control, json{{"id", id}, {"op", "subscribe"}}.dump() + "\n"))
+      throw std::runtime_error("paperboatd went away");
+    std::string line;
+    const auto deadline = Clock::now() + 5s;
+    for (char c;;) {
+      if (!read_all_by(control, &c, 1, deadline)) throw std::runtime_error("paperboatd did not subscribe");
+      if (c != '\n') {
+        line += c;
+        continue;
+      }
+      const json message = json::parse(line, nullptr, false);
+      line.clear();
+      if (message.is_object() && message.contains("event")) event(message);
+      if (message.is_object() && message.value("id", -1LL) == id) {
+        if (!message.value("ok", false)) throw std::runtime_error("paperboatd refused event subscription");
+        return;
+      }
+    }
+  }
 
   // acquire may pull the image: 30 minutes by default
   json control_call(const std::string& op, const json& args, std::chrono::seconds wait = 30min) {
@@ -519,6 +563,7 @@ struct RemoteRuntime::State {
       }
       const json m = json::parse(line, nullptr, false);
       line.clear();
+      if (m.is_object() && m.contains("event")) event(m);
       if (!m.is_object() || m.value("id", -1LL) != id) continue;  // an event
       if (!m.value("ok", false)) throw std::runtime_error("paperboatd: " + m.value("error", "refused " + op));
       return m["result"];
@@ -556,6 +601,7 @@ struct RemoteRuntime::State {
   Def start() {
     close_all();
     control = open_control();
+    subscribe();
     std::cerr << "starting the " << runtime << " runtime…" << std::endl;
     json args = {{"runtime", runtime},
                  {"mode", "station"},
@@ -626,10 +672,11 @@ struct RemoteRuntime::State {
   }
 };
 
-RemoteRuntime::RemoteRuntime(std::string runtime, fs::path project, std::string file) : state_(new State) {
+RemoteRuntime::RemoteRuntime(std::string runtime, fs::path project, std::string file, int port) : state_(new State) {
   state_->runtime = std::move(runtime);
   state_->project = std::move(project);
   state_->file = std::move(file);
+  state_->port = port;
   try {
     std::lock_guard lock(state_->mutex);
     types_ = state_->start().value("types", Def::array());
@@ -701,7 +748,7 @@ void RemoteRuntime::drop(const Instance& instance) noexcept {
 #else  // _WIN32: no runtimes yet (pb#438 phase 8)
 
 struct RemoteRuntime::State {};
-RemoteRuntime::RemoteRuntime(std::string, fs::path, std::string) : state_(nullptr) {
+RemoteRuntime::RemoteRuntime(std::string, fs::path, std::string, int) : state_(nullptr) {
   throw std::runtime_error("Julia and Python stations need Linux or macOS; Windows has no runtime for them");
 }
 RemoteRuntime::~RemoteRuntime() = default;
@@ -937,7 +984,15 @@ int host_remote_station(const fs::path& dir, int argc, char** argv, std::vector<
     const std::string domain = tk::descriptor_domain(read_text(descriptor));
     if (domain.empty())
       throw std::runtime_error(descriptor.string() + ": needs a `domain`, the package its types join");
-    RemoteRuntime runtime(manifest.language, dir, manifest.run);
+    int port = manifest.port;
+    for (int i = 0; i + 1 < argc; ++i)
+      if (std::string_view(argv[i]) == "--port") {
+        try {
+          port = std::stoi(argv[i + 1]);
+        } catch (...) {
+        }
+      }
+    RemoteRuntime runtime(manifest.language, dir, manifest.run, port);
 #ifndef _WIN32
     running = &runtime;
 #endif

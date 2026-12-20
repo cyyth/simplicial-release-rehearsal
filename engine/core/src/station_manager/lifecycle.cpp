@@ -499,7 +499,7 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     env.emplace_back(core::kServerIdEnv, core::fresh_server_id());  // the same through its restarts, as above
     std::cout << "simplicial running " << manifest.run << " (" << manifest.language << ") on " << ws_url(port)
               << std::endl;
-    now_at("starting", "waiting");
+    now_at("starting", "runtime:" + manifest.language);
     for (;;) {
       const int code = run_once(args, dir, env);
       // a runtime paperboatd can't give (no backend, a broken podman): said, not waited on forever (a stop says nothing)

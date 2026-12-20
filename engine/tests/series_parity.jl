@@ -35,6 +35,8 @@ function compare_series(lookup)
                        ([-h, h], 1.5h), ([-h, h], -1.5h), ([-h, nextfloat(-h)], h))
             compare(t, [0., 1.], [prevfloat(q), q, nextfloat(q)], (:repeat,))
         end
+        knot = nextfloat(-1.25h)
+        compare([-1.75h, knot, knot, -1.], [1., 2., 4., 8.], [nextfloat(h/2)], (:repeat,))
         compare([-h, -1., -1., 1.], [0., 1., 2., 3.], [h], (:repeat,))
         compare([-h, -h/2, -h/2, -h/4], [0., 1., 2., 3.], [prevfloat(h), h, nextfloat(h)], (:repeat,))
         compare([h, 1.25h, 1.25h, 1.75h], [0., 1., 2., 3.], [prevfloat(-h), -h, nextfloat(-h)], (:repeat,))

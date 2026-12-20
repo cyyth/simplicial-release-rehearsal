@@ -91,6 +91,10 @@ TEST_CASE("Series repeat reduces overflowing finite differences before lookup") 
   CHECK(repeat(h, 1.5 * h, -h) == 0);
   // A rounded span would lose the tiny endpoint and miss the event at -1.
   CHECK(table_at({-h, -1, -1, 1}, {0, 1, 2, 3}, false, h, SeriesOutside::Hold, SeriesOutside::Repeat) == 2);
+  // The small endpoint also decides which way a halfway sum rounds.
+  const double knot = std::nextafter(-1.25 * h, 0.);
+  CHECK(table_at({-1.75 * h, knot, knot, -1}, {1, 2, 4, 8}, true, std::nextafter(h / 2, h), SeriesOutside::Hold,
+                 SeriesOutside::Repeat) == 4);
   CHECK(repeat(-h, h, 0) == 0.5);
   CHECK(repeat(-h, h, 1.5 * h) == 0.25);
   CHECK(repeat(-h, h, -1.5 * h) == 0.75);

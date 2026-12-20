@@ -10,9 +10,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { missing, ROOT, type Page, shot, startApp, tempDir, testEnv, waitFor } from "./harness.ts";
+import { shortcutModifier } from "./shortcuts.ts";
 
 const ALT = 1,
-  CTRL = 2;
+  CTRL = shortcutModifier().mask;
 
 const FLOW = {
   paperboat: 1,
@@ -116,7 +117,14 @@ test("Save results: the run's results saved and read back; the Scope's settings,
     const items = await run<string[]>(
       `[...${SCOPE}.querySelectorAll(".scope-pop .opt")].map((b) => b.textContent.trim())`,
     );
-    for (const item of ["Save results… Ctrl Alt S", "CSV, all", "MAT…", "Picture, PNG", "Copy picture Ctrl Shift C"])
+    const mac = shortcutModifier().key === "Meta";
+    for (const item of [
+      mac ? "Save results… ⌘ Option S" : "Save results… Ctrl Alt S",
+      "CSV, all",
+      "MAT…",
+      "Picture, PNG",
+      mac ? "Copy picture ⌘ Shift C" : "Copy picture Ctrl Shift C",
+    ])
       assert.ok(items.includes(item), `${item} in the Scope's Export (${items})`);
     assert.equal(
       items.some((i) => i.startsWith("Results")),

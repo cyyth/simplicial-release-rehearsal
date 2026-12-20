@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { missing, startApp, tempDir, testEnv } from "./harness.ts";
+import { shortcutModifier } from "./shortcuts.ts";
 
 test("Make a package from these…: two .pss chosen in Show files, made into a folder and installed", {
   skip: missing,
@@ -97,7 +98,7 @@ else process.exit(1);
     await mouse(row("lib"));
     await until("lib's files", `${row("tank.pss")}`);
     // the key that adds a row to the choice: Cmd on macOS, where Chrome takes a Ctrl-click for a right click (#374)
-    const add = process.platform === "darwin" ? 4 : 2; // Meta : Ctrl
+    const add = shortcutModifier().mask; // Meta : Ctrl
     await press(row("level-controller.pss"), { modifiers: add });
     await press(row("tank.pss"), { modifiers: add });
     await until(

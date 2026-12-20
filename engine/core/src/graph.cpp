@@ -186,6 +186,11 @@ Graph prepare_graph(const json& graph, const toolkit::Catalog& catalog, StationO
   Graph out;
   std::vector<std::string> ids;  // in graph order, so ties sort the same way every run
 
+  // The host gives the flow file's directory at run time. A descriptor starter
+  // or an in-memory graph without a file keeps the station's directory.
+  const std::filesystem::path flow_dir = graph.value("flow_dir", std::string{});
+  const auto& file_base = flow_dir.empty() ? catalog.dir : flow_dir;
+
   // The sheet's flow type (#9): each block must work in it.
   if (auto mismatch = toolkit::flow_mismatch(graph, catalog)) throw GraphError(mismatch->node, mismatch->message);
 
@@ -236,10 +241,8 @@ Graph prepare_graph(const json& graph, const toolkit::Catalog& catalog, StationO
         params[p.id] = number_param(given, p.id, p.default_value);  // a boolean reads as 1 or 0
       } else {
         text[p.id] = given.value(p.id, p.default_text);
-        // A block reads a file param from wherever the process runs; make it absolute against
-        // the descriptor's folder here, as station properties already are.
         if (p.type == "file" && !text[p.id].empty() && std::filesystem::path(text[p.id]).is_relative())
-          text[p.id] = (catalog.dir / text[p.id]).lexically_normal().string();
+          text[p.id] = (file_base / text[p.id]).lexically_normal().string();
       }
     }
     // A magic block's ports are those of its form.

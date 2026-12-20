@@ -1509,6 +1509,10 @@
         "type": {
           "const": "graph.run"
         },
+        "flow_file": {
+          "type": "string",
+          "description": "Absolute flow path for block file parameters. Empty for an unsaved graph. Omit for the station's launch flow."
+        },
         "graph": {
           "$ref": "#/$defs/Graph"
         },
@@ -3580,6 +3584,10 @@
       "properties": {
         "type": {
           "const": "analysis.request"
+        },
+        "flow_file": {
+          "type": "string",
+          "description": "Absolute flow path for block file parameters. Empty for an unsaved graph. Omit for the station's launch flow."
         },
         "id": {
           "type": "string",

@@ -231,6 +231,11 @@ def _self_check() -> None:
     to_ui = Validator({**schema, "$ref": "#/$defs/toUI"})
     to_station = Validator({**schema, "$ref": "#/$defs/toStation"})
     assert to_station.is_valid({"type": "run.cancel"})
+    graph = {"nodes": [], "edges": []}
+    assert to_station.is_valid({"type": "graph.run", "graph": graph, "flow_file": "/work/flow.psf"})
+    assert to_station.is_valid({"type": "analysis.request", "graph": graph, "id": "a", "analysis": "linear",
+                                "inputs": [], "outputs": [], "flow_file": "/work/flow.psf"})
+    assert not to_station.is_valid({"type": "graph.run", "graph": graph, "flow_file": 1})
     assert not to_station.is_valid({"type": "no.such.message"})
     assert not to_ui.is_valid({"type": "run.finished"})  # no status
     assert not to_station.is_valid({"type": "graph.run", "graph": {"nodes": [], "edges": []}, "settings": {"dt": 0}})

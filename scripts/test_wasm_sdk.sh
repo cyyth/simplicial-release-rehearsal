@@ -68,7 +68,7 @@ import json, pathlib, sys
 sys.path.insert(0, sys.argv[2])
 import package_station as p
 about = json.loads(pathlib.Path(sys.argv[1]).with_name("station.wasm.json").read_text())
-assert about["abi"] == 2 and about["build_image"] == "paperboat-runtime-wasm-build:test", about
+assert about["abi"] == 3 and about["build_image"] == "paperboat-runtime-wasm-build:test", about
 assert about["sources"] == p.module_sources(pathlib.Path(sys.argv[3])), (about, "pack's hash differs")
 print("station.wasm.json:", json.dumps(about))
 PY

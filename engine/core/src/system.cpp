@@ -3,6 +3,7 @@
 #include "paperboat/system.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +20,7 @@
 
 #include <paperboat/toolkit/model.hpp>
 #include <paperboat/toolkit/number.hpp>
+#include <paperboat/toolkit/series_data.hpp>
 
 #include "../../toolkit/src/base/series_shared.hpp"
 #include "paperboat/core/executor.hpp"
@@ -746,6 +748,40 @@ int32_t pb_run_system(int32_t system, const char* settings, size_t settings_size
     const int32_t handle = r->handle;
     runs().emplace(handle, std::move(r));
     return handle;
+  });
+}
+
+int32_t pb_run_data(int32_t run, const char* node, size_t node_size, const double* times, const double* values,
+                    uint32_t rows, uint32_t columns, int32_t interpolation) {
+  return guarded([&] {
+    RunState& r = run_of(run);
+    if (r.system != 0 || !r.run) throw Refused{PB_E_ARGUMENT, "only a pb_run_flow run takes block data"};
+    if (r.stepped) throw Refused{PB_E_STATE, "give a flow its data before its first step"};
+    if (!r.run->status().empty()) throw Refused{PB_E_FAILED, r.error};
+    require(node, "node");
+    const std::string id(node, node_size);
+    const auto& nodes = r.run->run()->graph().nodes;
+    const auto it = nodes.find(id);
+    if (it == nodes.end()) throw Refused{PB_E_NOT_FOUND, "no block " + id};
+    auto* source = dynamic_cast<tk::SeriesSource*>(it->second.block.get());
+    if (!source || it->second.commented) throw Refused{PB_E_ARGUMENT, id + " is not an active series source"};
+    if (interpolation != PB_TABLE_LINEAR && interpolation != PB_TABLE_HOLD)
+      throw Refused{PB_E_ARGUMENT, id + ": interpolation must be PB_TABLE_LINEAR or PB_TABLE_HOLD"};
+    if (rows == 0 || columns == 0 || rows > std::vector<double>().max_size() / columns)
+      throw Refused{PB_E_ARGUMENT, id + ": invalid series dimensions"};
+    const auto width = source->data_columns();
+    if (columns != width)
+      throw Refused{PB_E_ARGUMENT,
+                    id + ": expected " + tk::integer_text(width) + " columns, got " + tk::integer_text(columns)};
+    require(times, "times");
+    require(values, "values");
+    for (uint32_t i = 0; i < rows; ++i)
+      if (std::isnan(times[i]) || (i && times[i] < times[i - 1]))
+        throw Refused{PB_E_ARGUMENT, id + ": invalid series time at row " + tk::integer_text(i)};
+    source->set_data({.times = {times, times + rows},
+                      .values = {values, values + static_cast<std::size_t>(rows) * columns},
+                      .hold = interpolation == PB_TABLE_HOLD});
+    return PB_OK;
   });
 }
 

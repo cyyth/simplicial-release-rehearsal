@@ -317,6 +317,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   // A flow is a child of its station (format 1, project.ts): it opens on it, found by its path, else by name (E1–E9 below).
   const [original, setOriginal] = useState<StationFlow | null>(null);
   const [file, setFile] = useState<OpenedFile | null>(null);
+  const launchFlow = useRef(false);
   // New flow: the canvas, with no file yet; a window opened on a station alone (Articula's Start in Simplicial) starts on its starter
   const [untitled, setUntitled] = useState(!!OPENING.station && !OPENING.open && !WITHOUT);
   const [pending, setPending] = useState(!!OPENING.open || BARE); // ?open= (or, until the workspace says, an example's station) is on its way: no Start page meanwhile
@@ -405,6 +406,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     );
     copyTaken.current = board.fromBrowser ? state.engine : "";
     setBoard(board.layout);
+    launchFlow.current = false;
     setFile(at);
     setOriginal(null);
     if (board.unreadable)
@@ -504,6 +506,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     const name = served.name ?? "the flow";
     guard(() => {
       const { misfits, browserBoard } = load(served.psf, null);
+      launchFlow.current = true;
       project.opened(browserBoard);
       const v = versionNote(name, stationOf(served.psf), { name: state.engine }, misfits);
       notes.show(
@@ -976,6 +979,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     if (mode === "commander" && hid("bd")) fit.toggle("bd", false); // a run is watched on the Board
     send({
       type: "graph.run",
+      flow_file:
+        file && pickRoot?.hub.path ? `${pickRoot.hub.path}/${file.path}` : !file && launchFlow.current ? undefined : "",
       graph: resolveMasks(toGraph(nodes, edges, state.loaded?.flow)),
       ...(state.station ? { station: state.station } : {}),
       ...(Object.keys(runSettings).length ? { settings: runSettings } : {}),

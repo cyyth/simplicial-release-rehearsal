@@ -545,6 +545,73 @@ TEST_CASE("a format 1 flow file's station_objects are left out with a word, not 
   CHECK(core::flow_start(catalog, psf).station.at("objects").at(0).at("props").at("mass") == 9);
 }
 
+TEST_CASE("a flow resolves file parameters beside the psf, leaving station properties beside the descriptor") {
+  namespace fs = std::filesystem;
+  const auto root = fs::canonical(fs::temp_directory_path()) / ("pb-flow-files-" + std::to_string(::getpid()));
+  const auto descriptor = root / "station" / "descriptor.toml", psf = root / "flows" / "nested" / "test.psf";
+  fs::create_directories(descriptor.parent_path());
+  fs::create_directories(psf.parent_path());
+  REQUIRE(fs::current_path() != psf.parent_path());
+  tk::Config seen;
+  std::string object_file;
+  tk::Registry registry;
+  auto probe =
+      tk::define_block<rig::Pd>("rig", {.type = "probe",
+                                        .label = "Probe",
+                                        .outputs = {{"u"}},
+                                        .params = {{.id = "relative", .type = "file", .default_text = "starter.csv"},
+                                                   {.id = "absolute", .type = "file"},
+                                                   {.id = "empty", .type = "file"},
+                                                   {.id = "text", .type = "text"}}});
+  probe.make = [&](const tk::Values& values, const tk::Config& config) {
+    seen = config;
+    return std::make_unique<rig::Pd>(values);
+  };
+  registry.add(std::move(probe));
+  auto object = tk::define_object<rig::Spinner>(
+      "rig",
+      {.type = "fixture", .label = "Fixture", .role = "body", .props = {{.id = "file", .type = "file"}}, .links = {}});
+  object.make = [&](const tk::Values& props) {
+    object_file = std::get<std::string>(props.at("file"));
+    return std::make_unique<rig::Spinner>(props);
+  };
+  registry.add(std::move(object));
+  std::ofstream(descriptor) << R"(domain = "rig"
+[station]
+objects = [{ id = "part", type = "fixture", props = { file = "part.dat" } }]
+[graph]
+nodes = [{ id = "p", type = "probe" }]
+edges = []
+)";
+  const auto catalog = tk::load_descriptor_file(descriptor, registry);
+  const core::Station station{.engine = "rig", .catalog = &catalog, .run = {.duration = 0.01, .real_time = false}};
+  const auto path = fs::relative(psf, fs::current_path()).string();
+  const char* argv[] = {"station", "--run", "--psf", path.c_str()};
+  // read_flow keeps the descriptor starter unless the file supplies a flow object.
+  for (const char* saved :
+       {R"({"paperboat":1})", R"({"paperboat":1,"flow":null})", R"({"paperboat":1,"flow":"not a graph"})"}) {
+    CAPTURE(saved);
+    std::ofstream(psf) << saved;
+    seen.clear();
+    REQUIRE(core::main(station, 4, const_cast<char**>(argv), 0) == 0);
+    CHECK(seen.at("relative") == (descriptor.parent_path() / "starter.csv").string());
+  }
+  const auto absolute = (root / "fixed.csv").string();
+  json saved = json::parse(R"({"paperboat":1,"variables":[{"name":"data","type":"file","value":"../measurements.csv"}],
+    "flow":{"nodes":[{"id":"p","type":"probe","params":{"relative":{"var":"data"},"text":"../literal"}}],"edges":[]}})");
+  saved["flow"]["nodes"][0]["params"]["absolute"] = absolute;
+  std::ofstream(psf) << saved.dump();
+  seen.clear();
+  object_file.clear();
+  REQUIRE(core::main(station, 4, const_cast<char**>(argv), 0) == 0);
+  CHECK(seen.at("relative") == (root / "flows" / "measurements.csv").string());
+  CHECK(seen.at("absolute") == absolute);
+  CHECK(seen.at("empty").empty());
+  CHECK(seen.at("text") == "../literal");
+  CHECK(object_file == (descriptor.parent_path() / "part.dat").string());
+  fs::remove_all(root);
+}
+
 TEST_CASE("a malformed flow file is refused with a message, never an abort (#253)") {
   const auto& catalog = rig::catalog();
   for (const char* text : {R"({"paperboat": "1"})", R"({"paperboat": 1, "overrides": []})",

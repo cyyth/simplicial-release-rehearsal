@@ -4,6 +4,7 @@
 
 #include <paperboat/toolkit/model.hpp>
 #include <paperboat/toolkit/number.hpp>
+#include <paperboat/toolkit/series_data.hpp>
 #include <paperboat/toolkit/solve.hpp>
 #include <paperboat/toolkit/variables.hpp>
 
@@ -763,7 +764,9 @@ void Run::sample_times() {
     continuous_nodes_.push_back(&g_.nodes.at(id));
     if (const auto s = g_.story_of.find(id); s != g_.story_of.end())
       story_of_node_[&g_.nodes.at(id)] = g_.stories.at(s->second).step;
-    if (const Node& n = g_.nodes.at(id); n.block && std::isfinite(n.block->next_breakpoint(0)))
+    // A series source gets its breakpoints after graph preparation, when the host gives it data.
+    if (const Node& n = g_.nodes.at(id);
+        n.block && (dynamic_cast<toolkit::SeriesSource*>(n.block.get()) || std::isfinite(n.block->next_breakpoint(0))))
       breakpoint_nodes_.push_back(&g_.nodes.at(id));
   }
   // What a Scope or Graph logs between major steps: the continuous blocks and the monitors (discrete outputs hold).

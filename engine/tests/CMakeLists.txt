@@ -25,6 +25,7 @@ add_executable(paperboat_core_tests
   nan_test.cpp
   sample_test.cpp
   system_test.cpp
+  series_shared_test.cpp
   outputs_shape_test.cpp
   numeric_block_test.cpp
   numeric_model_test.cpp

@@ -3,15 +3,21 @@
 using JulixBase, Libdl, Random, Test
 
 function compare_series(lookup)
+    function native(t, y, hold, q, outside)
+        mode = findfirst(==(outside), (:hold, :zero, :extrapolate, :repeat)) - 1
+        refused = Ref{Cint}(0)
+        value = ccall(lookup, Cdouble, (Ptr{Cdouble}, Ptr{Cdouble}, Csize_t, Cint, Cdouble, Cint, Ref{Cint}),
+                      t, y, length(t), hold, q, mode, refused)
+        refused[] == 0 || throw(ArgumentError("native table refused the query"))
+        value
+    end
     function compare(t, y, queries, modes = (:hold, :zero, :extrapolate, :repeat))
         for interpolation in (:linear, :hold)
             s = Series(t, y; interpolation)
             for outside in modes, q in queries
-                mode = findfirst(==(outside), (:hold, :zero, :extrapolate, :repeat)) - 1
-                native = ccall(lookup, Cdouble, (Ptr{Cdouble}, Ptr{Cdouble}, Csize_t, Cint, Cdouble, Cint),
-                               t, y, length(t), interpolation == :hold, q, mode)
+                c = native(t, y, interpolation == :hold, q, outside)
                 julia = s(q; before = outside, after = outside)
-                @test reinterpret(UInt64, native) == reinterpret(UInt64, julia)
+                @test reinterpret(UInt64, c) == reinterpret(UInt64, julia)
             end
         end
     end
@@ -41,6 +47,47 @@ function compare_series(lookup)
         compare([-h, -h/2, -h/2, -h/4], [0., 1., 2., 3.], [prevfloat(h), h, nextfloat(h)], (:repeat,))
         compare([h, 1.25h, 1.25h, 1.75h], [0., 1., 2., 3.], [prevfloat(-h), -h, nextfloat(-h)], (:repeat,))
     end
+    @testset "Series finite overflow against high precision" begin
+        h = 0x1p1023
+        function check(t, y, q, outside, expected)
+            s = Series(t, y)
+            c = native(t, y, false, q, outside)
+            j = s(q; before = outside, after = outside)
+            @test c === expected
+            @test j === expected
+            @test reinterpret(UInt64, c) == reinterpret(UInt64, j)
+        end
+        check([-h, -h/4], [0., 4.], h, :repeat, 8/3)
+        check([h, 1.75h], [0., 8.], -h, :repeat, 8/3)
+        check([-h, h], [0., 1.], 1.5h, :extrapolate, 1.25)
+        check([-h, h], [0., 1.], -1.5h, :extrapolate, -0.25)
+        check([-h, h], [-nextfloat(0.), 0.], 0., :hold, -0.)
+        check([-h, -h/2, -h/2, -h/4], [0., 4., -0., Inf], h, :repeat, -0.)
+        # Products of two binary64 differences can require over 4,000 bits.
+        # Cover both ends, cancellation, subnormals and overflowing value spans.
+        rng = Xoshiro(265)
+        setprecision(BigFloat, 4608) do
+            for _ in 1:128
+                y = 16 .* randn(rng, 2)
+                for (a, b, x, z, q) in ((-h, h, y..., h * (3rand(rng) - 1.5)),
+                                        (0., 1., -h, h, 1.5rand(rng) - 0.25),
+                                        (-h, h, -h, h, ldexp(randn(rng), rand(rng, -1074:1020))),
+                                        (h/2, h, y..., -1.5h))
+                    left, right, u, v, t = BigFloat.((a, b, x, z, q))
+                    expected = Float64(u + (t - left) * (v - u) / (right - left))
+                    check([a, b], [x, z], q, :extrapolate, expected)
+                end
+            end
+        end
+    end
+    @testset "Series repeat refuses infinite endpoints" begin
+        for (t, q) in (([-Inf, 1.], 3.), ([0., Inf], -1.)), interp in (:linear, :hold)
+            y = [2., 4.]
+            @test_throws ArgumentError native(t, y, interp == :hold, q, :repeat)
+            s = Series(t, y; interpolation = interp)
+            @test_throws ArgumentError s(q; before = :repeat, after = :repeat)
+        end
+    end
     @testset "Series ordinary rounding" begin
         rng = Xoshiro(547)
         for _ in 1:128
@@ -58,9 +105,14 @@ mktempdir() do dir
     write(src, raw"""
     #include "series_shared.hpp"
     using namespace paperboat::toolkit;
-    extern "C" double lookup(const double *t, const double *y, std::size_t n, int hold, double q, int mode) {
+    extern "C" double lookup(const double *t, const double *y, std::size_t n, int hold, double q, int mode, int *refused) {
         const auto m = static_cast<SeriesOutside>(mode);
-        return table_at({t, t + n}, {y, y + n}, hold != 0, q, m, m);
+        try {
+            return table_at({t, t + n}, {y, y + n}, hold != 0, q, m, m);
+        } catch (const std::invalid_argument&) {
+            *refused = 1;
+            return 0;
+        }
     }
     """)
     cxx = get(ENV, "CXX", "c++")

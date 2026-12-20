@@ -110,3 +110,43 @@ TEST_CASE("Series repeat reduces overflowing finite differences before lookup") 
     CHECK(table_at({t.front(), t.back()}, {0, 1}, true, q, SeriesOutside::Repeat, SeriesOutside::Repeat) == 0);
   }
 }
+
+TEST_CASE("Series linear evaluation survives overflowing intermediates") {
+  constexpr double h = 0x1p1023;
+  const auto tiny = std::nextafter(0., 1.);
+  auto linear = [](double a, double b, double x, double y, double t) {
+    return table_at({a, b}, {x, y}, false, t, SeriesOutside::Extrapolate, SeriesOutside::Extrapolate);
+  };
+  CHECK(table_at({-h, -h / 4}, {0, 4}, false, h, SeriesOutside::Hold, SeriesOutside::Repeat) == 8. / 3);
+  CHECK(table_at({h, 1.75 * h}, {0, 8}, false, -h, SeriesOutside::Repeat) == 8. / 3);
+  CHECK(linear(-h, h, 0, 1, 1.5 * h) == 1.25);
+  CHECK(linear(-h, h, 0, 1, -1.5 * h) == -0.25);
+  CHECK(linear(-h, -h / 2, 0, 1, 1.5 * h) == 5);
+  CHECK(linear(h / 2, h, 0, 1, -1.5 * h) == -4);
+  CHECK(linear(0, 1, -h, h, 0.5) == 0);
+  CHECK(linear(0, 1, -h, h, std::nextafter(0.5, 1.)) == 0x1p971);
+  CHECK(linear(0, 1, -h, h, 1.25) == 1.5 * h);
+  CHECK(linear(0, 1, -h, h, -0.25) == -1.5 * h);
+  CHECK(linear(0, 1, -h, h, 2) == INFINITY);
+  CHECK(linear(-h, h, -h, h, tiny) == tiny);
+  CHECK(std::bit_cast<std::uint64_t>(linear(-h, h, -tiny, 0, 0)) == std::bit_cast<std::uint64_t>(-0.));
+  CHECK(linear(0, 2, -h, -h / 2, 6) == h / 2);
+  CHECK(linear(-h, h, 0, INFINITY, 0) == INFINITY);
+  CHECK(std::isnan(linear(0, 1, 1, NAN, 0.5)));
+  CHECK(std::signbit(table_at({-h, -h / 2, -h / 2, -h / 4}, {0, 4, -0., INFINITY}, false, h, SeriesOutside::Hold,
+                              SeriesOutside::Repeat)));
+  CHECK(std::isinf(table_at<TableUse::SystemInput>({-h, -h / 4}, {0, 4}, false, -h / 2)));
+}
+
+TEST_CASE("Series requires finite endpoints only when a repeat wraps") {
+  constexpr auto repeat = SeriesOutside::Repeat;
+  for (bool hold : {false, true}) {
+    CHECK_THROWS_AS(table_at({-INFINITY, 1}, {2, 4}, hold, 3, repeat, repeat), std::invalid_argument);
+    CHECK_THROWS_AS(table_at({0, INFINITY}, {2, 4}, hold, -1, repeat, repeat), std::invalid_argument);
+    CHECK(table_at({-INFINITY, 1}, {2, 4}, hold, 1, repeat, repeat) == 4);
+    CHECK(table_at({0, INFINITY}, {2, 4}, hold, 0, repeat, repeat) == 2);
+    CHECK(table_at({0, INFINITY}, {2, 4}, hold, INFINITY, repeat, repeat) == 4);
+    CHECK(table_at({-INFINITY, 1}, {2, 4}, hold, -INFINITY, repeat, repeat) == 2);
+    CHECK(table_at({INFINITY}, {2}, hold, 0, repeat, repeat) == 2);
+  }
+}

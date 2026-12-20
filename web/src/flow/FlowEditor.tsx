@@ -40,6 +40,7 @@ import {
   type SetStateAction,
 } from "react";
 import type { BlockDef, Connectors } from "../protocol.ts";
+import { FlowPeers, type Room } from "./FlowPeers.tsx";
 import { Block } from "./Block.tsx";
 import { flipBlock, rotateBlock } from "./blockEdits.ts";
 import { BLOCK_SIZE, useCardDrop, type Hint } from "./cardDrop.ts";
@@ -102,6 +103,7 @@ export type FlowControls = {
 };
 
 type Props = {
+  room?: Room;
   live?: boolean;
   blocks: BlockDef[];
   connectors?: Connectors;
@@ -132,6 +134,7 @@ type Props = {
 };
 
 export function FlowEditor({
+  room,
   live = false,
   blocks,
   connectors = NO_CONNECTORS,
@@ -488,6 +491,18 @@ export function FlowEditor({
                                   maskColor="color-mix(in srgb, var(--surface-sunken) 55%, transparent)"
                                   maskStrokeColor="var(--line-ink)"
                                   maskStrokeWidth={1}
+                                />
+                              )}
+                              {room && active && (
+                                <FlowPeers
+                                  key={JSON.stringify([room.session, level])}
+                                  room={room}
+                                  level={level}
+                                  wrap={wrap}
+                                  selection={[
+                                    ...shown.nodes.filter((n) => n.selected && !n.hidden).map((n) => n.id),
+                                    ...pickedWires.map((w) => "wire:" + w.id),
+                                  ]}
                                 />
                               )}
                               <CanvasTools gestures={GESTURES} fit={fit} open={help} onOpen={setHelp} />

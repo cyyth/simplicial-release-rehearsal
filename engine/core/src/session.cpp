@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -33,6 +34,36 @@
 namespace paperboat::core {
 
 namespace {
+// A shared station is a dedicated process. Keep its page sessions isolated
+// but give their runs one FIFO. A disconnected page stops its jthread, so a
+// waiting request cannot outlive its session or run after a reconnect.
+class SharedTurn {
+  static inline std::mutex mutex_;
+  static inline std::condition_variable_any ready_;
+  static inline std::deque<const SharedTurn*> line_;
+
+ public:
+  bool queued;
+  SharedTurn() {
+    std::lock_guard lock(mutex_);
+    queued = !line_.empty();
+    line_.push_back(this);
+  }
+  SharedTurn(const SharedTurn&) = delete;
+  SharedTurn& operator=(const SharedTurn&) = delete;
+  ~SharedTurn() {
+    {
+      std::lock_guard lock(mutex_);
+      std::erase(line_, this);
+    }
+    ready_.notify_all();
+  }
+  bool wait(std::stop_token stop) const {
+    std::unique_lock lock(mutex_);
+    return ready_.wait(lock, stop, [this] { return line_.front() == this; }) && !stop.stop_requested();
+  }
+};
+
 // set_schema_keys's: read on every emit, so a flag first and the map only when one was given
 std::atomic<bool> g_schema_keys_set{false};
 std::mutex g_schema_keys_mutex;
@@ -354,6 +385,8 @@ struct Session::State::Messages {
 void Session::State::Messages::graph_run(const json& msg) {
   auto& s = state;
   const std::string type = msg.value("type", "");
+  const bool shared = std::getenv("PAPERBOAT_STATION_TOKEN") != nullptr;
+  if (shared && s.live_run.load() != 0) return;  // the existing Run control is now Stop
   if (!s.info.missing_imports.empty()) {
     std::string missing;
     for (const auto& m : s.info.missing_imports) missing += (missing.empty() ? "" : ", ") + m;
@@ -454,10 +487,18 @@ void Session::State::Messages::graph_run(const json& msg) {
     std::lock_guard lock(s.mutex);
     s.results = run_results;
   }
-  s.run = std::jthread([&s, id, number, graph = s.graph_with_flow_folder(msg), station = run_station,
-                        variables = run_variables, keys_now, tune_now, speed_now,
+  auto turn = shared ? std::make_unique<SharedTurn>() : nullptr;
+  if (turn && turn->queued) s.emit({{"type", "run.queued"}, {"run", id}});
+  s.run = std::jthread([&s, id, number, turn = std::move(turn), graph = s.graph_with_flow_folder(msg),
+                        station = run_station, variables = run_variables, keys_now, tune_now, speed_now,
                         settings = msg.value("settings", json()), record = std::move(record), results = run_results,
                         opened = s.opened()](std::stop_token stop) mutable {
+    if (turn && !turn->wait(stop)) {
+      int mine = number;
+      s.live_run.compare_exchange_strong(mine, 0);
+      s.emit({{"type", "run.finished"}, {"run", id}, {"status", "cancelled"}});
+      return;
+    }
     std::optional<toolkit::OpenedFolder> reads;  // its blocks' WebAssembly plugins read the page's folder, if any
     if (opened) reads.emplace(*opened);
     bool results_said = false;

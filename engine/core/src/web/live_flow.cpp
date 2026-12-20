@@ -61,6 +61,8 @@ struct PresenceWindow {
   Clock::time_point last_seen;
   Clock::time_point lost_at;
   std::int64_t lost_at_ms = 0;
+  json canvas;
+  Clock::time_point painted;
 };
 
 struct FlowRoom {
@@ -154,6 +156,7 @@ bool touch_presence(const fs::path& root, const std::string& window, const Actor
   w.session_id = who.session_id;
   w.name = who.name;
   w.color = who.color;
+  if (flow != w.flow) w.canvas = nullptr;
   w.flow = flow;
   w.online = true;
   w.last_seen = Clock::now();
@@ -187,6 +190,7 @@ bool named(const json& id) { return id.is_string() && id != ""; }
 // Keep the graph nested: extensions on it must never collide with file fields.
 json shared(const json& doc) {
   json state = {{"flow", doc.at("flow")}};
+  if (doc.contains("board")) state["board"] = doc["board"];
   if (doc.contains("variables")) state["variables"] = doc["variables"];
   if (doc.contains("overrides") && doc["overrides"].contains("variables"))
     state["variableOverrides"] = doc["overrides"]["variables"];
@@ -195,6 +199,8 @@ json shared(const json& doc) {
 
 void apply_shared(json& doc, const json& state) {
   doc["flow"] = state.at("flow");
+  if (state.contains("board")) doc["board"] = state["board"];
+  else doc.erase("board");
   if (state.contains("variables")) doc["variables"] = state["variables"];
   else doc.erase("variables");
   if (state.contains("variableOverrides")) {
@@ -388,7 +394,21 @@ bool rename_variable(json& doc, const std::string& from, const std::string& to, 
 
 bool valid_variables(const json& before, const json& after, const fs::path& root, const fs::path& path) {
   for (const auto& [key, _] : after.items())
-    if (key != "flow" && key != "variables" && key != "variableOverrides") return false;
+    if (key != "flow" && key != "variables" && key != "board" && key != "variableOverrides") return false;
+  if (after.contains("board") && (!before.contains("board") || before["board"] != after["board"])) {
+    const auto& board = after["board"];
+    if (!board.is_object() || board.dump().size() > 1024 * 1024) return false;
+    for (const char* key : {"instruments", "decorations", "tabs"})
+      if (board.contains(key) && !board[key].is_array()) return false;
+    if (board.contains("instruments")) {
+      Names ids;
+      for (const auto& item : board["instruments"]) {
+        if (!item.is_object() || !item.contains("block") || !named(item["block"]) ||
+            !ids.insert(item["block"].get<std::string>()).second)
+          return false;
+      }
+    }
+  }
   if (after.contains("variableOverrides") && !after["variableOverrides"].is_object()) return false;
   const auto empty = json::array();
   const auto& old = before.contains("variables") ? before["variables"] : empty;
@@ -511,6 +531,40 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
         existing != wit->second.end() && existing->second.actor != who.actor)
       return reply(403);
   }
+  // Canvas presence uses the same membership checks as edits but neither
+  // reads the document nor advances its revision or writes a history entry.
+  if (route == "canvas") {
+    const auto found = rooms.find(file);
+    const auto visitors = hub_windows.find(root);
+    if (!who.is_guest || found == rooms.end() || visitors == hub_windows.end() ||
+        !found->second.windows.contains(window) || request.value("session", "") != found->second.session)
+      return reply(403);
+    auto& roster = visitors->second;
+    const auto own = roster.find(window);
+    if (own == roster.end() || own->second.session_id != who.session_id || own->second.flow != path) return reply(403);
+    if (!request.contains("canvas") || !request["canvas"].is_object() || a.request->body.size() > 65536)
+      return reply(400);
+    const auto& state = request["canvas"];
+    const auto point = state.value("point", json(nullptr));
+    if (!point.is_null() && (!point.is_array() || point.size() != 2 || !point[0].is_number() || !point[1].is_number()))
+      return reply(400);
+    if (!state.contains("level") || !state["level"].is_string() || !state.contains("selection") ||
+        !state["selection"].is_array())
+      return reply(400);
+    for (const auto& id : state["selection"])
+      if (!id.is_string()) return reply(400);
+    const auto now = Clock::now();
+    own->second.painted = now;
+    own->second.canvas = {{"point", point}, {"level", state["level"]}, {"selection", state["selection"]}};
+    json peers = json::array();
+    for (const auto& [id, w] : roster) {
+      if (!w.online || w.flow != path || w.actor == who.actor || !found->second.windows.contains(id) ||
+          w.canvas.is_null() || now - w.painted > std::chrono::seconds(3) || w.canvas["level"] != state["level"])
+        continue;
+      peers.push_back({{"window", id}, {"name", w.name}, {"color", w.color}, {"canvas", w.canvas}});
+    }
+    return reply(200, {{"peers", peers}});
+  }
   const auto disk = read_flow(file);
   if (disk.empty()) return reply(404);
   auto it = rooms.find(file);
@@ -533,6 +587,7 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
     if (!request.contains("session")) {
       auto header = room.document;
       header.erase("flow");
+      header.erase("board");
       header.erase("variables");
       if (header.contains("overrides")) {
         header["overrides"].erase("variables");
@@ -564,7 +619,23 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
   if (!touch_presence(root, window, who, path)) return reply(403);
   room.windows[window] = Clock::now();
   if (route == "here") return reply(200, {{"version", room.version}, {"windows", room.windows.size()}});
-  if (route == "save") return reply(200, {{"saved", true}});
+  // A pre-fix shared scratchpad could save just an empty name. Repair
+  // it on explicit save only, preserving every qualified station reference.
+  const bool repair = a.gateway.active && request.value("scratchpad", false) && room.document.contains("station") &&
+                      room.document["station"] == json{{"name", ""}};
+  if (route == "save") {
+    if (repair) {
+      auto fixed = room.document;
+      fixed["station"]["name"] = "scratchpad";
+      auto bytes = fixed.dump(2);
+      if (auto failure =
+              write_file(file, bytes, [&] { return hubs::inside(root, path) == at && read_flow(file) == disk; }))
+        return failure;
+      room.document = std::move(fixed);
+      room.bytes = std::move(bytes);
+    }
+    return reply(200, {{"saved", true}});
+  }
   if (route != "steps" || request.at("epoch") != 1 || !request.at("version").is_number_unsigned()) return reply(400);
   if (request.at("version") > room.version) return reply(400);
   const auto base = request.at("version").get<int>();

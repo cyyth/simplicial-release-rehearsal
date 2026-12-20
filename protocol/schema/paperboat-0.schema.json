@@ -1244,6 +1244,19 @@
       "required": ["type", "values"],
       "additionalProperties": false
     },
+    "run.queued": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "run.queued"
+        },
+        "run": {
+          "type": "string"
+        }
+      },
+      "required": ["type", "run"],
+      "additionalProperties": false
+    },
     "run.started": {
       "type": "object",
       "properties": {
@@ -1788,6 +1801,7 @@
             "psf.load",
             "variables.values",
             "variables.patch",
+            "run.queued",
             "run.started",
             "run.progress",
             "run.finished",
@@ -1939,6 +1953,18 @@
           },
           "then": {
             "$ref": "#/$defs/variables.patch"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "run.queued"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/run.queued"
           }
         },
         {

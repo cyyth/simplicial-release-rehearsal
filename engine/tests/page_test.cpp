@@ -1,5 +1,6 @@
 // A session over a Page that isn't the station's own code (page.hpp, paperboat#301): what Paperboat's station host
 // serves for a station's module. The session keeps the protocol; the page answers everything it computes.
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -33,6 +34,7 @@ struct Asked {
   std::vector<std::string> calls;
   json last_run_settings, last_graph, last_analysis;
   bool last_run_paced = true;
+  bool hold = false;
   std::vector<std::string> keys_seen;
   void add(std::string call) {
     std::lock_guard lock(mutex);
@@ -102,6 +104,10 @@ class CannedPage final : public core::Page {
     }
     asked_.add("run");
     emit({{"type", "run.started"}, {"run", id}});
+    {
+      std::unique_lock lock(asked_.mutex);
+      asked_.changed.wait_for(lock, std::chrono::seconds(10), [&] { return !asked_.hold; });
+    }
     emit({{"type", "run.finished"}, {"run", id}, {"status", "done"}});
     return "done";
   }
@@ -278,4 +284,54 @@ TEST_CASE(
   for (const auto& e : std::filesystem::directory_iterator(dir)) entries.push_back(e.path().filename().string());
   CHECK(entries == std::vector<std::string>{"CMakeLists.txt"});
   std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("shared station runs wait in order and a cancelled waiter never enters the page") {
+  struct Shared {
+    Shared() { setenv("PAPERBOAT_STATION_TOKEN", "test", 1); }
+    ~Shared() { unsetenv("PAPERBOAT_STATION_TOKEN"); }
+  } shared;
+  Asked one, two, three;
+  one.hold = true;
+  std::mutex guard;
+  std::condition_variable changed;
+  std::vector<std::string> events;
+  auto listen = [&](std::string prefix) {
+    return [&, prefix](const std::string& text) {
+      auto m = json::parse(text);
+      const auto type = m.value("type", "");
+      if (type.starts_with("run.")) {
+        std::lock_guard lock(guard);
+        events.push_back(prefix + type + m.value("status", ""));
+        changed.notify_all();
+      }
+    };
+  };
+  core::Session a(std::make_unique<CannedPage>(one), listen("a"));
+  core::Session b(std::make_unique<CannedPage>(two), listen("b"));
+  core::Session c(std::make_unique<CannedPage>(three), listen("c"));
+  auto await_event = [&](const std::string& event) {
+    std::unique_lock lock(guard);
+    return changed.wait_for(lock, std::chrono::seconds(5),
+                            [&] { return std::find(events.begin(), events.end(), event) != events.end(); });
+  };
+  const auto run = json{{"type", "graph.run"}, {"graph", {{"nodes", json::array()}}}}.dump();
+  a.on_message(run);
+  REQUIRE(await_event("arun.started"));
+  b.on_message(run);
+  c.on_message(run);
+  REQUIRE(await_event("brun.queued"));
+  REQUIRE(await_event("crun.queued"));
+  b.on_message(R"({"type":"run.cancel"})");
+  REQUIRE(await_event("brun.finishedcancelled"));
+  {
+    std::lock_guard lock(one.mutex);
+    one.hold = false;
+    one.changed.notify_all();
+  }
+  REQUIRE(await_event("crun.finisheddone"));
+  std::lock_guard lock(guard);
+  CHECK(std::find(events.begin(), events.end(), "brun.started") == events.end());
+  CHECK(std::find(events.begin(), events.end(), "arun.finisheddone") <
+        std::find(events.begin(), events.end(), "crun.started"));
 }

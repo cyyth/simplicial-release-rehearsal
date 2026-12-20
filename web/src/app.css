@@ -312,3 +312,14 @@ body.lib-dragging .dialog-scrim:has(.block-library) { opacity: 0; pointer-events
 .mask-refused td { padding: 2px var(--space-2) 2px 0; }
 .param-heading { grid-column: 1 / -1; margin: var(--space-2) 0 0; font-size: var(--size-2xs); font-weight: 500; color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; }
 .param-range { grid-column: 1 / -1; margin: 0; font-size: var(--size-2xs); color: var(--danger-text); }
+
+/* Peers stay attached to the graph through pan and zoom. */
+.flow-peer, .flow-peer * { pointer-events: none; }
+.flow-peer { position: absolute; inset: 0; z-index: 1001; }
+.flow-peer-selection, .flow-peer-wire, .flow-peer-pointer { position: absolute; left: 0; top: 0; }
+.flow-peer-selection { outline-style: solid; border-radius: var(--radius-md); }
+.flow-peer-wire { overflow: visible; opacity: .8; }
+.flow-peer-pointer { width: 9px; height: 9px; transform-origin: 0 0; }
+.flow-peer-pointer::before { content: ""; position: absolute; width: 9px; height: 9px; border-radius: 50%; left: -4.5px; top: -4.5px; background: currentColor; box-shadow: 0 0 0 1px var(--surface); }
+.flow-peer-pointer > span { position: absolute; left: 6px; top: 3px; white-space: nowrap; border: 1px solid; border-radius: var(--radius-sm); background: var(--surface-raised); padding: 1px 5px; font: 600 var(--size-xs) var(--font-sans); }
+@media (prefers-reduced-motion: no-preference) { .flow-peer-pointer { transition: transform 90ms linear; } }

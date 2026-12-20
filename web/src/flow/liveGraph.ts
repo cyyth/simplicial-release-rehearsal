@@ -6,7 +6,9 @@ import type { Graph, GraphEdge, GraphGroup, GraphNode, Overrides, StationFlow } 
 // One step includes the canvas and the definitions its bindings use. Identity is
 // independent of array order and React Flow's transient edge IDs. Two
 // different ports on the same pair of blocks are different wires.
-export type LiveDocument = Pick<StationFlow, "flow" | "variables"> & { variableOverrides?: Overrides["variables"] };
+export type LiveDocument = Pick<StationFlow, "flow" | "variables" | "board"> & {
+  variableOverrides?: Overrides["variables"];
+};
 export type Edit = { before: LiveDocument; after: LiveDocument };
 export const wireId = (e: GraphEdge) => JSON.stringify([e.from, e.to]);
 export const canonical = (x: unknown): string =>
@@ -258,14 +260,31 @@ export function recoveryEdits(before: LiveDocument, after: LiveDocument, linked?
 export function applyEdit({ before, after }: Edit, onto: LiveDocument, strict = true, linked?: Graph): LiveDocument {
   const rename = checkBindings(before, after, linked);
   if (rename && !strict) return renamed(onto, rename.from, rename.to, linked);
-  const { flow: from, variableOverrides: prev, ...oldDefinitions } = before;
-  const { flow: to, variableOverrides: next, ...definitions } = after;
+  const { flow: from, board: oldBoard, variableOverrides: prev, ...oldDefinitions } = before;
+  const { flow: to, board: newBoard, variableOverrides: next, ...definitions } = after;
   const result: LiveDocument = {
     // Flow variables have names but no stable IDs across a rename. Keep
     // their ordered list together, including dependent formulas.
     ...fields(oldDefinitions, definitions, onto, strict),
     flow: applyGraphEdit({ before: from, after: { ...to, groups: from.groups } }, onto.flow, strict),
   };
+  // Cards have stable monitor ids. Preserve independent moves, sizes and
+  // settings when rebasing an arrangement or undoing our own gesture.
+  if (!same(oldBoard, newBoard)) {
+    if (same(oldBoard, onto.board)) {
+      if (newBoard) result.board = newBoard;
+      else delete result.board;
+    } else {
+      if (!oldBoard || !newBoard || !onto.board) conflict();
+      const { instruments: fromCards, ...oldLayout } = oldBoard;
+      const { instruments: toCards, ...nextLayout } = newBoard;
+      const board = fields(oldLayout, nextLayout, onto.board, strict);
+      result.board = {
+        ...board,
+        instruments: patch(fromCards ?? [], toCards ?? [], onto.board.instruments ?? [], (c) => c.block, strict),
+      };
+    }
+  }
   if (!same(from.groups, to.groups)) {
     if (!same(from.groups, onto.flow.groups)) conflict();
     result.flow.groups = to.groups;

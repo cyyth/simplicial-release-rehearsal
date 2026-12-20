@@ -417,6 +417,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   };
   // Whether the project is saved, and unsaved work kept for a reload.
   // (its station by name only: where the station is found is not an edit; a move is marked changed on open, E2)
+  const autoJoin = !!(GUEST && original && file?.hub && file.hub === ws?.hub && !example && !WITHOUT);
   const sharing = useLiveFlow({
     file,
     original,
@@ -431,10 +432,13 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     variables: state.variables,
     starter: state.starter.variables,
     setVariables: (variables) => send({ type: "variables.set", variables }),
-    settings: { overrides: { ...changes.overrides, variables: undefined }, saved, runSettings },
+    board: saved,
+    setBoard,
+    scratchpad: GUEST && state.engine === "scratchpad",
+    settings: { overrides: { ...changes.overrides, variables: undefined }, runSettings },
   });
   const { live: liveFlow } = sharing;
-  const lock = editReason || liveFlow?.lock || "";
+  const lock = editReason || liveFlow?.lock || (autoJoin && !liveFlow ? "Joining the live flow" : "");
   useCanvasSync(state, nodes, edges, setNodes, setEdges, fitFlow, !!liveFlow);
   const localProject = useProject(
     state.engine,
@@ -466,6 +470,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     !!copyTaken.current,
   );
   const project = liveFlow ? { ...localProject, dirty: sharing.dirty } : localProject;
+  // Wait for this file’s initial projection before attaching the connector.
+  // Never publish the previous canvas or an unresolved local recovery as a new edit.
+  useEffect(() => {
+    if (autoJoin && !liveFlow && !editReason && localProject.canJoin()) sharing.join();
+  });
   const { history } = project;
   /** The flow is saved: the browser's old Board layout it took, if any, has found its home. */
   const savedProject = () => {
@@ -1576,9 +1585,14 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                         where={file ? [ws?.name, file.path].filter(Boolean).join(" · ") : "Not saved yet"}
                         dirty={project.dirty}
                         live={!!liveFlow}
+                        room={
+                          liveFlow?.room && file?.hub
+                            ? { hub: file.hub, path: file.path, session: liveFlow.room }
+                            : undefined
+                        }
                         sharing={
                           original && file?.hub && ws?.hub === file.hub && !example && !WITHOUT
-                            ? sharing.control(project)
+                            ? sharing.control(project, autoJoin)
                             : undefined
                         }
                         locked={lock}

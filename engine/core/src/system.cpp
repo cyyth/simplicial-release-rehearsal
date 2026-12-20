@@ -20,6 +20,7 @@
 #include <paperboat/toolkit/model.hpp>
 #include <paperboat/toolkit/number.hpp>
 
+#include "../../toolkit/src/base/series_shared.hpp"
 #include "paperboat/core/executor.hpp"
 #include "paperboat/core/page.hpp"
 #include "paperboat/core/sample.hpp"
@@ -211,17 +212,6 @@ struct Input {
   int32_t interpolation = PB_TABLE_LINEAR;
 };
 
-// A table: its value at t, between its rows as `interpolation` says, its end rows held outside them.
-double table_at(const Input& in, double t) {
-  const auto& ts = in.times;
-  if (ts.empty()) return 0.0;
-  if (!(t > ts.front())) return in.values.front();  // nan-ok: a NaN time reads the first row, the same everywhere
-  if (t >= ts.back()) return in.values.back();
-  const auto k = static_cast<std::size_t>(std::upper_bound(ts.begin(), ts.end(), t) - ts.begin()) - 1;
-  if (in.interpolation == PB_TABLE_HOLD) return in.values[k];
-  return in.values[k] + (t - ts[k]) * (in.values[k + 1] - in.values[k]) / (ts[k + 1] - ts[k]);
-}
-
 pb_host_input_fn host_fn = nullptr;
 void* host_user = nullptr;
 
@@ -233,7 +223,10 @@ class InputBlock final : public tk::Block {
  public:
   InputBlock(const Input& input, int32_t run, int32_t index) : input_(input), run_(run), index_(index) {}
   tk::Values step(const tk::Context& ctx, const tk::Values&) override {
-    return {{"y", input_.kind == Input::Kind::Table ? table_at(input_, ctx.t) : host_input(run_, index_, ctx.t)}};
+    return {{"y", input_.kind == Input::Kind::Table
+                      ? tk::table_at<tk::TableUse::SystemInput>(input_.times, input_.values,
+                                                                input_.interpolation == PB_TABLE_HOLD, ctx.t)
+                      : host_input(run_, index_, ctx.t)}};
   }
   bool stateless() const override { return true; }
   double next_breakpoint(double t) const override {

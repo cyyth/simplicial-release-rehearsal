@@ -884,6 +884,10 @@ export type ServerMsg =
     values: Record<string, number | boolean | string>;
   }
   | {
+    type: "run.queued";
+    run: string;
+  }
+  | {
     type: "run.started";
     run: string;
   }

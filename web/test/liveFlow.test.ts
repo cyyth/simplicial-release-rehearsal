@@ -555,3 +555,27 @@ test("recovery splits a rename from positions only, leaving both edits subject t
   assert.throws(() => recoveryEdits(before, { ...after, variables: [{ name: "changed", value: 71, type: "number" }] }));
   assert.throws(() => recoveryEdits(before, { ...after, flow: { ...after.flow, groups: before.flow.groups } }));
 });
+
+test("Board arrangements merge independent instruments and undo only our own gesture", () => {
+  const layout = (x: number, y: number): LiveDocument => ({
+    flow: graph,
+    board: {
+      columns: 6,
+      instruments: [
+        { block: "a", at: [x, 0] },
+        { block: "b", at: [3, y] },
+      ],
+    },
+  });
+  const before = layout(0, 0),
+    after = layout(1, 0),
+    peer = layout(0, 1);
+  const merged = applyEdit({ before, after }, peer);
+  assert.deepEqual(merged, layout(1, 1));
+  const history = new FlowHistory(topology);
+  history.add({ before, after });
+  history.peer(merged);
+  assert.deepEqual(history.step(merged, false)?.after, peer);
+  assert.deepEqual(history.step(peer, true)?.after, merged);
+  assert.throws(() => applyEdit({ before, after }, layout(2, 0)), /another edit/i);
+});

@@ -1,7 +1,8 @@
 import { DocumentSession, type Ask, type LiveOptions } from "@paperboatlab/collab/session";
 import { useLayoutEffect, useRef, useState } from "react";
-import { askLive, stem, type OpenedFile } from "../hubs.ts";
+import { askLive, GUEST, stem, type OpenedFile } from "../hubs.ts";
 import { WINDOW_ID } from "../presence.ts";
+import { readLayout } from "../board/boardLayout.ts";
 import { applyOverrides, diff } from "../project.ts";
 import type { Notice } from "../projectSession.ts";
 import type { BlockDef, Connectors, Graph, StationFlow, Variables } from "../protocol.ts";
@@ -22,7 +23,7 @@ import {
 import { collapseLinks } from "./pssLinks.ts";
 import { wireRules } from "./wireRules.ts";
 
-type View = { nodes: FlowNode[]; edges: Wire[]; variables: Variables };
+type View = { board?: StationFlow["board"]; nodes: FlowNode[]; edges: Wire[]; variables: Variables };
 type Options = View & {
   file: OpenedFile | null;
   original: StationFlow | null;
@@ -31,6 +32,8 @@ type Options = View & {
   connectors?: Connectors;
   locked: boolean;
   settings: unknown;
+  setBoard: (layout: StationFlow["board"]) => void;
+  scratchpad: boolean;
   starter: Variables;
   setVariables: (variables: Variables) => void;
   setNodes: (nodes: FlowNode[]) => void;
@@ -40,17 +43,17 @@ type Draft = { base: LiveDocument | Graph; document: StationFlow };
 const changedDraft = "The file changed since this draft. Download the draft to keep both.";
 const asGraph = (view: Pick<View, "nodes" | "edges">) => toFlow(view.nodes, withoutLooseWires(view.nodes, view.edges));
 
-function shared({ flow, variables, overrides }: StationFlow): LiveDocument {
-  return { flow, variables, variableOverrides: overrides?.variables };
+function shared({ flow, variables, overrides, board }: StationFlow): LiveDocument {
+  return { flow, variables, board, variableOverrides: overrides?.variables };
 }
 
-function header({ flow: _flow, variables: _variables, overrides, ...rest }: StationFlow) {
+function header({ board: _board, flow: _flow, variables: _variables, overrides, ...rest }: StationFlow) {
   const { variables: _vars, ...other } = overrides ?? {};
   return Object.keys(other).length ? { ...rest, overrides: other } : rest;
 }
 
-function documentOf(original: StationFlow, { flow, variables, variableOverrides }: LiveDocument): StationFlow {
-  const result = { ...original, flow, variables };
+function documentOf(original: StationFlow, { flow, variables, board, variableOverrides }: LiveDocument): StationFlow {
+  const result = { ...original, flow, variables, board };
   if (!same(original.overrides?.variables, variableOverrides)) {
     result.overrides = { ...original.overrides, variables: variableOverrides };
     if (!variableOverrides && !Object.keys(result.overrides).some((k) => k !== "variables")) delete result.overrides;
@@ -118,11 +121,11 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   const settings = canonical(o.settings);
   let view: View = o;
   const starter = { station: null, variables: o.starter };
-  const asView = (flow: Graph, variables: Variables): LiveDocument => {
+  const asView = (flow: Graph, variables: Variables, board: View["board"]): LiveDocument => {
     const { own, overrides } = diff(starter, { station: null, variables });
-    return { flow: collapseLinks(flow), variables: own, variableOverrides: overrides.variables };
+    return { board, flow: collapseLinks(flow), variables: own, variableOverrides: overrides.variables };
   };
-  let previous = asView(initial, o.variables);
+  let previous = asView(initial, o.variables, o.board);
   let alive = true,
     joined = "",
     failure = "",
@@ -192,6 +195,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
         {
           ...body,
           route,
+          ...(route === "save" && o.scratchpad ? { scratchpad: true } : {}),
           ...(route === "leave" && closing ? { closing: true } : {}),
           ...(joined ? { session: joined } : { header: header(original), expected: session.recovery && opened }),
         },
@@ -269,10 +273,12 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
 
   function paint(g: LiveDocument) {
     if (!alive) return;
+    if (g.board !== undefined && !readLayout(g.board)) throw Error("Invalid Board layout. Reopen this flow.");
     const next = expanded(g.flow);
     const station = applyOverrides(starter, { variables: g.variableOverrides }, null, "");
     const variables = [...station.variables, ...(g.variables ?? [])];
-    previous = asView(asGraph(next), variables);
+    previous = asView(asGraph(next), variables, g.board);
+    if (!same(g.board, view.board)) o.setBoard(g.board);
     if (!same(variables, view.variables)) o.setVariables(variables);
     o.setNodes(selected(next.nodes, view.nodes));
     o.setEdges(selected(next.edges, view.edges));
@@ -349,6 +355,9 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
 
   return {
     file: o.file,
+    get room() {
+      return GUEST && alive && joined && hub && session.status().joined && !session.status().away ? joined : undefined;
+    },
     settings,
     history,
     stop,
@@ -384,7 +393,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       return (
         failure ||
         why ||
-        `The Flow canvas and variables save live. ${windows} connected window${windows === 1 ? "" : "s"}.`
+        `The Flow canvas, variables and Board save live. ${windows} connected window${windows === 1 ? "" : "s"}.`
       );
     },
     discard: () => {
@@ -395,7 +404,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       view = next;
       if (!alive || session.recovery || dragging()) return;
       resume();
-      const current = asView(asGraph(next), next.variables);
+      const current = asView(asGraph(next), next.variables, next.board);
       if (same(previous, current)) return;
       try {
         const before = session.state;
@@ -458,7 +467,7 @@ export function useLiveFlow(o: Options) {
   );
   useLayoutEffect(() => {
     live?.update(o);
-  }, [live, o.nodes, o.edges, o.variables]);
+  }, [live, o.nodes, o.edges, o.variables, o.board]);
   // The kit stops a window when a different server answers. Its Reload
   // must open the right hub and file before offering this tab's draft.
   useLayoutEffect(() => {
@@ -480,14 +489,21 @@ export function useLiveFlow(o: Options) {
       }
     };
   }, [live, o.file]);
+  function join() {
+    if (o.original && o.file?.hub && !current.current) {
+      current.current = start(o, o.original, key, () => refresh((n) => n + 1));
+      refresh((n) => n + 1);
+    }
+  }
   const step = (redo: boolean) => {
     if (!o.locked) live?.step(redo);
   };
 
   return {
     live,
+    join,
     dirty: live?.dirty || !!otherChanges,
-    control(project: { canJoin: () => boolean; tell: (notice: Notice) => void }) {
+    control(project: { canJoin: () => boolean; tell: (notice: Notice) => void }, automatic = false) {
       const close = { label: "Close" };
       if (live)
         return {
@@ -516,6 +532,17 @@ export function useLiveFlow(o: Options) {
             });
           },
         };
+      if (automatic)
+        return {
+          label: "Joining…",
+          title: "Waiting for the shared flow to finish opening",
+          click: () =>
+            project.tell({
+              title: "Joining the flow",
+              text: ["The saved flow connects automatically. Save a copy first if you have local changes."],
+              actions: [close],
+            }),
+        };
       return {
         label: storedDraft(key) ? "Recover live draft" : "Edit live",
         title: "Share the Flow canvas and variables with other windows. Changes save automatically.",
@@ -526,10 +553,7 @@ export function useLiveFlow(o: Options) {
               text: ["Save this flow and stop any run before joining."],
               actions: [close],
             });
-          if (o.original && o.file?.hub && !current.current) {
-            current.current = start(o, o.original, key, () => refresh((n) => n + 1));
-            refresh((n) => n + 1);
-          }
+          join();
         },
       };
     },

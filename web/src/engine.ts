@@ -33,6 +33,7 @@ export type RunState = {
   id: string;
   progress: number;
   status: "running" | RunStatus;
+  waiting?: boolean;
   startedAt?: number;
   simTime?: number;
   /** The speed the run took during it (run.speed, #219); absent: the one it started with. */
@@ -416,6 +417,7 @@ const handlers: { [K in Action["type"]]?: (s: EngineState, m: Extract<Action, { 
         : s.run;
     return { ...s, entities, run };
   },
+  "run.queued": (s, m) => ({ ...s, run: { id: m.run, progress: 0, status: "running", waiting: true } }),
   "run.started": (s, m) => {
     s.sceneHistory.reset(s.entities);
     return {
@@ -445,7 +447,14 @@ const handlers: { [K in Action["type"]]?: (s: EngineState, m: Extract<Action, { 
     return s.run?.id === m.run
       ? {
           ...s,
-          run: { ...s.run, status: m.status, integrated: m.integrated, error: m.error, results: m.results },
+          run: {
+            ...s.run,
+            waiting: undefined,
+            status: m.status,
+            integrated: m.integrated,
+            error: m.error,
+            results: m.results,
+          },
           active: [],
           queued: [],
         }

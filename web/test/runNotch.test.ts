@@ -84,3 +84,15 @@ test("a failed run's replay: the playhead and the line take the place of its err
   assert.equal(failureShown(run("failed", 0.5), true, null), false, "a new run is running");
   assert.equal(failureShown(run("done", 1), false, null), false);
 });
+
+test("a station reservation can be cancelled before the run starts", async () => {
+  const { initial, reduce } = await import("../src/engine.ts");
+  const waiting = reduce(initial, { type: "run.queued", run: "next" });
+  assert.equal(waiting.run?.waiting, true);
+  const cancel = reduce(waiting, { type: "run.finished", run: "next", status: "cancelled" });
+  assert.equal(cancel.run?.status, "cancelled");
+  assert.ok(!cancel.run?.waiting);
+  const running = reduce(waiting, { type: "run.started", run: "next" });
+  assert.ok(!running.run?.waiting);
+  assert.equal(running.run?.status, "running");
+});

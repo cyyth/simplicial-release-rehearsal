@@ -187,7 +187,13 @@ export function RunNotch(p: RunNotchProps) {
     if (!more) setSpeedInMore(!!inline && getComputedStyle(inline).display === "none");
     setMore(!more);
   };
-  const status = p.running ? "running" : failed ? (p.failed ?? "failed") : (p.run?.status ?? "");
+  const status = p.running
+    ? p.run?.waiting
+      ? "queued"
+      : "running"
+    : failed
+      ? (p.failed ?? "failed")
+      : (p.run?.status ?? "");
   // the player's speed: the replay's once one is on the timeline, else the run's (in a narrow notch, under ⋯)
   const speed = timeline ? (
     <Select
@@ -226,8 +232,14 @@ export function RunNotch(p: RunNotchProps) {
         {/* Esc closes the notch while it is open (the kit handles it); only a closed notch leaves Esc to stop a run */}
         <span className="run-player" data-own-keys>
           {p.running ? (
-            <Key kind="primary" icon="debug-stop" aria-label="Stop" title="Stop the run (Esc)" onClick={p.onCancel}>
-              <span className="run-word">Stop</span>
+            <Key
+              kind="primary"
+              icon="debug-stop"
+              aria-label={p.run?.waiting ? "Cancel queued run" : "Stop"}
+              title={p.run?.waiting ? "Cancel queued run (Esc)" : "Stop the run (Esc)"}
+              onClick={p.onCancel}
+            >
+              <span className="run-word">{p.run?.waiting ? "Queued · Cancel" : "Stop"}</span>
             </Key>
           ) : (
             <Key

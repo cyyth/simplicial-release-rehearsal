@@ -6,12 +6,23 @@
 
 #include <paperboat/toolkit/series_data.hpp>
 
-#include "../../../toolkit/src/base/series_shared.hpp"
-
 namespace probes {
 namespace {
 
 namespace tk = paperboat::toolkit;
+
+double sample_at(const std::vector<double>& times, const std::vector<double>& values, bool hold, double t) {
+  if (times.empty()) return 0.0;
+  const auto right = std::upper_bound(times.begin(), times.end(), t);
+  if (right == times.begin()) return values.front();
+  const std::size_t left_index = static_cast<std::size_t>(right - times.begin() - 1);
+  if (right == times.end() || hold) return values[left_index];
+  const std::size_t right_index = left_index + 1;
+  const double span = times[right_index] - times[left_index];
+  if (span == 0.0) return values[right_index];
+  const double fraction = (t - times[left_index]) / span;
+  return values[left_index] + fraction * (values[right_index] - values[left_index]);
+}
 
 class Probe final : public paperboat::Block, public tk::SeriesSource {
  public:
@@ -19,7 +30,7 @@ class Probe final : public paperboat::Block, public tk::SeriesSource {
     std::vector<double> first_column;
     first_column.reserve(data_.times.size());
     for (std::size_t row = 0; row < data_.times.size(); ++row) first_column.push_back(data_.values[row * 2]);
-    return {{"y", tk::table_at<tk::TableUse::Series>(data_.times, first_column, data_.hold, ctx.t)}};
+    return {{"y", sample_at(data_.times, first_column, data_.hold, ctx.t)}};
   }
   bool stateless() const override { return true; }
   double next_breakpoint(double t) const override {

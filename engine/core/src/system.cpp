@@ -1098,7 +1098,7 @@ int32_t pb_page_run(int32_t page, const char* id, size_t id_size, const char* gr
       if (page_records && count > 0) page_records(page_user, r.handle, count);
     };
     const std::string status =
-        p.page->run(run_id, g, st, vars, set, emit, records, live, stop.get_token(), std::move(series));
+        p.page->run_with_data(run_id, g, st, vars, set, emit, records, live, stop.get_token(), std::move(series));
     if (status == "done") return PB_OK;
     if (status == "cancelled") return PB_CANCELLED;
     throw Refused{PB_E_FAILED, r.error.empty() ? "the run " + status : r.error};

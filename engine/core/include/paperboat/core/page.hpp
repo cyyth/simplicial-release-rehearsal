@@ -113,7 +113,13 @@ class Page {
   // those during a run (Paperboat's station host gives a run its own module instance).
   virtual std::string run(const std::string& id, const json& graph, const json& station, const json& variables,
                           const json& settings, const Emit& emit, const Records& records, const LiveRun& live,
-                          const std::stop_token& stop, std::vector<SeriesInput> series = {}) = 0;
+                          const std::stop_token& stop) = 0;
+  // ABI 3 modules may have page-scoped data staged by pb_page_data. Existing Page implementations keep the original
+  // run() override contract; pages that execute the native run core override this extension to consume that batch.
+  virtual std::string run_with_data(const std::string& id, const json& graph, const json& station,
+                                    const json& variables, const json& settings, const Emit& emit,
+                                    const Records& records, const LiveRun& live, const std::stop_token& stop,
+                                    std::vector<SeriesInput> series);
 };
 
 // A station's own page: everything computed here, by the station's code in this process. One per session: it keeps

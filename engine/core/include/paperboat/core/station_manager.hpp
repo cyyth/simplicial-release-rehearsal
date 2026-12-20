@@ -165,7 +165,7 @@ class StationManager {
   static std::filesystem::path start_record_path(int pid);
   static void write_start_record(StartingStation& station);  // stamps updated_at_ms
   // A Python or Julia host reports its runtime lifecycle through the same status record the page polls.
-  static bool update_start_stage(int port, std::string_view stage);
+  static bool update_start_stage(int port, std::string_view stage, int pid);
   static void remove_start_record(int pid);
   static std::vector<StartingStation> list_starting_stations();
   // `paperboat status --json` and the web host's /__paperboat/status: every station starting or

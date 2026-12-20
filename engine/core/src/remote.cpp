@@ -364,6 +364,17 @@ bool read_all_by(int fd, char* out, std::size_t n, Clock::time_point deadline) {
   return read_all(fd, out, n, [&] { return Clock::now() > deadline; });
 }
 
+bool read_line_by(int fd, std::string& line, Clock::time_point deadline) {
+  line.clear();
+  for (char c;;) {
+    if (!read_all_by(fd, &c, 1, deadline)) return false;
+    if (c == '\n') return true;
+    line += c;
+  }
+}
+
+json parse_control_line(const std::string& line) { return json::parse(line, nullptr, false); }
+
 // paperboatd, started as the CLI starts it when nobody listens.
 int open_control() {
   const fs::path sock = control_socket();
@@ -393,6 +404,116 @@ int open_control() {
   }
   throw std::runtime_error("paperboatd did not start; see " + (sock.parent_path() / "paperboatd.log").string());
 }
+
+// A start's progress uses its own subscription connection. The lease connection must stay un-subscribed:
+// paperboatd broadcasts to every subscriber, and drops a blocked subscriber together with its leases.
+class StartupEvents {
+ public:
+  StartupEvents(int port, int start_pid, std::string runtime)
+      : port_(port), start_pid_(start_pid), runtime_(std::move(runtime)) {
+    try {
+      fd_ = connect_unix(control_socket());  // the lease connection already started paperboatd if needed
+      if (fd_ < 0 || !write_all(fd_, R"({"id":1,"op":"subscribe"})"
+                                     "\n")) {
+        close();
+        return;
+      }
+      const auto deadline = Clock::now() + 1s;  // progress is optional; do not hold up the acquire
+      for (std::string line; read_line_by(fd_, line, deadline);) {
+        const json message = parse_control_line(line);
+        if (message.is_object() && message.contains("event")) event(message);
+        if (!message.is_object() || message.value("id", -1LL) != 1) continue;
+        if (!message.value("ok", false)) {
+          close();
+          return;
+        }
+        reader_ = std::jthread([this](std::stop_token stop) { read_events(stop); });
+        return;
+      }
+      close();
+    } catch (...) {
+      close();
+    }
+  }
+
+  ~StartupEvents() { stop(); }
+  StartupEvents(const StartupEvents&) = delete;
+  StartupEvents& operator=(const StartupEvents&) = delete;
+
+  void stop() {
+    if (reader_.joinable()) {
+      reader_.request_stop();
+      reader_.join();
+    }
+    close();
+  }
+
+ private:
+  void close() {
+    if (fd_ >= 0) ::close(fd_);
+    fd_ = -1;
+  }
+
+  void event(const json& message) const {
+    if (start_pid_ <= 0) return;
+    if (!message.is_object() || !message.value("event", json()).is_string()) return;
+    const std::string name = message["event"];
+    if (name == "engine.starting" && message.value("engine", "") == "podman") {
+      StationManager::update_start_stage(port_, "podman", start_pid_);
+      return;
+    }
+    if (name == "engine.started" && message.value("engine", "") == "podman") {
+      StationManager::update_start_stage(port_, "runtime:" + runtime_, start_pid_);
+      return;
+    }
+    const std::string id = message.value("runtime", "");
+    if (name == "runtime.pulling" && (id == runtime_ || id.starts_with(runtime_ + "@"))) {
+      StationManager::update_start_stage(port_, "runtime:" + id, start_pid_);
+    } else if (name == "runtime.started" && (id == runtime_ || id.starts_with(runtime_ + "@"))) {
+      StationManager::update_start_stage(port_, "connecting", start_pid_);
+    }
+  }
+
+  void read_events(std::stop_token stop) {
+    std::string pending;
+    for (;;) {
+      const bool stopping = stop.stop_requested();
+      pollfd ready{fd_, POLLIN, 0};
+      const int status = ::poll(&ready, 1, stopping ? 0 : 200);
+      if (status < 0) {
+        if (errno == EINTR) continue;
+        return;
+      }
+      if (status == 0) {
+        if (stopping) return;  // drain events sent before the acquire reply, then close the bounded subscriber
+        continue;
+      }
+      char chunk[4096];
+      const ssize_t count = ::recv(fd_, chunk, sizeof chunk, 0);
+      if (count <= 0) return;
+      pending.append(chunk, static_cast<std::size_t>(count));
+      if (pending.size() > 1024 * 1024) return;
+      for (std::size_t at; (at = pending.find('\n')) != std::string::npos;) {
+        const std::string line = pending.substr(0, at);
+        pending.erase(0, at + 1);
+        const json message = parse_control_line(line);
+        if (message.is_object() && message.contains("event")) {
+          try {
+            event(message);
+          } catch (...) {
+            // Progress is optional. A malformed or unavailable notice cannot fail a runtime start.
+          }
+        }
+      }
+    }
+  }
+
+  int port_;
+  int start_pid_;
+  std::string runtime_;
+  int fd_ = -1;
+  std::jthread reader_;
+};
 
 }  // namespace
 
@@ -505,49 +626,6 @@ struct RemoteRuntime::State {
   json lease;
   std::string body;  // the last frame read, as sent
 
-  void event(const json& message) {
-    if (!message.is_object() || !message.contains("event") || !message["event"].is_string()) return;
-    const std::string name = message["event"];
-    if (name == "engine.starting") {
-      StationManager::update_start_stage(port, "podman");
-      return;
-    }
-    if (name == "engine.started") {
-      StationManager::update_start_stage(port, "runtime:" + runtime);
-      return;
-    }
-    const std::string id = message.value("runtime", "");
-    if (name == "runtime.pulling" && (id == runtime || id.starts_with(runtime + "@"))) {
-      StationManager::update_start_stage(port, "runtime:" + id);
-    } else if (name == "runtime.started" && (id == runtime || id.starts_with(runtime + "@"))) {
-      StationManager::update_start_stage(port, "connecting");
-    }
-  }
-
-  // The host subscribes on its lease connection before acquire. That way the station's existing
-  // status record can follow the same engine events the running station later passes to the page.
-  void subscribe() {
-    const long long id = next_id++;
-    if (!write_all(control, json{{"id", id}, {"op", "subscribe"}}.dump() + "\n"))
-      throw std::runtime_error("paperboatd went away");
-    std::string line;
-    const auto deadline = Clock::now() + 5s;
-    for (char c;;) {
-      if (!read_all_by(control, &c, 1, deadline)) throw std::runtime_error("paperboatd did not subscribe");
-      if (c != '\n') {
-        line += c;
-        continue;
-      }
-      const json message = json::parse(line, nullptr, false);
-      line.clear();
-      if (message.is_object() && message.contains("event")) event(message);
-      if (message.is_object() && message.value("id", -1LL) == id) {
-        if (!message.value("ok", false)) throw std::runtime_error("paperboatd refused event subscription");
-        return;
-      }
-    }
-  }
-
   // acquire may pull the image: 30 minutes by default
   json control_call(const std::string& op, const json& args, std::chrono::seconds wait = 30min) {
     const long long id = next_id++;
@@ -555,15 +633,9 @@ struct RemoteRuntime::State {
       throw std::runtime_error("paperboatd went away");
     std::string line;
     const auto deadline = Clock::now() + wait;
-    for (char c;;) {
-      if (!read_all_by(control, &c, 1, deadline)) throw std::runtime_error("paperboatd went away");
-      if (c != '\n') {
-        line += c;
-        continue;
-      }
-      const json m = json::parse(line, nullptr, false);
-      line.clear();
-      if (m.is_object() && m.contains("event")) event(m);
+    for (;;) {
+      if (!read_line_by(control, line, deadline)) throw std::runtime_error("paperboatd went away");
+      const json m = parse_control_line(line);
       if (!m.is_object() || m.value("id", -1LL) != id) continue;  // an event
       if (!m.value("ok", false)) throw std::runtime_error("paperboatd: " + m.value("error", "refused " + op));
       return m["result"];
@@ -601,7 +673,15 @@ struct RemoteRuntime::State {
   Def start() {
     close_all();
     control = open_control();
-    subscribe();
+    int start_pid = 0;
+    if (port > 0) {
+      const auto starting = StationManager::list_starting_stations();
+      const auto found = std::ranges::find_if(starting.rbegin(), starting.rend(), [&](const StartingStation& station) {
+        return station.port == port && station.state == "starting";
+      });
+      if (found != starting.rend()) start_pid = found->pid;
+    }
+    StartupEvents events(port, start_pid, runtime);
     std::cerr << "starting the " << runtime << " runtime…" << std::endl;
     json args = {{"runtime", runtime},
                  {"mode", "station"},
@@ -611,6 +691,7 @@ struct RemoteRuntime::State {
     // an older paperboatd ignores it, and only its containers mount the project read-only)
     if (examples::inside(project)) args["readonly"] = true;
     lease = control_call("acquire", args);
+    events.stop();
     const fs::path path = fs::path(lease.value("ipc", "")) / "runtime.sock";
     for (const auto until = Clock::now() + 5min; (sock = connect_unix(path)) < 0;) {  // the image may still be pulling
       if (Clock::now() > until) throw std::runtime_error(runtime + " did not start (" + path.string() + ")");

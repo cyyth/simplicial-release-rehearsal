@@ -36,6 +36,7 @@ import { useWorkflow } from "./state/page.tsx";
  *  `guard`, `settled`: unsaved work first; `openIn`: open a flow or a station here; `example`: the window is an
  *  example's; `active`: the file open here; `notes`, `failed`: say it, or an error, as a toast. */
 export function useHubFiles({
+  sharedView,
   people,
   ws,
   recent,
@@ -48,6 +49,7 @@ export function useHubFiles({
   notes,
   failed,
 }: {
+  sharedView?: import("@paperboatlab/ui/workspace").SharedHub;
   people: Readonly<Record<string, readonly FilePerson[]>>;
   ws: Served["workspace"];
   recent: RecentEntry[];
@@ -85,7 +87,14 @@ export function useHubFiles({
     before: settled,
     failed: (e, p) => failed("simplicial.msg.not-opened", e, { name: baseName(p) }),
   });
-  const openHubFile = (p: string, how?: { explicit?: boolean }) => !!root && preview.open(p, how);
+  const openHubFile = (p: string, how?: { explicit?: boolean }) => {
+    const url = sharedView?.destination(p);
+    if (url) {
+      guard(() => location.assign(url));
+      return false;
+    }
+    return !!root && preview.open(p, how);
+  };
   const makeFrom = (paths: string[]) => {
     setFly(false);
     setMaking(paths);
@@ -109,15 +118,17 @@ export function useHubFiles({
       makeItem(paths, () => makeFrom(paths)),
     ];
   };
-  const appLabels = Object.fromEntries(apps.map((a) => [a.name, a.label]));
+  const appLabels = sharedView?.labels ?? Object.fromEntries(apps.map((a) => [a.name, a.label]));
   return {
     /** The flyout is open. */
     fly,
+    openHubFile,
     previewWindow: preview.window,
     /** The well's Files key. */
     showFiles: () => setFly((o) => !o),
     /** Switch app… (Alt A). */
     openSwitcher: () => {
+      if (sharedView) return setSwitcher(sharedView.targets);
       if (ws) void listSessions().then((s) => setSwitcher(switchItems(s, recent, ws.root, "simplicial")));
     },
     chosenFiles,
@@ -153,6 +164,7 @@ export function useHubFiles({
           }}
           onApp={(it) => {
             setSwitcher(null);
+            if (sharedView) return guard(() => location.assign(it.url));
             void openPage(
               { app: it.app, label: appLabels[it.app] ?? it.app, file: it.file },
               async () => ({ url: it.url }),

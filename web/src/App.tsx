@@ -179,6 +179,7 @@ import {
 } from "./flowNotices.ts";
 import { useWorkspace } from "./workspace.ts";
 import { GUEST, APP_BASE, HUB_BASE } from "./hubs.ts";
+import { useSharedHub, HubPeople } from "@paperboatlab/ui/workspace";
 import { People } from "./People.tsx";
 import { useHubPresence, filePeopleMap } from "./presence.ts";
 import { useHubFiles } from "./hubFiles.tsx";
@@ -1037,22 +1038,34 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   // the hub's files (the well's Files key: the kit's flyout over the bay) and its other apps (Switch app…, Alt A),
   // paperboat-ui#129: hubFiles.tsx
   const hub = ws?.hub;
+  const sharedView = useSharedHub(GUEST ? "simplicial" : undefined, file?.path ?? null);
   const people = useHubPresence({ hub, flow: hub && file?.hub === hub ? file.path : null });
   const filePeople = useMemo(() => filePeopleMap(people), [people]);
-  const { fly, showFiles, openSwitcher, chosenFiles, makeFrom, appLabels, flyout, previewWindow, switcherDialog } =
-    useHubFiles({
-      people: filePeople,
-      ws,
-      recent,
-      shared,
-      guard,
-      settled,
-      openIn,
-      example,
-      active: file?.path,
-      notes,
-      failed,
-    });
+  const {
+    fly,
+    showFiles,
+    openHubFile,
+    openSwitcher,
+    chosenFiles,
+    makeFrom,
+    appLabels,
+    flyout,
+    previewWindow,
+    switcherDialog,
+  } = useHubFiles({
+    sharedView,
+    people: sharedView?.files ?? filePeople,
+    ws,
+    recent,
+    shared,
+    guard,
+    settled,
+    openIn,
+    example,
+    active: file?.path,
+    notes,
+    failed,
+  });
 
   const picked = nodes.some((n) => n.selected && !(isBlock(n) && n.data.def.linked));
   // the File menu is the kit's (the same in every app); the rest is Simplicial's own
@@ -1183,7 +1196,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           index: e.index ?? undefined,
         }),
     ),
-    ...(GUEST ? [] : hubCommands({ onFiles: showFiles, onSwitch: openSwitcher })).map((c) => ({
+    ...(GUEST && !sharedView ? [] : hubCommands({ onFiles: showFiles, onSwitch: openSwitcher })).map((c) => ({
       ...c,
       enabled: !!ws,
       why: "no folder open",
@@ -1357,7 +1370,13 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           <ServerGone app="Simplicial" url={URL_ ? [PAGE_SERVER, URL_] : PAGE_SERVER} />
         </HelpScope>
         <Bar
-          people={hub && <People people={people} open={(path) => guard(() => void openIn({ hub }, path))} />}
+          people={
+            sharedView ? (
+              <HubPeople hub={sharedView} open={(p) => openHubFile(p, { explicit: true })} />
+            ) : (
+              hub && <People people={people} open={(path) => guard(() => void openIn({ hub }, path))} />
+            )
+          }
           booted={booted}
           commands={commands}
           well={

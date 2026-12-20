@@ -88,6 +88,9 @@ struct LiveRun {
   VariablesNow tune = nullptr;
   SpeedNow speed = nullptr;
   bool paced = true;  // false: never paced in real time, whatever the settings (a headless --run)
+  // Optional host callback: report metadata from the bytes consumed by this run, before run() returns. The callback
+  // copies only the metadata; the host retains no pointer and the results writer does not reopen the source file.
+  std::function<void(const RunDataSource&)> report_source = nullptr;
 };
 
 class Page {

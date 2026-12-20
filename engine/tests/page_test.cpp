@@ -17,12 +17,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <paperboat/pbr/results.hpp>
+
 #include "paperboat/core/page.hpp"
 #include "paperboat/core/server.hpp"
 #include "received.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 namespace core = paperboat::core;
+namespace pbr = paperboat::pbr;
 using json = nlohmann::json;
 
 namespace {
@@ -36,6 +39,8 @@ struct Asked {
   bool last_run_paced = true;
   bool hold = false;
   std::vector<std::string> keys_seen;
+  std::vector<core::RunDataSource> run_sources;
+  std::string run_status = "done";
   void add(std::string call) {
     std::lock_guard lock(mutex);
     calls.push_back(std::move(call));
@@ -94,22 +99,28 @@ class CannedPage final : public core::Page {
   std::string run(const std::string& id, const json& graph, const json&, const json&, const json& settings,
                   const core::Emit& emit, const core::Records&, const core::LiveRun& live,
                   const std::stop_token&) override {
+    std::vector<core::RunDataSource> sources;
+    std::string status;
     {
       std::lock_guard lock(asked_.mutex);
       asked_.last_graph = graph;
       asked_.last_run_settings = settings;
       asked_.last_run_paced = live.paced;
+      sources = asked_.run_sources;
+      status = asked_.run_status;
       if (live.keys)
         for (const auto& k : live.keys()) asked_.keys_seen.push_back(k);
     }
     asked_.add("run");
     emit({{"type", "run.started"}, {"run", id}});
+    if (live.report_source)
+      for (const auto& source : sources) live.report_source(source);
     {
       std::unique_lock lock(asked_.mutex);
       asked_.changed.wait_for(lock, std::chrono::seconds(10), [&] { return !asked_.hold; });
     }
-    emit({{"type", "run.finished"}, {"run", id}, {"status", "done"}});
-    return "done";
+    emit({{"type", "run.finished"}, {"run", id}, {"status", status}});
+    return status;
   }
 
  private:
@@ -118,6 +129,76 @@ class CannedPage final : public core::Page {
 };
 
 }  // namespace
+
+TEST_CASE("interactive and headless Page runs persist host-reported data sources") {
+  struct ScopedHome {
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        ("pb-page-data-source-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const char* previous = std::getenv("PAPERBOAT_HOME");
+    std::string saved = previous ? previous : "";
+    ScopedHome() {
+      std::filesystem::remove_all(path);
+      setenv("PAPERBOAT_HOME", path.c_str(), 1);
+    }
+    ~ScopedHome() {
+      if (previous) setenv("PAPERBOAT_HOME", saved.c_str(), 1);
+      else unsetenv("PAPERBOAT_HOME");
+      std::filesystem::remove_all(path);
+    }
+  } scoped_home;
+  const auto& home = scoped_home.path;
+
+  const auto source = [](std::string path, const std::string& bytes) {
+    return core::RunDataSource{
+        .path = std::move(path), .bytes = bytes.size(), .sha256 = "sha256:" + pbr::sha256_hex(bytes)};
+  };
+  const auto result_for = [&](const std::string& path) {
+    const auto spool = home / "cache" / "simplicial" / "runs";
+    if (!std::filesystem::is_directory(spool)) return std::filesystem::path();
+    for (const auto& entry : std::filesystem::directory_iterator(spool)) {
+      if (!entry.path().filename().string().ends_with(".pbr")) continue;
+      const auto results = pbr::Results::open(entry.path());
+      if (const auto* sources = results.manifest().find("source"))
+        for (const auto& item : sources->items())
+          if (item.string_or("path") == path && item.string_or("role") == "data") return entry.path();
+    }
+    return std::filesystem::path();
+  };
+
+  Asked interactive;
+  interactive.run_sources = {source("interactive/series.pbr", "interactive bytes")};
+  std::vector<json> sent;
+  std::mutex mutex;
+  std::condition_variable got;
+  {
+    core::Session session(std::make_unique<CannedPage>(interactive), [&](const std::string& text) {
+      std::lock_guard lock(mutex);
+      receive(sent, text);
+      got.notify_all();
+    });
+    session.on_message(json({{"type", "graph.run"}, {"graph", {{"nodes", json::array()}}}}).dump());
+    std::unique_lock lock(mutex);
+    REQUIRE(got.wait_for(lock, std::chrono::seconds(10), [&] {
+      return std::ranges::any_of(sent, [](const json& message) { return message.value("type", "") == "run.finished"; });
+    }));
+  }
+  const auto interactive_result = result_for("interactive/series.pbr");
+  REQUIRE_FALSE(interactive_result.empty());
+  const auto interactive_file = pbr::Results::open(interactive_result);
+  CHECK(interactive_file.manifest().at("results").at("run").at("status").as_string() == "finished");
+
+  Asked headless;
+  headless.run_sources = {source("headless/series.pbr", "headless bytes")};
+  CannedPage page(headless);
+  std::ostringstream out;
+  CHECK(core::run_starter(page, out) == "done");
+  const auto headless_result = result_for("headless/series.pbr");
+  REQUIRE_FALSE(headless_result.empty());
+  const auto headless_file = pbr::Results::open(headless_result);
+  CHECK(headless_file.manifest().at("results").at("run").at("status").as_string() == "finished");
+  CHECK_FALSE(headless_file.manifest().at("source").items().empty());
+}
 
 TEST_CASE(
     "a session over another page: the handshake, a station's show, analyses and runs come from the page (paperboat#301)") {

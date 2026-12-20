@@ -377,7 +377,12 @@ std::string run_starter(Page& page, std::ostream& out, const std::vector<std::pa
   })
                                : Records(nullptr);
   if (!page.initial_flow.empty()) graph["flow_dir"] = page.initial_flow.parent_path().generic_string();
-  auto status = page.run("run-1", graph, station_objects, variables, settings, emit, sink, {.paced = false}, {});
+  const LiveRun live{
+      .paced = false,
+      .report_source = results ? std::function<void(const RunDataSource&)>(
+                                     [&results](const RunDataSource& source) { results->add_source(source); })
+                               : nullptr};
+  auto status = page.run("run-1", graph, station_objects, variables, settings, emit, sink, live, {});
   out.flush();  // a host may end the process right after (the Python bindings do)
   if (results && !results->error().empty()) {
     std::cerr << "error: this run's results are not kept: " << results->error() << '\n';

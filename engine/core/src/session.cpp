@@ -547,8 +547,15 @@ void Session::State::Messages::graph_run(const json& msg) {
       as_messages(samples);
     })
                                  : Records(nullptr);
-    s.page->run(id, graph, station, variables, settings, emit, sink,
-                {.keys = keys_now, .tune = tune_now, .speed = speed_now}, stop);
+    const LiveRun live{
+        .keys = keys_now,
+        .tune = tune_now,
+        .speed = speed_now,
+        .paced = true,
+        .report_source = results ? std::function<void(const RunDataSource&)>(
+                                       [results](const RunDataSource& source) { results->add_source(source); })
+                                 : nullptr};
+    s.page->run(id, graph, station, variables, settings, emit, sink, live, stop);
   });
 }
 

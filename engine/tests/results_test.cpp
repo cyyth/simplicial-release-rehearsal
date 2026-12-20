@@ -114,7 +114,67 @@ std::optional<std::int64_t> seed_of(const pbr::Results& r, const std::string& no
   return std::nullopt;
 }
 
+const pbr::Value* data_source(const pbr::Results& r, const std::string& path) {
+  if (const auto* sources = r.manifest().find("source"))
+    for (const auto& source : sources->items())
+      if (source.string_or("path") == path && source.string_or("role") == "data") return &source;
+  return nullptr;
+}
+
 }  // namespace
+
+TEST_CASE("host-reported input metadata is kept from the bytes used by each run") {
+  const fs::path dir = fresh_dir("paperboat_results_data_sources");
+  const fs::path spool = dir / "spool";
+  const fs::path first_target = dir / "first.pbr";
+  const fs::path second_target = dir / "second.pbr";
+  const std::string consumed = "series bytes as read by the host";
+  const fs::path changed_file = dir / "inputs" / "series.pbr";
+  write(changed_file, consumed);
+  const core::RunDataSource first_source{
+      .path = "inputs/series.pbr", .bytes = consumed.size(), .sha256 = "sha256:" + pbr::sha256_hex(consumed)};
+  fs::remove(changed_file);  // the source may change after the host reads it
+
+  {
+    core::RunResults first({.run = "run-1", .engine = "rig", .target = first_target, .spool = spool});
+    const core::LiveRun context{.report_source = [&](const core::RunDataSource& source) { first.add_source(source); }};
+    REQUIRE(context.report_source);
+    context.report_source(first_source);
+    context.report_source(first_source);  // two blocks read the same input
+    first.add({{"type", "run.finished"}, {"run", "run-1"}, {"status", "failed"}});
+    REQUIRE(first.error().empty());
+    REQUIRE(first.finished());
+  }
+  const auto failed = pbr::Results::open(first_target);
+  CHECK(failed.manifest().at("results").at("run").at("status").as_string() == "failed");
+  const auto* kept = data_source(failed, "inputs/series.pbr");
+  REQUIRE(kept);
+  CHECK(kept->at("bytes").as_int() == static_cast<std::int64_t>(consumed.size()));
+  CHECK(kept->at("sha256").as_string() == first_source.sha256);
+  CHECK_FALSE(kept->contains("copied"));
+  CHECK_FALSE(failed.container.has("sources/inputs/series.pbr"));
+  const auto* sources = failed.manifest().find("source");
+  REQUIRE(sources);
+  CHECK(std::ranges::count_if(sources->items(),
+                              [](const pbr::Value& source) { return source.string_or("role") == "data"; }) == 1);
+
+  {
+    const std::string next_bytes = "different input for the next run";
+    core::RunResults second({.run = "run-2", .engine = "rig", .target = second_target, .spool = spool});
+    const core::LiveRun context{.report_source = [&](const core::RunDataSource& source) { second.add_source(source); }};
+    context.report_source(
+        {.path = "inputs/next.pbr", .bytes = next_bytes.size(), .sha256 = "sha256:" + pbr::sha256_hex(next_bytes)});
+    second.add({{"type", "run.finished"}, {"run", "run-2"}, {"status", "cancelled"}});
+    REQUIRE(second.error().empty());
+    REQUIRE(second.finished());
+  }
+  const auto cancelled = pbr::Results::open(second_target);
+  CHECK(cancelled.manifest().at("results").at("run").at("status").as_string() == "stopped");
+  REQUIRE(data_source(cancelled, "inputs/next.pbr"));
+  CHECK_FALSE(data_source(cancelled, "inputs/series.pbr"));  // a consecutive run has its own source list
+  CHECK(data_source(failed, "inputs/series.pbr")->at("sha256").as_string() == first_source.sha256);
+  fs::remove_all(dir);
+}
 
 TEST_CASE("a run spools its results: every sample in a table per time base, and what made the run (#465)") {
   const fs::path spool = fresh_dir("paperboat_results_spool");

@@ -25,6 +25,8 @@
 
 namespace paperboat::core {
 
+struct RunDataSource;
+
 inline constexpr std::size_t kKeptRuns = 3;  // the runs a cache keeps: older ones go as a new one starts
 
 // Where runs spool: <PAPERBOAT_HOME>/cache/simplicial/runs.
@@ -65,6 +67,8 @@ class RunResults {
 
   Records records();  // the run's samples
   void add(const json& message);  // a message of the run's; run.finished ends the results
+  void add_source(
+      const RunDataSource& source);  // safe path, byte count and hash supplied by the host from consumed bytes
   void live_input();  // something live fed the run (a key, a tuned or live variable): not guaranteed
 
   bool finished() const;

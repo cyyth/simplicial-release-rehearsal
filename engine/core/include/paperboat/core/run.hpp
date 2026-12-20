@@ -66,6 +66,14 @@ struct SeriesInput {
   toolkit::SeriesData samples;
 };
 
+// Metadata for an external input a host actually read for a run. `path` is safe and relative to the source folder;
+// `sha256` is the canonical `sha256:<64 lowercase hex digits>` spelling of the bytes the host consumed.
+struct RunDataSource {
+  std::string path;
+  std::uint64_t bytes = 0;
+  std::string sha256;
+};
+
 // What a station is made of. A simple station fills one and calls serve() (server.hpp).
 struct Station {
   std::string engine;                         // the name in `hello`

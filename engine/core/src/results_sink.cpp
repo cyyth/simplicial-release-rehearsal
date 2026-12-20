@@ -2,6 +2,7 @@
 // results file (paperboat::pbr) in the folder form in the engine's cache, and zipped where --results asks.
 #include "paperboat/core/results.hpp"
 #include "paperboat/core/write_failure.hpp"
+#include "paperboat/core/run.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -17,6 +18,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -227,6 +229,27 @@ std::string source_path(const fs::path& file, const fs::path& base) {
   const fs::path rel = base.empty() ? fs::path() : from.lexically_relative(fs::weakly_canonical(base, ec));
   if (rel.empty() || rel.is_absolute() || *rel.begin() == "..") return from.filename().generic_string();  // outside it
   return rel.generic_string();
+}
+
+bool safe_data_source_path(std::string_view path) {
+  if (path.empty() || path.front() == '/' || path.find_first_of("\\:") != std::string_view::npos ||
+      path.find('\0') != std::string_view::npos)
+    return false;
+  std::size_t at = 0;
+  while (at < path.size()) {
+    const std::size_t end = path.find('/', at);
+    const std::string_view part = path.substr(at, end == std::string_view::npos ? path.size() - at : end - at);
+    if (part.empty() || part == "." || part == "..") return false;
+    if (end == std::string_view::npos) break;
+    at = end + 1;
+  }
+  return true;
+}
+
+bool canonical_sha256(std::string_view hash) {
+  return hash.size() == 71 && hash.starts_with("sha256:") && std::all_of(hash.begin() + 7, hash.end(), [](char c) {
+           return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+         });
 }
 
 // Where a source is copied: sources/ and its path without its . and .. names
@@ -482,6 +505,30 @@ struct RunResults::State {
     json run = {{"graph", start.graph}, {"variables", start.variables}, {"settings", start.settings}};
     if (!start.station.is_null()) run["station"] = start.station;
     w->add("extensions/simplicial/run.json", run.dump(2) + "\n", "application/json", "extension");
+  }
+
+  // An updated host reports what it actually read. Keep only the safe path and exact content metadata: looking at the
+  // file again here could record bytes different from the ones the module consumed.
+  void data_source(const RunDataSource& source) {
+    if (!safe_data_source_path(source.path)) throw std::invalid_argument("data source path must be safe and relative");
+    if (source.bytes > static_cast<std::uint64_t>(INT64_MAX))
+      throw std::invalid_argument("data source byte count is too large");
+    if (!canonical_sha256(source.sha256))
+      throw std::invalid_argument("data source hash must be sha256 followed by 64 lowercase hex digits");
+    pbr::Value& list = w->manifest().get_or_add("source", pbr::Value::array());
+    for (const auto& entry : list.items()) {
+      const auto* bytes = entry.find("bytes");
+      if (entry.string_or("path") == source.path && entry.string_or("role") == "data" &&
+          entry.string_or("sha256") == source.sha256 && bytes && bytes->is_integer() &&
+          bytes->as_int() == static_cast<std::int64_t>(source.bytes))
+        return;
+    }
+    pbr::Value entry;
+    entry.set("path", source.path);
+    entry.set("role", "data");
+    entry.set("bytes", static_cast<std::int64_t>(source.bytes));
+    entry.set("sha256", source.sha256);
+    list.push_back(std::move(entry));
   }
 
   // parameters.csv: the flow's variables, its blocks' params, the station's props and the run's settings, each with
@@ -846,6 +893,17 @@ void RunResults::add(const json& message) {
   if (!s.w) return;
   try {
     s.message(message);
+  } catch (const std::exception& err) {
+    s.fail(err);
+  }
+}
+
+void RunResults::add_source(const RunDataSource& source) {
+  auto& s = *state_;
+  std::lock_guard lock(s.mutex);
+  if (!s.w) return;
+  try {
+    s.data_source(source);
   } catch (const std::exception& err) {
     s.fail(err);
   }

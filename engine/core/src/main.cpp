@@ -376,6 +376,7 @@ std::string run_starter(Page& page, std::ostream& out, const std::vector<std::pa
     as_messages(samples);
   })
                                : Records(nullptr);
+  if (!page.initial_flow.empty()) graph["flow_dir"] = page.initial_flow.parent_path().generic_string();
   auto status = page.run("run-1", graph, station_objects, variables, settings, emit, sink, {.paced = false}, {});
   out.flush();  // a host may end the process right after (the Python bindings do)
   if (results && !results->error().empty()) {
@@ -430,6 +431,14 @@ std::optional<int> start_up(int argc, char** argv, int default_port, Options& op
   return std::nullopt;
 }
 
+// Both native pages and module hosts know the file's location. Keep it with the page,
+// including interactive sessions, without changing the flow file sent to the editor.
+std::unique_ptr<Page> started_page(std::unique_ptr<Page> page, const Options& options) {
+  if (!options.psf.empty() && page->info().initial_psf.contains("flow"))
+    page->initial_flow = std::filesystem::absolute(options.psf);
+  return page;
+}
+
 int run_or_say(Page& page, const Options& options) {
   try {
     return run_starter(page, protocol_out().stream(), options.vars, options.duration) == "done" ? 0 : 1;
@@ -447,7 +456,7 @@ int main(const PageMaker& pages, int argc, char** argv, int default_port) {
   if (const auto code = start_up(argc, argv, default_port, options, start)) return *code;
   std::unique_ptr<Page> first;
   try {
-    first = pages(start);
+    first = started_page(pages(start), options);
   } catch (const std::exception& err) {
     std::cerr << "error: " << err.what() << '\n';
     return 1;
@@ -462,7 +471,7 @@ int main(const PageMaker& pages, int argc, char** argv, int default_port) {
   }
   if (options.run) return run_or_say(*first, options);
   first.reset();
-  return serve([&pages, start] { return pages(start); }, options.port);
+  return serve([&pages, start, options] { return started_page(pages(start), options); }, options.port);
 }
 
 int main(const Station& station, int argc, char** argv, int default_port) {
@@ -488,8 +497,9 @@ int main(const Station& station, int argc, char** argv, int default_port) {
     std::cout << json{{"blocks", blocks}, {"objects", objects}}.dump() << '\n';
     return 0;
   }
-  if (options.run) return run_or_say(*native_page(b), options);
-  return serve(b, options.port);
+  const auto page = [&b, options] { return started_page(native_page(b), options); };
+  if (options.run) return run_or_say(*page(), options);
+  return serve(page, options.port);
 }
 
 }  // namespace paperboat::core

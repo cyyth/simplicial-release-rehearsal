@@ -35,6 +35,7 @@
  * imports too, so a host that knows only ABI 1 can't instantiate an ABI 2 module: its linker lacks
  * paperboat_host.emit, .records and .poll. A host reads the module's ABI before it instantiates it (station.wasm.json's
  * "abi", or the module's imports), and checks pb_abi() after.
+ * ABI 3 adds pb_run_data with no new imports. ABI 2 hosts can still run flows needing no series data.
  */
 #ifndef PAPERBOAT_SYSTEM_H
 #define PAPERBOAT_SYSTEM_H
@@ -42,7 +43,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PB_SYSTEM_ABI 2
+#define PB_SYSTEM_ABI 3
 
 #if defined(__wasm__)
 #define PB_API(name) __attribute__((export_name(#name)))
@@ -147,12 +148,17 @@ PB_API(pb_system_event) int32_t pb_system_event(int32_t system, int32_t which, d
 /* A run on the clock, a major step at a time, with explicit settings (JSON: dt, duration, solver,
    solver_options, as graph.run's; null or empty: the station's). Its host paces it.
    - pb_run_flow: a flow (its graph), on its station (objects) with its variables, as a .psf has them. Its inputs
-     are engine blocks.
+     are engine blocks. For a saved flow, pass its absolute folder as graph.flow_dir for relative file parameters.
    - pb_run_system: one system, its inputs given by pb_run_table or pb_run_callback before the first step (an input
      given neither is unwired). Its outputs come back from each step. */
 PB_API(pb_run_flow) int32_t pb_run_flow(const char* graph, size_t graph_size, const char* station, size_t station_size,
                                         const char* variables, size_t variables_size, const char* settings, size_t settings_size);
 PB_API(pb_run_system) int32_t pb_run_system(int32_t system, const char* settings, size_t settings_size);
+/* A flow's series source, by node id, before its first step. Copies rows times (nondecreasing, equal times
+   for event samples) and rows x columns values in row order. Both dimensions are positive. The source sets
+   the width. Interpolation is PB_TABLE_LINEAR or PB_TABLE_HOLD. A second successful call replaces the data. */
+PB_API(pb_run_data) int32_t pb_run_data(int32_t run, const char* node, size_t node_size, const double* times,
+                                        const double* values, uint32_t rows, uint32_t columns, int32_t interpolation);
 /* Input `input` from a table: `rows` times (increasing) and values. The module keeps a copy. */
 PB_API(pb_run_table) int32_t pb_run_table(int32_t run, int32_t input, const double* times, const double* values, uint32_t rows,
                                           int32_t interpolation);

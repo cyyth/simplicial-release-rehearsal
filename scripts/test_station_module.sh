@@ -37,7 +37,7 @@ import json, pathlib, sys
 sys.path.insert(0, sys.argv[2])
 import package_station as p
 about = json.loads(pathlib.Path(sys.argv[1]).with_name("station.wasm.json").read_text())
-assert about["abi"] == 2 and about["build_image"].startswith("wasi-sdk-34.0 + paperboat "), about
+assert about["abi"] == 3 and about["build_image"].startswith("wasi-sdk-34.0 + paperboat "), about
 assert about["sources"] == p.module_sources(pathlib.Path(sys.argv[3])), (about, "pack's hash differs")
 assert about["sha256"] == p.sha256_file(pathlib.Path(sys.argv[1])), (about, "the module's own sha256 differs (#303)")
 print("station.wasm.json:", json.dumps(about))

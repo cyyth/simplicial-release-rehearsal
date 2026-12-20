@@ -100,6 +100,13 @@ struct Session::State {
     std::lock_guard lock(mutex);
     return folder;
   }
+  // Only the graph sent to the engine needs this context. Keep the saved graph portable.
+  json graph_with_flow_folder(const json& msg) const {
+    json graph = msg.value("graph", json::object());
+    const std::filesystem::path file = msg.value("flow_file", page->initial_flow.string());
+    if (file.is_absolute() && graph.is_object()) graph["flow_dir"] = file.parent_path().generic_string();
+    return graph;
+  }
   std::mutex mutex;  // guards keys, station and variables: the socket thread writes, the run thread reads
   toolkit::KeySet keys;
   toolkit::KeySet pressed;  // pressed since the run last read the keys: a short tap still shows for one pass
@@ -447,7 +454,7 @@ void Session::State::Messages::graph_run(const json& msg) {
     std::lock_guard lock(s.mutex);
     s.results = run_results;
   }
-  s.run = std::jthread([&s, id, number, graph = msg.value("graph", json::object()), station = run_station,
+  s.run = std::jthread([&s, id, number, graph = s.graph_with_flow_folder(msg), station = run_station,
                         variables = run_variables, keys_now, tune_now, speed_now,
                         settings = msg.value("settings", json()), record = std::move(record), results = run_results,
                         opened = s.opened()](std::stop_token stop) mutable {
@@ -573,7 +580,9 @@ void Session::State::Messages::analysis_request(const json& msg) {
   }
   std::optional<toolkit::OpenedFolder> reads;  // as a run's blocks do
   if (const auto opened = s.opened()) reads.emplace(*opened);
-  s.emit(s.page->analyse(msg, kept_station, s.with_live(kept_variables)));
+  json request = msg;
+  request["graph"] = s.graph_with_flow_folder(msg);
+  s.emit(s.page->analyse(request, kept_station, s.with_live(kept_variables)));
 }
 
 void Session::State::Messages::workspace(const json& msg) {

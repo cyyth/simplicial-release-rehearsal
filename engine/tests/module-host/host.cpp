@@ -492,6 +492,9 @@ int main(int argc, char** argv) {
     if (r <= 0) throw std::runtime_error("pb_run_flow: " + m.error());
     std::vector<double> levels, times;
     const int32_t t = m.room(1);
+    // ABI 3 exports the data call. An ordinary block refuses it and the same flow still runs.
+    EXPECT(m.i32("pb_run_data", {M::I(r), M::I(m.put("one")), M::I(3), M::I(t), M::I(t), M::I(1), M::I(1),
+                                 M::I(PB_TABLE_LINEAR)}) == PB_E_ARGUMENT);
     for (int32_t status = PB_OK; status == PB_OK;) {
       status = m.i32("pb_run_step", {M::I(r), M::I(0), M::I(t)});
       if (status < 0) throw std::runtime_error("pb_run_step: " + m.error());

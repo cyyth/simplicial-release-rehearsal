@@ -93,6 +93,8 @@ struct LiveRun {
 class Page {
  public:
   virtual ~Page() = default;
+  // Host path of the flow passed with --psf. Never part of the saved graph or the descriptor.
+  std::filesystem::path initial_flow;
   virtual const PageInfo& info() const = 0;
   virtual PageHello hello() = 0;
   // The station as it shows, shaped by `variables` (the live client's already in them): its scene message, after a

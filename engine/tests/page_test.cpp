@@ -31,7 +31,7 @@ struct Asked {
   std::mutex mutex;
   std::condition_variable changed;
   std::vector<std::string> calls;
-  json last_run_settings;
+  json last_run_settings, last_graph, last_analysis;
   bool last_run_paced = true;
   std::vector<std::string> keys_seen;
   void add(std::string call) {
@@ -77,6 +77,7 @@ class CannedPage final : public core::Page {
     return {{"level", variables[0]["value"]}};
   }
   json analyse(const json& request, const json&, const json&) override {
+    asked_.last_analysis = request;
     asked_.add("analyse");
     return {{"type", "analysis.result"}, {"id", request["id"]}, {"result", "canned"}};
   }
@@ -88,11 +89,12 @@ class CannedPage final : public core::Page {
             .run = psf.is_object() ? psf.value("run", json()) : json(),
             .misfits = {"objects.x: no object x"}};
   }
-  std::string run(const std::string& id, const json&, const json&, const json&, const json& settings,
+  std::string run(const std::string& id, const json& graph, const json&, const json&, const json& settings,
                   const core::Emit& emit, const core::Records&, const core::LiveRun& live,
                   const std::stop_token&) override {
     {
       std::lock_guard lock(asked_.mutex);
+      asked_.last_graph = graph;
       asked_.last_run_settings = settings;
       asked_.last_run_paced = live.paced;
       if (live.keys)
@@ -148,14 +150,25 @@ TEST_CASE(
              ContainsSubstring("invalid variables: level: not a number"));
   CHECK(of_type("log").back()["msg"] == "simplicial.msg.invalid-variables");  // its entry in the catalogue
 
+  const auto flow = std::filesystem::temp_directory_path() / "flows" / "nested" / "saved.psf";
+  session.on_message(json({{"type", "analysis.request"},
+                           {"id", "r0"},
+                           {"analysis", "x"},
+                           {"flow_file", flow.string()},
+                           {"graph", {{"nodes", json::array()}}}})
+                         .dump());
+  CHECK(asked.last_analysis.at("graph").at("flow_dir") == flow.parent_path().generic_string());
   // analysis.request: the page's answer
   session.on_message(json({{"type", "analysis.request"}, {"id", "r1"}, {"analysis", "x"}}).dump());
   CHECK(of_type("analysis.result").back()["result"] == "canned");
 
   // graph.run: on the page, live (paced), with the keys held down
   session.on_message(json({{"type", "input"}, {"key", "KeyW"}, {"down", true}}).dump());
-  session.on_message(
-      json({{"type", "graph.run"}, {"graph", {{"nodes", json::array()}}}, {"settings", {{"duration", 2}}}}).dump());
+  session.on_message(json({{"type", "graph.run"},
+                           {"graph", {{"nodes", json::array()}}},
+                           {"flow_file", flow.string()},
+                           {"settings", {{"duration", 2}}}})
+                         .dump());
   {
     std::unique_lock lock(mutex);
     REQUIRE(got.wait_for(lock, std::chrono::seconds(10), [&] {
@@ -165,6 +178,7 @@ TEST_CASE(
     }));
   }
   std::lock_guard lock(asked.mutex);
+  CHECK(asked.last_graph.at("flow_dir") == flow.parent_path().generic_string());
   CHECK(asked.last_run_settings == json({{"duration", 2}}));
   CHECK(asked.last_run_paced);
   CHECK(asked.keys_seen == std::vector<std::string>{"KeyW"});

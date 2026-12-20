@@ -1051,6 +1051,8 @@ export type ServerMsg =
 export type ClientMsg =
   | {
     type: "graph.run";
+    /** Absolute flow path for block file parameters. Empty for an unsaved graph. Omit for the station's launch flow. */
+    flow_file?: string;
     graph: Graph;
     station?: Station;
     settings?: RunSettings;
@@ -1105,6 +1107,8 @@ export type ClientMsg =
   }
   | {
     type: "analysis.request";
+    /** Absolute flow path for block file parameters. Empty for an unsaved graph. Omit for the station's launch flow. */
+    flow_file?: string;
     /** The caller's id, echoed in the result: a newer request makes an older answer stale. */
     id: string;
     /** An AnalysisDef's name, e.g. "control/linear". */

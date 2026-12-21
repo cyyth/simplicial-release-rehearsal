@@ -356,6 +356,28 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   // New flow: the canvas, with no file yet; a window opened on a station alone (Articula's Start in Simplicial) starts on its starter
   const [untitled, setUntitled] = useState(!!OPENING.station && !OPENING.open && !WITHOUT);
   const [pending, setPending] = useState(!!OPENING.open || BARE); // ?open= (or, until the workspace says, an example's station) is on its way: no Start page meanwhile
+  // Manual Files reads and an accepted station switch are opening intervals outside page boot.
+  const [openingFlow, setOpeningFlow] = useState(false);
+  const openingFlowLeases = useRef(0);
+  const beginOpeningFlow = () => {
+    openingFlowLeases.current++;
+    setOpeningFlow(true);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      openingFlowLeases.current = Math.max(0, openingFlowLeases.current - 1);
+      if (!openingFlowLeases.current) setOpeningFlow(false);
+    };
+  };
+  const duringOpeningFlow = async <T,>(work: () => Promise<T>): Promise<T> => {
+    const finish = beginOpeningFlow();
+    try {
+      return await work();
+    } finally {
+      finish();
+    }
+  };
   const finding = useRef<{ doc: StationFlow | StationFlow0; at: OpenedFile } | null>(null); // what Find the station… is for
   useEffect(() => {
     getWorkspace().then(
@@ -526,7 +548,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   /** A failure as a toast: the catalogue's message (its `{error}`: what failed said), Learn more on its page. */
   const failed = (id: MessageId, err: unknown, params: Values = {}) => notes.show(failure(id, err, params));
   // the window on another station, or on its flow without one (stationSwitch.ts)
-  const { switchTo, openExampleStation, without } = stationSwitch(failed);
+  const { switchTo, openExampleStation, without } = stationSwitch(failed, beginOpeningFlow);
   // the examples, and opening one: one of a package you don't have offered first, with the package to install
   const { examples, loadExamples, offer, closeOffer, offerExample, openAnExample, exampleOfferAdapter, offerKey } =
     useExampleOffer(example ? opened?.to : ws?.root, notes, failed);
@@ -596,7 +618,13 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
    *  a word: Can't find it (E1), or Open it on its station (E5); `auto` (the window opened on the file, ?open=): its
    *  station starts, no word; `started` (the window a switch started it in, ?start=): a station that still calls itself
    *  another name is offered as it is, never started again (#263). */
-  const take = async (doc: StationFlow | StationFlow0, at: OpenedFile, use = false, auto = false, started = false) => {
+  const takeLoaded = async (
+    doc: StationFlow | StationFlow0,
+    at: OpenedFile,
+    use = false,
+    auto = false,
+    started = false,
+  ) => {
     const disk = doc;
     const reference = stationOf(doc);
     const made = GUEST ? sharedStation(reference) : reference;
@@ -701,6 +729,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       if (v) notes.show(shown(v)); // E3 says it opened, and what to look at
     });
   };
+  const take = (doc: StationFlow | StationFlow0, at: OpenedFile, use = false, auto = false, started = false) =>
+    duringOpeningFlow(() => takeLoaded(doc, at, use, auto, started));
   // E1: no station found anywhere it looked.
   const cantFind = (doc: StationFlow | StationFlow0, at: OpenedFile, f: Finding | null) => {
     const made = stationOf(doc),
@@ -887,7 +917,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       );
     }
     try {
-      await take(await readFlow(root, path), { ...root, path });
+      await duringOpeningFlow(async () => take(await readFlow(root, path), { ...root, path }));
     } catch (e) {
       failed("simplicial.msg.not-opened", e, { name: path });
     }
@@ -1177,7 +1207,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const go = (p: Page) => dispatch({ type: "layout/go", page: p, station });
 
   const inLinked = linkedLock(level, nodes);
-  const whyNot = whyNoRun({ running, connected: state.connection === "open", nodes });
+  const whyNot = whyNoRun({ running, opening: pending || openingFlow, connected: state.connection === "open", nodes });
   /** Arrange the Board, in view: its page in Navigator, its drawer open in Commander. */
   const arrangeBoard = () => {
     if (!arranging && mode === "navigator") setPage("board");
@@ -1185,7 +1215,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     setArranging((a) => !a);
   };
   const run = () => {
-    if (whyNot) return;
+    if (whyNot || openingFlowLeases.current > 0) return;
     if (mode === "commander" && hid("bd")) fit.toggle("bd", false); // a run is watched on the Board
     send({
       type: "graph.run",

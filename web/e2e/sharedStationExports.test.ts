@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
-import type { StationFlow } from "../src/protocol.ts";
+import type { BlockDef, ClientMsg, StationFlow } from "../src/protocol.ts";
 import {
   browser,
   missing,
@@ -26,6 +26,22 @@ const hubId = "synthetic-stations";
 const packagePath = "packages/motor.pst";
 const packagePort = 51302;
 const digest = (value: string) => value.repeat(64);
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
+
+const constant: BlockDef = {
+  type: "constant",
+  label: "Constant",
+  kind: "source",
+  inputs: [],
+  outputs: [{ id: "out", type: "signal" }],
+  params: [{ id: "value", type: "number", default: 0 }],
+};
 
 test("shared exports appear in Ctrl K, Files and Open .pst, and a previous PSF digest reaches the changed-package notice", {
   skip: missing,
@@ -319,6 +335,269 @@ esac
     );
     assert.equal(await page.evaluate(() => new URLSearchParams(location.search).has("start")), false);
   } finally {
+    await context?.close();
+    await chrome?.close();
+    await new Promise<void>((done) => {
+      if (server.exitCode !== null || server.signalCode !== null) return done();
+      server.once("exit", () => done());
+      server.kill();
+    });
+    removeTemp(tmp);
+  }
+});
+
+test("Run stays locked through a Files open, station start and target PSF load", {
+  skip: missing,
+  timeout: 180_000,
+}, async () => {
+  const tmp = tempDir("shared-station-run-guard");
+  const hub = path.join(tmp, "hub");
+  fs.mkdirSync(hub, { recursive: true });
+  const cli = path.join(tmp, "paperboat");
+  const hubs = JSON.stringify([{ id: hubId, name: "Synthetic hub", path: hub }]);
+  fs.writeFileSync(
+    cli,
+    `#!/bin/sh\ncase "$*" in\n  "hub list --json") echo '${hubs}' ;;\n  "settings --json") echo '{}' ;;\n  "app list") echo '[]' ;;\n  *) exit 1 ;;\nesac\n`,
+    { mode: 0o755 },
+  );
+
+  const web = await port();
+  const startGate = deferred();
+  const startEntered = deferred();
+  const firstFlowGate = deferred();
+  const firstFlowEntered = deferred();
+  const secondFlowGate = deferred();
+  const secondFlowEntered = deferred();
+  const flowPath = "flows/tiny.psf";
+  const packageSha = digest("a");
+  const flow: StationFlow = {
+    paperboat: 1,
+    station: { name: "motor", version: "1", sha256: packageSha, path: "../packages/motor.pst" },
+    flow: { nodes: [{ id: "tiny-value", type: "constant", params: { value: 42 }, pos: [0, 0] }], edges: [] },
+    run: { duration: 3, dt: 0.02, solver: "euler" },
+  };
+  const env = testEnv(tmp, { PAPERBOAT_BIN: cli, PAPERBOAT_GATEWAY_TOKEN: "synthetic-run-guard-token" });
+  const server = spawnServer(web, hub, env);
+  const address = `http://127.0.0.1:${web}`;
+  let chrome: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let context: Awaited<ReturnType<Awaited<ReturnType<typeof chromium.launch>>["newContext"]>> | undefined;
+  try {
+    await waitForServer(web);
+    const foundBrowser = browser();
+    assert.ok(foundBrowser);
+    if (path.basename(foundBrowser[0]) === "flatpak") {
+      const launcher = path.join(tmp, "chromium-launcher");
+      fs.writeFileSync(
+        launcher,
+        `#!/bin/sh\nexec xvfb-run -a dbus-run-session -- "${foundBrowser[0]}" run --filesystem=${tmp} org.chromium.Chromium "$@"\n`,
+        { mode: 0o755 },
+      );
+      chrome = await chromium.launch({ executablePath: launcher });
+    } else chrome = await chromium.launch({ executablePath: foundBrowser[0], args: foundBrowser[1] });
+    context = await chrome.newContext({
+      extraHTTPHeaders: {
+        "X-Paperboat-Gateway": "synthetic-run-guard-token",
+        "X-Paperboat-Hub-Id": hubId,
+        "X-Paperboat-Hub-Name": "Synthetic hub",
+        "X-Paperboat-Session-Id": "synthetic-run-guard-session",
+        "X-Paperboat-Person-Id": "synthetic-run-guard-person",
+        "X-Paperboat-Person-Name": "Synthetic person",
+        "X-Paperboat-Station": "51301",
+      },
+      viewport: { width: 1400, height: 900 },
+    });
+    let routedStation = 51301;
+    let activeDigest = "";
+    let flowReads = 0;
+    const starts: { hub?: string; path?: string; sha256?: string }[] = [];
+    await context.route("**/*", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (request.resourceType() === "document" && url.pathname === "/") {
+        const station = url.searchParams.get("station");
+        const port = station ? Number(/\/ws\/station\/(\d+)/.exec(station)?.[1] ?? 0) : 0;
+        routedStation = port || 51301;
+      }
+      if (url.pathname.endsWith("/__paperboat/hub/files"))
+        return route.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify([
+            { path: "packages/motor.pst", kind: "file", station: { name: "motor", version: "1", sha256: packageSha } },
+            { path: flowPath, kind: "file", station: { name: "motor", version: "1", sha256: packageSha } },
+            { path: "flows/broken.psf", kind: "file" },
+          ]),
+        });
+      if (url.pathname.endsWith("/__paperboat/hub/file")) {
+        const requestedPath = url.searchParams.get("path");
+        if (requestedPath === "flows/broken.psf") return route.fulfill({ status: 500, body: "synthetic read failure" });
+        if (requestedPath === flowPath) {
+          flowReads++;
+          if (flowReads === 1) {
+            firstFlowEntered.resolve();
+            await firstFlowGate.promise;
+          } else if (flowReads === 2) {
+            secondFlowEntered.resolve();
+            await secondFlowGate.promise;
+          }
+          return route.fulfill({ contentType: "text/plain; charset=utf-8", body: JSON.stringify(flow) });
+        }
+      }
+      if (url.pathname.endsWith("/__paperboat/stations"))
+        return route.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify([
+            { engine: "scratchpad", port: 51301 },
+            ...(activeDigest
+              ? [{ engine: "motor", port: packagePort, path: "packages/motor.pst", version: "1", sha256: activeDigest }]
+              : []),
+          ]),
+        });
+      if (url.pathname.endsWith("/__paperboat/station/start")) {
+        const requested = {
+          hub: url.searchParams.get("hub") ?? undefined,
+          path: url.searchParams.get("path") ?? undefined,
+          sha256: url.searchParams.get("sha256") ?? undefined,
+        };
+        starts.push(requested);
+        startEntered.resolve();
+        await startGate.promise;
+        if (requested.sha256 !== packageSha) return route.fulfill({ status: 409, body: "package changed" });
+        activeDigest = requested.sha256;
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify({ port: packagePort }) });
+      }
+      const headers = { ...request.headers(), "x-paperboat-station": String(routedStation) };
+      await route.continue({ headers });
+    });
+    const page = await context.newPage();
+    const graphRuns: (Extract<ClientMsg, { type: "graph.run" }> & { stationName: string })[] = [];
+    await page.routeWebSocket("**/ws/station/*", (socket) => {
+      const port = Number(/\/ws\/station\/(\d+)/.exec(new URL(socket.url()).pathname)?.[1] ?? 0);
+      const engine = port === 51301 ? "scratchpad" : "motor";
+      const starterId = port === 51301 ? "previous-file" : "station-starter";
+      socket.onMessage((data) => {
+        const message = JSON.parse(String(data)) as ClientMsg;
+        if (message.type === "graph.run") graphRuns.push({ ...message, stationName: engine });
+      });
+      for (const message of [
+        {
+          type: "hello",
+          protocol: "paperboat/0",
+          engine,
+          station: { visible: false },
+          workspace: true,
+          run: { duration: 10 },
+        },
+        { type: "catalog", blocks: [constant], objects: [], connectors: {} },
+        { type: "scene", entities: [] },
+        {
+          type: "graph.load",
+          graph: {
+            nodes: [{ id: starterId, type: "constant", params: { value: port === 51301 ? 7 : 1 }, pos: [0, 0] }],
+            edges: [],
+          },
+        },
+        { type: "variables.load", variables: [] },
+      ])
+        socket.send(JSON.stringify(message));
+    });
+
+    const pageUrl = address;
+    await page.goto(pageUrl);
+    await page.waitForFunction(() => document.title.includes("scratchpad"));
+    const runButton = page.getByRole("button", { name: "Run", exact: true });
+    await runButton.waitFor();
+    await waitFor("the previous scratchpad graph is runnable", () => runButton.isEnabled(), 10_000, 50);
+    const runControls = page.getByRole("button", { name: "Run controls", exact: true });
+    await runControls.click();
+    await page.locator(".ws-well").click();
+    await page.locator(".hub-fly .file-row").filter({ hasText: "broken.psf" }).click();
+    await runButton.waitFor({ state: "visible" });
+    await waitFor("failed flow read releases the Run guard", async () => !(await runButton.isDisabled()), 10_000, 50);
+    assert.equal(graphRuns.length, 0, "a failed open leaves the previous graph intact and runnable");
+
+    await page.locator(".ws-well").click();
+    await page.locator(".hub-fly .file-row").filter({ hasText: "tiny.psf" }).click();
+    await firstFlowEntered.promise;
+    await waitFor("delayed Files read disables the Run button", () => runButton.isDisabled(), 10_000, 50);
+    assert.equal(await runButton.isDisabled(), true);
+    await runButton.evaluate((element) => (element as HTMLButtonElement).click());
+    await page.keyboard.press(shortcut("r"));
+    await page.locator(".menubar .menu-title").filter({ hasText: /^Run$/ }).click();
+    const menuRun = page.locator('.menu .menu-item[role="menuitem"]').filter({ hasText: /^Run/ }).first();
+    assert.equal(
+      await menuRun.getAttribute("aria-disabled"),
+      "true",
+      "the Run menu command is disabled during the flow read",
+    );
+    await menuRun.evaluate((element) => (element as HTMLButtonElement).click());
+    await page.keyboard.press("Escape");
+    assert.equal(graphRuns.length, 0, "click, shortcut and menu command send no graph during the initial read");
+
+    firstFlowGate.resolve();
+    const switchButton = page.getByRole("button", { name: "Switch", exact: true });
+    await switchButton.waitFor();
+    await switchButton.click();
+    await waitFor("Switch starts the selected package", () => starts.length === 1, 10_000, 50).catch(
+      async (error: unknown) => {
+        throw new Error(
+          `Switch did not start the package: ${JSON.stringify(starts)} ${await page.locator("body").textContent()}`,
+          { cause: error },
+        );
+      },
+    );
+    await startEntered.promise;
+    await waitFor("delayed station start disables the Run button", () => runButton.isDisabled(), 10_000, 50);
+    await runControls.click();
+    await page.keyboard.press(shortcut("r"));
+    await runButton.evaluate((element) => (element as HTMLButtonElement).click());
+    assert.equal(graphRuns.length, 0, "the previous runnable graph cannot run after Switch while station/start waits");
+
+    const stationNavigation = page.waitForURL((url) => url.searchParams.has("start"), {
+      waitUntil: "domcontentloaded",
+    });
+    startGate.resolve();
+    await stationNavigation;
+    await secondFlowEntered.promise;
+    const targetRunButton = page.getByRole("button", { name: "Run", exact: true });
+    await page.getByRole("button", { name: "Run controls", exact: true }).click();
+    await waitFor(
+      "delayed target PSF read disables the new station starter",
+      () => targetRunButton.isDisabled(),
+      10_000,
+      50,
+    );
+    await targetRunButton.evaluate((element) => (element as HTMLButtonElement).click());
+    await page.keyboard.press(shortcut("r"));
+    await page.locator(".menubar .menu-title").filter({ hasText: /^Run$/ }).click();
+    const targetMenuRun = page.locator('.menu .menu-item[role="menuitem"]').filter({ hasText: /^Run/ }).first();
+    assert.equal(
+      await targetMenuRun.getAttribute("aria-disabled"),
+      "true",
+      "the Run menu command is disabled while the requested PSF is loading",
+    );
+    await targetMenuRun.evaluate((element) => (element as HTMLButtonElement).click());
+    await page.keyboard.press("Escape");
+    assert.equal(graphRuns.length, 0, "no motor starter run is sent while the target PSF read waits");
+
+    secondFlowGate.resolve();
+    await page.waitForFunction(() => document.title.includes("tiny"));
+    await waitFor("the opened flow's Run button is enabled", () => targetRunButton.isEnabled(), 10_000, 50);
+    await page.getByRole("button", { name: "Run controls", exact: true }).click();
+    await targetRunButton.click();
+    await waitFor("the actual flow's run reaches its station", () => graphRuns.length === 1, 10_000, 50);
+    assert.equal(graphRuns.length, 1);
+    assert.equal(graphRuns[0].stationName, "motor");
+    assert.equal(graphRuns[0].flow_file?.endsWith("/flows/tiny.psf"), true);
+    assert.deepEqual(graphRuns[0].graph, {
+      nodes: [{ id: "tiny-value", type: "constant", params: { value: 42 } }],
+      edges: [],
+    });
+    assert.deepEqual(graphRuns[0].settings, { duration: 3, dt: 0.02, solver: "euler" });
+    assert.deepEqual(starts, [{ hub: hubId, path: "packages/motor.pst", sha256: packageSha }]);
+  } finally {
+    startGate.resolve();
+    firstFlowGate.resolve();
+    secondFlowGate.resolve();
     await context?.close();
     await chrome?.close();
     await new Promise<void>((done) => {

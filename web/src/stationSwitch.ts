@@ -18,7 +18,10 @@ import type { MessageId, Values } from "./messages.ts";
 import { startOf, toSearch } from "./stationLink.ts";
 
 /** The ways the window goes to another station; `failed`: say an error as a toast. */
-export function stationSwitch(failed: (id: MessageId, err: unknown, params?: Values) => void) {
+export function stationSwitch(
+  failed: (id: MessageId, err: unknown, params?: Values) => void,
+  beginOpening?: () => () => void,
+) {
   /** Open the page on another station (started first when it isn't running), the flow to open on it in the address. */
   const switchTo = async (
     to: Place | Which,
@@ -26,6 +29,8 @@ export function stationSwitch(failed: (id: MessageId, err: unknown, params?: Val
     o: { use?: boolean; tab?: Window | null; sha256?: string } = {},
   ) => {
     const start = "where" in to ? startOf(to, rootOf(open)) : to;
+    const finish = o.tab ? undefined : beginOpening?.();
+    let navigating = false;
     try {
       let station: string;
       if ("where" in to && to.port) {
@@ -51,12 +56,17 @@ export function stationSwitch(failed: (id: MessageId, err: unknown, params?: Val
         location.search,
       );
       if (o.tab) o.tab.location.href = `${location.pathname}?${search}`;
-      else reloadAt(`${location.pathname}?${search}${location.hash}`); // a morph's way back kept (QA of Morph mode, B1)
+      else {
+        reloadAt(`${location.pathname}?${search}${location.hash}`); // a morph's way back kept (QA of Morph mode, B1)
+        navigating = true;
+      }
       return true;
     } catch (e) {
       o.tab?.close();
       failed("simplicial.msg.station-not-started", e, { station: "name" in to && to.name ? to.name : "the station" });
       return false;
+    } finally {
+      if (!navigating) finish?.();
     }
   };
   /** An example's window: the station of its folder `at`, the one running if there is one (findStation, as a .psf's). */

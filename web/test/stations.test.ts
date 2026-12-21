@@ -5,6 +5,7 @@ import {
   connectedSharedScratchpad,
   othersScratchpad,
   sameRunningStation,
+  sharedPackageChoices,
   sharedStationChoices,
   stationPortOf,
   toAddress,
@@ -88,4 +89,43 @@ test("shared package identity includes path, name, version and digest", () => {
     sameRunningStation({ engine: "scratchpad", port: 51301, path: "scratchpad.pst" }, { name: "scratchpad" }),
     false,
   );
+});
+
+test("shared selection combines fresh visible packages with active stations by exact identity", () => {
+  const rows = [
+    {
+      kind: "file" as const,
+      path: "stations/one.pst",
+      station: { name: "motor", version: "1", sha256: "a".repeat(64) },
+    },
+    {
+      kind: "file" as const,
+      path: "stations/two.pst",
+      station: { name: "motor", version: "1", sha256: "b".repeat(64) },
+    },
+    { kind: "file" as const, path: "stations/broken.pst", station: { name: "motor", version: "1" } },
+    { kind: "file" as const, path: "../outside.pst", station: { name: "motor", version: "1", sha256: "c".repeat(64) } },
+    {
+      kind: "folder" as const,
+      path: "stations/folder.pst",
+      station: { name: "motor", version: "1", sha256: "d".repeat(64) },
+    },
+  ];
+  const running = [
+    {
+      url: "/h/synthetic/simplicial/ws/station/51302",
+      name: "motor",
+      port: 51302,
+      path: "stations/one.pst",
+      version: "1",
+      sha256: "a".repeat(64),
+    },
+  ];
+  assert.deepEqual(sharedPackageChoices(rows, running), [
+    { name: "motor", path: "stations/two.pst", version: "1", sha256: "b".repeat(64) },
+  ]);
+  assert.deepEqual(sharedPackageChoices(rows, []), [
+    { name: "motor", path: "stations/one.pst", version: "1", sha256: "a".repeat(64) },
+    { name: "motor", path: "stations/two.pst", version: "1", sha256: "b".repeat(64) },
+  ]);
 });

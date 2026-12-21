@@ -23,7 +23,7 @@ export function stationSwitch(failed: (id: MessageId, err: unknown, params?: Val
   const switchTo = async (
     to: Place | Which,
     open: OpenedFile | null,
-    o: { use?: boolean; tab?: Window | null } = {},
+    o: { use?: boolean; tab?: Window | null; sha256?: string } = {},
   ) => {
     const start = "where" in to ? startOf(to, rootOf(open)) : to;
     try {
@@ -32,7 +32,8 @@ export function stationSwitch(failed: (id: MessageId, err: unknown, params?: Val
         station = GUEST ? `${APP_BASE}/ws/station/${to.port}` : (to.ws ?? `ws://localhost:${to.port}`);
       } else {
         if (!start) throw new Error("This station has no approved start path.");
-        const started = await startStation(start);
+        const digest = GUEST ? ("where" in to ? to.sha256 : o.sha256) : undefined;
+        const started = await startStation(start, digest);
         station = GUEST ? `${APP_BASE}/ws/station/${started.port}` : (started.ws ?? `ws://localhost:${started.port}`);
       }
       const search = toSearch(

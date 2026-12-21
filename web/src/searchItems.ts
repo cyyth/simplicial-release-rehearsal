@@ -64,16 +64,16 @@ export function searchItems(o: {
     ...o.blocks.map((b) => ({ ...b, group: "Blocks" })),
     ...o.stations.map(
       (f): SearchItem => ({
-        id: `s:${f.url}`,
-        label: `Station: ${f.name}`,
+        id: `s:${f.url ?? `package:${f.path}`}`,
+        label: `Station: ${f.name}${!f.url && f.version ? ` ${f.version}` : ""}`,
         group: "Stations",
         scope: "Stations",
         icon: "go",
         detail:
           f.url === o.url
             ? `${f.path ? `${f.path}${f.version ? ` · ${f.version}` : ""}` : f.url} · open now`
-            : [f.path, f.version, f.path ? undefined : f.url].filter(Boolean).join(" · "),
-        disabled: f.url === o.url,
+            : [f.path, f.path && f.version, f.path ? undefined : f.url].filter(Boolean).join(" · "),
+        disabled: !!f.url && f.url === o.url,
         why: "The page is on this station",
         run: () => o.openStation(f),
       }),

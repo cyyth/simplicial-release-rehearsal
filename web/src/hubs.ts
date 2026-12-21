@@ -24,7 +24,7 @@ import type { ShelfPss } from "./flow/librarySearch.ts";
 import { docsUrl } from "./docs.ts";
 import { messageSpec } from "./messages.ts";
 import type { PresenceResponse } from "./presence.ts";
-import { parseStartedStation, type StartedStation } from "./stationRouting.ts";
+import { parseStartedStation, sharedStationStartUrl, type StartedStation } from "./stationRouting.ts";
 
 export { parseFlow };
 
@@ -159,6 +159,11 @@ const listed = new Map<string, HubEntry>();
 export const listedAt = (r: Root, path: string) => listed.get(`${key(r)}:${path}`);
 export const listHub = async (r: Root): Promise<HubEntry[]> => {
   const rows = toEntries(await (await ask(`/__paperboat/hub/files${q(r)}`)).json());
+  // A listing replaces the old view of this root. In particular, an export can replace a .pst at
+  // the same path or remove it while this page stays open; retaining absent rows makes a later
+  // `listedAt` look authoritative when it is not.
+  const prefix = `${key(r)}:`;
+  for (const k of listed.keys()) if (k.startsWith(prefix)) listed.delete(k);
   for (const row of rows) listed.set(`${key(r)}:${row.path}`, row);
   return rows;
 };
@@ -459,7 +464,8 @@ const params = (w: Which) => `?${new URLSearchParams(Object.entries(w).filter((e
 export const findStation = async (w: Which): Promise<Finding> =>
   GUEST ? { missing: { name: w.name ?? "" }, looked: [] } : (await ask(`/__paperboat/station/find${params(w)}`)).json();
 /** Start a station (a .pst or folder in a hub, or an installed one by name): its port, once it is on its way. */
-export const startStation = async (w: Which): Promise<StartedStation> => {
+export const startStation = async (w: Which, expectedSha256?: string): Promise<StartedStation> => {
+  let url = `/__paperboat/station/start${params(w)}`;
   if (GUEST) {
     if (!w.hub || !w.path || Object.keys(w).some((key) => key !== "hub" && key !== "path") || !w.path.endsWith(".pst"))
       throw new Error("Choose an approved station package in this hub.");
@@ -467,8 +473,16 @@ export const startStation = async (w: Which): Promise<StartedStation> => {
     const digest = entry?.station?.sha256;
     if (!entry?.station?.name || !digest || !/^[a-f\d]{64}$/i.test(digest))
       throw new Error("That station package is not approved in this hub.");
+    if (
+      expectedSha256 !== undefined &&
+      (!/^[a-f\d]{64}$/i.test(expectedSha256) || expectedSha256.toLowerCase() !== digest.toLowerCase())
+    )
+      throw new Error(
+        "That station package changed while it was opening. Choose it again to open the current package.",
+      );
+    url = sharedStationStartUrl(w.hub, w.path, digest);
   }
-  const started = (await (await ask(`/__paperboat/station/start${params(w)}`, page())).json()) as unknown;
+  const started = (await (await ask(url, page())).json()) as unknown;
   return parseStartedStation(started, GUEST);
 };
 /** What the start of the station on `port` wrote (its build). */

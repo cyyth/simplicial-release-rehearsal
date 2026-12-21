@@ -29,10 +29,11 @@ export function stationSwitch(failed: (id: MessageId, err: unknown, params?: Val
     try {
       let station: string;
       if ("where" in to && to.port) {
-        station = to.ws ?? (GUEST ? `${APP_BASE}/ws/station/${to.port}` : `ws://localhost:${to.port}`);
+        station = GUEST ? `${APP_BASE}/ws/station/${to.port}` : (to.ws ?? `ws://localhost:${to.port}`);
       } else {
-        const started = await startStation(start!);
-        station = started.ws ?? (GUEST ? `${APP_BASE}/ws/station/${started.port}` : `ws://localhost:${started.port}`);
+        if (!start) throw new Error("This station has no approved start path.");
+        const started = await startStation(start);
+        station = GUEST ? `${APP_BASE}/ws/station/${started.port}` : (started.ws ?? `ws://localhost:${started.port}`);
       }
       const search = toSearch(
         {

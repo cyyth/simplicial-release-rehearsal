@@ -3,15 +3,15 @@
 // it is tested; App.tsx does the asking, opening and saving.
 import { say, type Said } from "./messages.ts";
 import type { Misfit } from "./project.ts";
-import type { Finding, Place, Root, Which } from "./hubs.ts";
+import type { Row, Finding, Place, Root, Which } from "./hubs.ts";
 import type { StationRef } from "./protocol.ts";
 
 /** A station as the messages name it: "cart-pole 0.2.0". */
 export const named = (s: { name: string; version?: string }) => (s.version ? `${s.name} ${s.version}` : s.name);
-/** Older shared scratchpads wrote {name:""} when host lookup was unavailable.
- * Only that unqualified reference can inherit the connected scratchpad. */
-export function sharedStation(ref: StationRef, engine: string): StationRef {
-  return engine === "scratchpad" && ref.name === "" && Object.keys(ref).length === 1 ? { name: engine } : ref;
+/** Older shared scratchpads wrote {name:""} when host lookup was unavailable. The shared hub always has its own
+ * scratchpad, so this exact empty reference stays bound to it even when a package station is currently connected. */
+export function sharedStation(ref: StationRef): StationRef {
+  return ref.name === "" && Object.keys(ref).length === 1 ? { name: "scratchpad" } : ref;
 }
 
 /** The header a flow file gets for a station (`s`: as found, or as the file had it): its name, and its version and
@@ -164,6 +164,14 @@ export function toSearch(o: Opening, now = ""): string {
   return q.toString();
 }
 
+/** A deliberate station selection drops an old flow/start intent, keeping unrelated page preferences. */
+export function stationSearch(station: string, now = ""): string {
+  const q = new URLSearchParams(now);
+  for (const key of ["open", "use", "start", "nostation"]) q.delete(key);
+  q.set("station", station);
+  return q.toString();
+}
+
 export function fromSearch(search: string): Opening {
   const q = new URLSearchParams(search);
   const open = q.get("open"),
@@ -184,5 +192,42 @@ export function fromSearch(search: string): Opening {
     ...(q.get("use") ? { use: true } : {}),
     ...(which ? { start: which } : {}),
     ...(q.get("nostation") ? { nostation: true } : {}),
+  };
+}
+
+// A guest can follow an exact package reference in the visible listing. The gateway
+// still authorizes the switch. Different packages require an explicit choice.
+export function sharedPackage(ref: StationRef, path: string | undefined, rows: readonly Row[]): Finding | null {
+  if (path === undefined && ref.sha256 === undefined) return null;
+  const candidates = rows.flatMap((row) => {
+    const station = row.station;
+    if (
+      row.kind !== "file" ||
+      !row.path.endsWith(".pst") ||
+      (path !== undefined && row.path !== path) ||
+      !station ||
+      station.name !== ref.name ||
+      !station.sha256 ||
+      !/^[a-f\d]{64}$/i.test(station.sha256) ||
+      (ref.version !== undefined && ref.version !== station.version) ||
+      (ref.sha256 !== undefined && ref.sha256.toLowerCase() !== station.sha256.toLowerCase())
+    )
+      return [];
+    return [{ path: row.path, station }];
+  });
+  // An unqualified reference can resolve only when its name and any supplied version/hash identify one hub package.
+  // Ambiguous same-name stations require an explicit path or a user choice.
+  if (candidates.length !== 1 || !candidates[0]) return null;
+  const { path: foundPath, station } = candidates[0];
+  const sha256 = station.sha256;
+  if (!sha256) return null;
+  return {
+    found: {
+      where: "path",
+      path: foundPath,
+      name: station.name,
+      ...(station.version !== undefined ? { version: station.version } : {}),
+      sha256,
+    },
   };
 }

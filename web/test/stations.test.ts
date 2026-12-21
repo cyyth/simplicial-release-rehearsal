@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidates, othersScratchpad, toAddress } from "../src/stations.ts";
+import { candidates, othersScratchpad, sameRunningStation, stationPortOf, toAddress } from "../src/stations.ts";
 
 test("a typed address becomes a station's ws:// address", () => {
   assert.equal(toAddress("51302"), "ws://localhost:51302");
@@ -9,6 +9,13 @@ test("a typed address becomes a station's ws:// address", () => {
   assert.equal(toAddress("https://lab.example:443"), "wss://lab.example:443");
   assert.equal(toAddress("cart pole"), "");
   assert.equal(toAddress(""), "");
+});
+
+test("station ports come from the right desktop or hub-scoped address", () => {
+  assert.equal(stationPortOf("ws://localhost:51302", false), 51302);
+  assert.equal(stationPortOf("/h/current/simplicial/ws/station/51303", true), 51303);
+  assert.equal(stationPortOf("ws://localhost:51302", true), 0);
+  assert.equal(stationPortOf("/h/current/simplicial/ws/station/70000", true), 0);
 });
 
 test("it looks at the recent stations first, then the local ports, each once", () => {
@@ -29,4 +36,30 @@ test("a scratchpad this Simplicial has no record of is another's; any other stat
   assert.equal(othersScratchpad(on("ws://localhost:51302", "cart"), ours), false);
   assert.equal(othersScratchpad(on("ws://lab-pc:51301"), ours), false);
   assert.equal(othersScratchpad(on("ws://localhost:51301"), null), false, "no server to ask");
+});
+
+test("shared package identity includes path, name, version and digest", () => {
+  const first = { engine: "motor", port: 51302, path: "packages/one.pst", version: "1", sha256: "a".repeat(64) };
+  const sameName = { ...first, port: 51303, path: "packages/two.pst", version: "2", sha256: "b".repeat(64) };
+  assert.equal(
+    sameRunningStation(first, { name: "motor", path: "packages/one.pst", version: "1", sha256: "a".repeat(64) }),
+    true,
+  );
+  assert.equal(
+    sameRunningStation(sameName, { name: "motor", path: "packages/one.pst", version: "1", sha256: "a".repeat(64) }),
+    false,
+  );
+  assert.equal(
+    sameRunningStation(first, { name: "motor", path: "packages/one.pst", version: "2", sha256: "a".repeat(64) }),
+    false,
+  );
+  assert.equal(
+    sameRunningStation(first, { name: "motor", path: "packages/one.pst", version: "1", sha256: "b".repeat(64) }),
+    false,
+  );
+  assert.equal(sameRunningStation({ engine: "scratchpad", port: 51301 }, { name: "scratchpad" }), true);
+  assert.equal(
+    sameRunningStation({ engine: "scratchpad", port: 51301, path: "scratchpad.pst" }, { name: "scratchpad" }),
+    false,
+  );
 });

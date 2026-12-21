@@ -61,7 +61,7 @@ test("commands first (quiet ones left out, what can't run last), then blocks, st
       { url: "ws://localhost:2", name: "there" },
     ],
     url: "ws://localhost:1",
-    openStation: (u) => opened.push(u),
+    openStation: (station) => opened.push(station.url),
     variables: [
       { name: "k", value: 2, unit: "m" },
       { name: "f", expr: "k*2" },

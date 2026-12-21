@@ -1,29 +1,32 @@
-// Choose a station (a window in the centre): over the splash while no station answers, and from File any
-// time. It lists the stations it finds (the recent ones and this machine's station ports) and the .pst files opened
-// lately; an address opens any other, Open .pst… a station package (Articula's Export station…).
+// Choose a station (a window in the centre): over the splash while no station answers, and from File any time. Desktop
+// lists recent and local answers; a shared page lists only the hub-approved stations supplied by its server.
 import { useEffect, useState } from "react";
 import { Dialog, Key } from "@paperboatlab/ui";
 import { baseName } from "@paperboatlab/ui/workspace";
 import { GUEST, runningStations } from "./hubs.ts";
 import { say } from "./messages.ts";
-import { candidates, openStation, othersScratchpad, probe, recent, toAddress, type Found } from "./stations.ts";
+import { candidates, foundRunning, othersScratchpad, probe, recent, toAddress, type Found } from "./stations.ts";
 import { HELP } from "./docs.ts";
 
 export function StationPicker({
   current,
-  connected,
   wait,
   onClose,
+  onStation,
+  onAddress,
   onOpenPst,
   recentPst = [],
   onRecent,
 }: {
   /** The station this page is on, or trying. */
   current: string;
-  connected?: Found;
   /** No station yet: it can't be closed. */
   wait?: boolean;
   onClose: () => void;
+  /** Select one of the stations returned by this page's server, under the normal unsaved guard. */
+  onStation: (station: Found) => void;
+  /** Open a typed address on desktop, under the normal unsaved guard. */
+  onAddress: (url: string) => void;
   /** Open .pst…: the app's Open file…, stations only. */
   onOpenPst?: () => void;
   /** The .pst files opened lately (their paths), most recent first, and opening one. */
@@ -31,7 +34,7 @@ export function StationPicker({
   onRecent?: (path: string) => void;
 }) {
   const [round, setRound] = useState(0);
-  const { found, others, looking } = useStations(true, round, current, connected);
+  const { found, others, looking } = useStations(true, round, current);
   const [typed, setTyped] = useState("");
   const address = toAddress(typed);
 
@@ -61,7 +64,7 @@ export function StationPicker({
     >
       <p>
         {GUEST
-          ? "The station shared with this hub."
+          ? "The stations available to this hub."
           : wait
             ? `Nothing answers at ${current}. Choose a station, or give its address.`
             : "The stations on this machine, and the ones you used."}
@@ -74,10 +77,13 @@ export function StationPicker({
             role="option"
             aria-selected={f.url === current}
             className="stations-row"
-            onClick={() => (GUEST ? onClose() : openStation(f.url))}
+            onClick={() => onStation(f)}
           >
-            <span className="stations-name">{f.name}</span>
-            <span className="stations-url">{f.url.replace(/^ws:\/\//, "")}</span>
+            <span className="stations-name">
+              {f.name}
+              {f.version ? ` ${f.version}` : ""}
+            </span>
+            <span className="stations-url">{f.path ?? f.url.replace(/^ws:\/\//, "")}</span>
             {f.url === current && <span className="tag">this page</span>}
           </button>
         ))}
@@ -97,12 +103,14 @@ export function StationPicker({
             </button>
           ))}
         {looking ? (
-          <span className="stations-note">Looking on this machine</span>
+          <span className="stations-note">{GUEST ? "Loading available stations" : "Looking on this machine"}</span>
         ) : (
           !found.length &&
           !others.length && (
             <span className="stations-note">
-              {GUEST ? "No station connected to this hub." : "No station answers on this machine (ports 51301–51312)"}
+              {GUEST
+                ? "No station is available to this hub."
+                : "No station answers on this machine (ports 51301–51312)"}
             </span>
           )
         )}
@@ -117,7 +125,7 @@ export function StationPicker({
           className="stations-addr"
           onSubmit={(e) => {
             e.preventDefault();
-            if (address) openStation(address);
+            if (address) onAddress(address);
           }}
         >
           <label className="well">
@@ -143,24 +151,33 @@ export function StationPicker({
   );
 }
 
-/** The stations that answer (the recent ones and this machine's station ports), in that order, while `active`; a new
- *  `round` looks again. `others`: the ports another Simplicial's scratchpad is on, which is none of this one's stations
- *  (#574; the one this page is on stays: its address was given). */
+/** Stations while `active`: shared pages use the hub catalogue; desktop probes recent and local addresses. A new `round`
+ *  looks again. `others` is the desktop scratchpad notice (#574). */
 export function useStations(
   active: boolean,
   round = 0,
   current?: string,
-  connected?: Found,
 ): { found: Found[]; others: string[]; looking: boolean } {
   const [found, setFound] = useState<Found[]>([]);
   const [others, setOthers] = useState<string[]>([]);
   const [looking, setLooking] = useState(active);
   useEffect(() => {
-    if (!active || GUEST) return;
+    void round; // The Look again counter intentionally restarts this effect.
+    if (!active) return;
     let live = true;
     setFound([]);
     setOthers([]);
     setLooking(true);
+    if (GUEST) {
+      void runningStations().then((running) => {
+        if (!live) return;
+        setFound((running ?? []).map(foundRunning));
+        setLooking(false);
+      });
+      return () => {
+        live = false;
+      };
+    }
     const all = candidates(current ? [current, ...recent()] : recent());
     const running = runningStations();
     void Promise.all(
@@ -178,8 +195,5 @@ export function useStations(
       live = false;
     };
   }, [active, round, current]);
-  // The host grants one station through the hub. Its hello is authoritative.
-  // Never query the host listing, the local ports or desktop history here.
-  if (GUEST) return { found: active && connected ? [connected] : [], others: [], looking: false };
   return { found, others, looking };
 }

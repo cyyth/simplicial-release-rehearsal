@@ -30,9 +30,15 @@ test("inside a linked group, at any depth, the blocks are its file's", () => {
 });
 
 test("running: each reason in turn, the first that holds", () => {
-  const ok = { running: false, connected: true, nodes: [block("a")] };
+  const ok = { running: false, opening: false, connected: true, nodes: [block("a")] };
   assert.equal(whyNoRun(ok), "");
   assert.equal(whyNoRun({ ...ok, running: true, connected: false }), "A run is in progress");
+  assert.equal(whyNoRun({ ...ok, opening: true }), "The requested flow is still opening");
+  assert.equal(
+    whyNoRun({ ...ok, running: true, opening: true }),
+    "A run is in progress",
+    "a live or queued run keeps its cancel affordance while another file is opening",
+  );
   assert.equal(whyNoRun({ ...ok, connected: false, nodes: [] }), "Not connected to a station");
   assert.match(whyNoRun({ ...ok, nodes: [] }), /^The flow is empty/);
   assert.match(whyNoRun({ ...ok, nodes: [block("a", true), group("g", { lost: "moved" })] }), /^A block this station/);

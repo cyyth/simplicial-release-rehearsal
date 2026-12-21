@@ -133,11 +133,20 @@ json found(const char* where, const StationInfo& s, const Elsewhere& outside, co
   else {
     const fs::path dir = runs_from(root, s);
     std::error_code ec;
-    for (const auto& r : outside.running)
-      if (r.name == s.name && !r.at.empty() && fs::weakly_canonical(r.at, ec) == dir) {
-        out["port"] = r.port;
-        break;
+    for (const auto& r : outside.running) {
+      if (r.name != s.name || r.at.empty() || fs::weakly_canonical(r.at, ec) != dir) continue;
+      if (s.at.extension() == ".pst") {
+        // Same-stem exports unpack into one directory. A live host belongs to a package only when both
+        // its original archive path and digest match the visible package currently being resolved.
+        if (r.package_path.empty() || r.sha256 != s.sha256) continue;
+        std::error_code package_ec, selected_ec;
+        const fs::path running_package = fs::weakly_canonical(r.package_path, package_ec);
+        const fs::path selected_package = fs::weakly_canonical(root / s.at, selected_ec);
+        if (package_ec || selected_ec || running_package != selected_package) continue;
       }
+      out["port"] = r.port;
+      break;
+    }
   }
   return {{"found", out}};
 }
@@ -185,7 +194,7 @@ std::vector<StationInfo> stations(const std::vector<fs::path>& at) {
   for (const auto& p : at) {
     if (fs::is_directory(p, ec)) {
       const auto m = StationManager::load_manifest(p);
-      if (!m.name.empty()) out.push_back({p, m.name, m.version, "", 0});
+      if (!m.name.empty()) out.push_back({p, m.name, m.version, "", 0, {}});
     } else if (fs::is_regular_file(p, ec)) {
       args.push_back(p.string());
     }
@@ -200,7 +209,7 @@ std::vector<StationInfo> stations(const std::vector<fs::path>& at) {
   if (!doc.is_object() || !doc.value("stations", json()).is_array()) return out;
   for (const auto& s : doc["stations"]) {
     if (s.value("name", "").empty()) continue;
-    out.push_back({fs::path(s.value("path", "")), s["name"], s.value("version", ""), s.value("sha256", ""), 0});
+    out.push_back({fs::path(s.value("path", "")), s["name"], s.value("version", ""), s.value("sha256", ""), 0, {}});
   }
   return out;
 }
@@ -224,7 +233,7 @@ Elsewhere elsewhere() {
                          : builtin              ? StationManager::resolve_station_dir("scratchpad")
                                                 : r.cwd;
     const auto m = dir.empty() ? StationManifest{} : StationManager::load_manifest(dir);
-    out.running.push_back({dir, r.engine, m.name.empty() ? "" : m.version, "", r.port});
+    out.running.push_back({dir, r.engine, m.name.empty() ? "" : m.version, r.package_sha256, r.port, r.package_path});
   }
   return out;
 }
@@ -235,7 +244,10 @@ json entries(const fs::path& root, const Elsewhere& outside) {
   for (auto& e : tree) {
     const std::string p = e["path"];
     for (const auto& s : in_hub) {
-      if (s.at.generic_string() == p) e["station"] = {{"name", s.name}, {"version", s.version}};
+      if (s.at.generic_string() == p) {
+        e["station"] = {{"name", s.name}, {"version", s.version}};
+        if (!s.sha256.empty()) e["station"]["sha256"] = s.sha256;
+      }
     }
     if (!ends_with(p, ".psf")) continue;
     const auto h = header(root / p);
@@ -256,7 +268,12 @@ json entries(const fs::path& root, const Elsewhere& outside) {
 json find(const fs::path& root, const std::string& psf, const std::string& name, const std::string& version,
           const Elsewhere& outside) {
   std::string n = name, v = version, path;
+  const json tree = root.empty() ? json::array() : files(root);
+  const auto in_hub = root.empty() ? std::vector<StationInfo>{} : hub_stations(root, tree);
   if (!root.empty() && !psf.empty()) {
+    for (const auto& station : in_hub)
+      if (station.at.generic_string() == fs::path(psf).lexically_normal().generic_string())
+        return found("path", station, outside, root);
     if (const auto at = inside(root, psf)) {
       if (const auto h = header(*at)) {
         if (n.empty()) n = h->value("name", "");
@@ -266,8 +283,7 @@ json find(const fs::path& root, const std::string& psf, const std::string& name,
     }
   }
   if (n.empty()) return {{"error", "no station named"}};
-  const json tree = root.empty() ? json::array() : files(root);
-  return resolve(root, root.empty() ? std::vector<StationInfo>{} : hub_stations(root, tree), psf, n, v, path, outside);
+  return resolve(root, in_hub, psf, n, v, path, outside);
 }
 
 json known(const std::string& cli) {

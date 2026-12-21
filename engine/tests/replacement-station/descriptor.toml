@@ -1,0 +1,17 @@
+# The desktop package-replacement e2e's station: x' = u − k·x on a unit step, so y(1) = 1 − e^−k.
+domain = "tiny"
+import = ["base", "board", "signal", "continuous"]
+
+[station]
+objects = [{ id = "tiny-1", type = "tiny", props = { k = 1.0 } }]
+
+[graph]
+nodes = [
+  { id = "constant-1", type = "constant", params = { value = 1.0 }, pos = [0, 0] },
+  { id = "tiny-1", type = "tiny", pos = [200, 0] },
+  { id = "graph-y", type = "graph", pos = [400, 0] },
+]
+edges = [
+  { from = ["constant-1", "y"], to = ["tiny-1", "u"] },
+  { from = ["tiny-1", "y"], to = ["graph-y", "in"] },
+]

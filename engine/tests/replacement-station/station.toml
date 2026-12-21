@@ -1,0 +1,12 @@
+[station]
+format = 0
+name = "tiny"
+version = "0.1.0"
+language = "cpp"
+run = "build/tiny"
+descriptor = "descriptor.toml"
+solver = "rk4"
+
+[run]
+duration = 1.0
+dt = 0.01

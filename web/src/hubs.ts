@@ -24,6 +24,7 @@ import type { ShelfPss } from "./flow/librarySearch.ts";
 import { docsUrl } from "./docs.ts";
 import { messageSpec } from "./messages.ts";
 import type { PresenceResponse } from "./presence.ts";
+import { parseStartedStation, type StartedStation } from "./stationRouting.ts";
 
 export { parseFlow };
 
@@ -86,7 +87,7 @@ export const toHub = (h: ServedHub): Hub => ({
 });
 
 /** A station as a hub entry names it: a .pst's or station folder's station.toml, a .psf's header. */
-export type EntryStation = { name: string; version?: string; path?: string };
+export type EntryStation = { name: string; sha256?: string; version?: string; path?: string };
 /** A row as the server gives it: a .pst's `station`, a .psf's `station`, its `parent` (the path of its .pst; null: its
  *  station is found nowhere) and `warn` (why), which the kit's picker reads (`byParent`). */
 export type Row = {
@@ -116,7 +117,7 @@ export const stem = (path: string) => path.slice(path.lastIndexOf("/") + 1).repl
  *  stopped (another session's, another Paperboat home's) is asked nothing, and the window says so (ServerGone, #395). */
 // Shared servers may be temporarily unreachable. Keep the kit's server ID guard, but
 // use a logical key so a network outage doesn't trigger the local port shutdown probe.
-export const PAGE_SERVER = GUEST ? "hub:" + APP_BASE : "/";
+export const PAGE_SERVER = GUEST ? `hub:${APP_BASE}` : "/";
 const served = (url: string, init?: RequestInit) =>
   serverFetch(appUrl(url), { cache: "no-store", ...init }, PAGE_SERVER);
 
@@ -458,13 +459,27 @@ const params = (w: Which) => `?${new URLSearchParams(Object.entries(w).filter((e
 export const findStation = async (w: Which): Promise<Finding> =>
   GUEST ? { missing: { name: w.name ?? "" }, looked: [] } : (await ask(`/__paperboat/station/find${params(w)}`)).json();
 /** Start a station (a .pst or folder in a hub, or an installed one by name): its port, once it is on its way. */
-export const startStation = async (w: Which): Promise<{ port: number; url: string; ws?: string }> =>
-  (await ask(`/__paperboat/station/start${params(w)}`, page())).json();
+export const startStation = async (w: Which): Promise<StartedStation> => {
+  if (GUEST) {
+    if (!w.hub || !w.path || Object.keys(w).some((key) => key !== "hub" && key !== "path") || !w.path.endsWith(".pst"))
+      throw new Error("Choose an approved station package in this hub.");
+    const entry = (await listHub({ hub: w.hub })).find((row) => row.kind === "file" && row.path === w.path);
+    const digest = entry?.station?.sha256;
+    if (!entry?.station?.name || !digest || !/^[a-f\d]{64}$/i.test(digest))
+      throw new Error("That station package is not approved in this hub.");
+  }
+  const started = (await (await ask(`/__paperboat/station/start${params(w)}`, page())).json()) as unknown;
+  return parseStartedStation(started, GUEST);
+};
 /** What the start of the station on `port` wrote (its build). */
-export const stationLog = async (port: number): Promise<string> =>
-  (await ask(`/__paperboat/station/log?port=${port}`)).text();
+export const stationLog = async (port: number): Promise<string> => {
+  if (GUEST && !(await runningStations())?.some((station) => station.port === port))
+    throw new Error("That station is not available to this hub.");
+  return (await ask(`/__paperboat/station/log?port=${port}`)).text();
+};
 /** Install the toolkits the start on `port` failed for, then start it again there (the wait screen's Install). */
 export const installMissing = async (port: number): Promise<void> => {
+  if (GUEST) throw new Error("Station toolkit installation is managed by the server.");
   await ask(`/__paperboat/station/install?port=${port}`, page());
 };
 /** What the wait screen polls: each station starting or running. */
@@ -477,16 +492,56 @@ export type Status = {
   /** Failed for these optional toolkits, not installed: the wait screen offers to install them. */
   missing?: string[];
 };
-/** The stations this Simplicial has a record of, and what else listens on the station ports (its engine is then a guess,
- *  never "scratchpad"). Null when they can't be asked for (the page has no server of its own). */
-export type Running = { engine: string; port: number };
+/** A running station. Shared guests get only the hub's scratchpad and approved packages, with their exact package
+ *  identity; desktop keeps the existing local list. */
+export type Running = { engine: string; port: number; path?: string; version?: string; sha256?: string };
 export async function runningStations(): Promise<Running[] | null> {
   try {
-    const list = (await (await ask("/__paperboat/stations")).json()) as Running[];
-    return Array.isArray(list) ? list : null;
+    const list = (await (await ask("/__paperboat/stations")).json()) as unknown;
+    if (!Array.isArray(list)) return null;
+    const stations = list.flatMap((item): Running[] => {
+      if (
+        !item ||
+        typeof item !== "object" ||
+        typeof item.engine !== "string" ||
+        !item.engine ||
+        !Number.isInteger(item.port) ||
+        item.port < 1 ||
+        item.port > 65535 ||
+        (item.path !== undefined && typeof item.path !== "string") ||
+        (item.version !== undefined && typeof item.version !== "string") ||
+        (item.sha256 !== undefined && typeof item.sha256 !== "string")
+      )
+        return [];
+      const scratchpad = item.engine === "scratchpad" && item.path === undefined;
+      if (
+        GUEST &&
+        !scratchpad &&
+        (typeof item.path !== "string" ||
+          !item.path.endsWith(".pst") ||
+          item.path.startsWith("/") ||
+          item.path.includes("\\") ||
+          /(^|\/)\.\.(\/|$)/.test(item.path) ||
+          typeof item.sha256 !== "string" ||
+          !/^[a-f\d]{64}$/i.test(item.sha256))
+      )
+        return [];
+      return [
+        {
+          engine: item.engine,
+          port: item.port,
+          ...(item.path !== undefined ? { path: item.path } : {}),
+          ...(item.version !== undefined ? { version: item.version } : {}),
+          ...(item.sha256 !== undefined ? { sha256: item.sha256 } : {}),
+        },
+      ];
+    });
+    const counts = new Map<number, number>();
+    for (const station of stations) counts.set(station.port, (counts.get(station.port) ?? 0) + 1);
+    return stations.filter((station) => counts.get(station.port) === 1);
   } catch {
     return null;
   }
 }
 export const stationStatus = async (): Promise<Status[]> =>
-  ((await (await ask("/__paperboat/status")).json()) as { stations?: Status[] }).stations ?? [];
+  GUEST ? [] : (((await (await ask("/__paperboat/status")).json()) as { stations?: Status[] }).stations ?? []);

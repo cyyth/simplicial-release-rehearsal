@@ -9,8 +9,10 @@ import {
   openedChanged,
   refOf,
   sharedStation,
+  sharedPackage,
   otherWay,
   startOf,
+  stationSearch,
   startedNote,
   toSearch,
   versionNote,
@@ -125,6 +127,17 @@ test("?open= survives the switch, with what started the station", () => {
   assert.deepEqual(fromSearch("open=flows%2Fa.psf"), { open: { path: "flows/a.psf" } }); // another app's bare path
 });
 
+test("an explicit station switch drops stale flow and start intent", () => {
+  const search = stationSearch(
+    "/h/current/simplicial/ws/station/51302",
+    "open=h:old.psf&start=%7B%7D&use=1&nostation=1&theme=dark",
+  );
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(search)), {
+    theme: "dark",
+    station: "/h/current/simplicial/ws/station/51302",
+  });
+});
+
 // #263: a station whose engine name isn't its station.toml name. The window that opened on the flow starts it
 // (?start=); that window, whose station still calls itself another name, must not start it again, nor offer to.
 test("the window a switch started doesn't switch again when its station calls itself another name", () => {
@@ -185,11 +198,9 @@ test("a flow's station header: the name, its version and sha256 when it has them
   assert.deepEqual(refOf({ name: "cart", version: "", sha256: undefined }, ""), { name: "cart", path: "" });
 });
 
-test("only an unqualified empty station can inherit the shared scratchpad", () => {
+test("only an unqualified empty station ref maps to the shared scratchpad", () => {
   const empty = { name: "" };
-  assert.deepEqual(sharedStation(empty, "scratchpad"), { name: "scratchpad" });
-  assert.equal(sharedStation(empty, ""), empty);
-  assert.equal(sharedStation(empty, "cart"), empty);
+  assert.deepEqual(sharedStation(empty), { name: "scratchpad" });
   for (const reference of [
     { name: "cart" },
     { name: "", path: "cart.pst" },
@@ -197,6 +208,29 @@ test("only an unqualified empty station can inherit the shared scratchpad", () =
     { name: "", sha256: "abc" },
     { name: "scratchpad", path: "station.pst" },
   ]) {
-    assert.equal(sharedStation(reference, "scratchpad"), reference);
+    assert.equal(sharedStation(reference), reference);
   }
+});
+
+test("guest package discovery requires a matching visible station", () => {
+  const station = { name: "motor", version: "1", sha256: "a".repeat(64) };
+  const path = "models/test.pst";
+  const rows = [{ kind: "file" as const, path, station }];
+  assert.deepEqual(sharedPackage(station, path, rows), { found: { where: "path", path, ...station } });
+  assert.deepEqual(sharedPackage(station, undefined, rows), { found: { where: "path", path, ...station } });
+  assert.equal(sharedPackage({ name: station.name, version: station.version }, undefined, rows), null);
+  assert.equal(sharedPackage(station, path, []), null);
+  assert.equal(sharedPackage(station, "other.pst", rows), null);
+  for (const change of [{ name: "other" }, { version: "2" }, { sha256: "b".repeat(64) }])
+    assert.equal(sharedPackage({ ...station, ...change }, path, rows), null);
+  assert.equal(
+    sharedPackage(station, undefined, [...rows, { kind: "file", path: "other/motor.pst", station: { ...station } }]),
+    null,
+    "an unqualified same-name reference must not choose one of several packages",
+  );
+  assert.equal(
+    sharedPackage(station, "models/test.pst", [{ kind: "file", path, station: { ...station, sha256: undefined } }]),
+    null,
+    "the visible package digest is required",
+  );
 });

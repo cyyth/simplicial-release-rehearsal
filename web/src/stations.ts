@@ -1,10 +1,10 @@
-// Finding a station: the ones this page has used, and any on this machine's station ports (51301 up, as
-// the examples' station.toml give them). Each is asked for its hello; the ones that answer are listed with
-// the name they give.
+// Desktop finding probes recent and local stations for their hello. Shared pages use only the authenticated hub's
+// station list and never probe machine ports.
 import { readStored, writeStored } from "@paperboatlab/ui";
-import { GUEST, runningStations, type Running } from "./hubs.ts";
+import { APP_BASE, GUEST, runningStations, type Running } from "./hubs.ts";
+import { stationSearch } from "./stationLink.ts";
 
-export type Found = { url: string; name: string; version?: string };
+export type Found = { url: string; name: string; version?: string; sha256?: string; path?: string; port?: number };
 
 const RECENT = "simplicial.stations";
 const PORTS = Array.from({ length: 12 }, (_, i) => 51301 + i);
@@ -23,6 +23,66 @@ export function toAddress(typed: string): string {
 export const recent = (): string[] => readStored(RECENT, isList) ?? [];
 export function remember(url: string) {
   writeStored(RECENT, [url, ...recent().filter((u) => u !== url)].slice(0, 8));
+}
+
+/** The same-app gateway route for one hub-approved station. */
+export const stationUrl = (port: number) => (GUEST ? `${APP_BASE}/ws/station/${port}` : `ws://localhost:${port}`);
+
+/** Read the station's port from its desktop socket URL or shared gateway path. */
+export function stationPortOf(url: string, guest = GUEST): number {
+  const found = guest ? /\/ws\/station\/(\d+)\/?$/.exec(url) : /:(\d+)/.exec(url.replace(/^wss?:\/\//, ""));
+  const port = Number(found?.[1] ?? 0);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0;
+}
+
+export function foundRunning(running: Running): Found {
+  const scratchpad = running.engine === "scratchpad" && running.path === undefined;
+  return {
+    url: stationUrl(running.port),
+    name: running.engine,
+    port: running.port,
+    ...(running.path !== undefined ? { path: running.path } : {}),
+    ...(!scratchpad && running.version !== undefined ? { version: running.version } : {}),
+    ...(!scratchpad && running.sha256 !== undefined ? { sha256: running.sha256 } : {}),
+  };
+}
+
+/** A connected scratchpad is a known station even on an older gateway without the shared station catalogue. The page
+ *  must be open on the exact hub-scoped route and the station hello must identify itself as the scratchpad. */
+export function connectedSharedScratchpad(
+  connected: boolean,
+  engine: string,
+  url: string,
+  appBase: string,
+): Running | undefined {
+  const port = stationPortOf(url, true);
+  return connected && engine === "scratchpad" && port && url === `${appBase}/ws/station/${port}`
+    ? { engine, port }
+    : undefined;
+}
+
+/** A missing shared catalogue may expose only the already-connected default scratchpad. A valid empty catalogue or a
+ *  package connection never falls back to it. */
+export function sharedStationChoices(running: readonly Running[] | null, connected?: Found): Found[] {
+  if (running !== null) return running.map(foundRunning);
+  return connected?.name === "scratchpad" && connected.port ? [connected] : [];
+}
+
+/** A running package is the same station only when its approved path, name, version and digest all match. */
+export function sameRunningStation(
+  running: Running | undefined,
+  station: { name: string; path?: string; version?: string; sha256?: string },
+): boolean {
+  if (!running || running.engine !== station.name) return false;
+  if (station.name === "scratchpad" && !station.path && !station.version && !station.sha256)
+    return running.engine === "scratchpad" && !running.path;
+  return (
+    !!station.path &&
+    !!station.sha256 &&
+    running.path === station.path &&
+    running.version === station.version &&
+    running.sha256?.toLowerCase() === station.sha256.toLowerCase()
+  );
 }
 
 /** Where to look: the recent ones first, then the local station ports; each once. */
@@ -78,10 +138,11 @@ export async function scratchpadTaken(): Promise<boolean> {
   return !!f && othersScratchpad(f, await runningStations());
 }
 
-/** Open the page on another station: its address in ?station=, the rest of the page as it is. */
+/** Open the page on another station. A deliberate switch clears any previous flow or package start intent. */
 export function openStation(url: string) {
-  remember(url);
-  const q = new URLSearchParams(location.search);
-  q.set("station", url);
-  location.search = q.toString();
+  if (GUEST) {
+    const prefix = `${APP_BASE}/ws/station/`;
+    if (!url.startsWith(prefix) || !stationPortOf(url)) return;
+  } else remember(url);
+  location.search = stationSearch(url, location.search);
 }

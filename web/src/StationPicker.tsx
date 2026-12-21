@@ -5,11 +5,20 @@ import { Dialog, Key } from "@paperboatlab/ui";
 import { baseName } from "@paperboatlab/ui/workspace";
 import { GUEST, runningStations } from "./hubs.ts";
 import { say } from "./messages.ts";
-import { candidates, foundRunning, othersScratchpad, probe, recent, toAddress, type Found } from "./stations.ts";
+import {
+  candidates,
+  othersScratchpad,
+  probe,
+  recent,
+  sharedStationChoices,
+  toAddress,
+  type Found,
+} from "./stations.ts";
 import { HELP } from "./docs.ts";
 
 export function StationPicker({
   current,
+  connected,
   wait,
   onClose,
   onStation,
@@ -20,6 +29,8 @@ export function StationPicker({
 }: {
   /** The station this page is on, or trying. */
   current: string;
+  /** The hello-confirmed shared scratchpad, when the older gateway cannot list stations. */
+  connected?: Found;
   /** No station yet: it can't be closed. */
   wait?: boolean;
   onClose: () => void;
@@ -34,7 +45,7 @@ export function StationPicker({
   onRecent?: (path: string) => void;
 }) {
   const [round, setRound] = useState(0);
-  const { found, others, looking } = useStations(true, round, current);
+  const { found, others, looking } = useStations(true, round, current, connected);
   const [typed, setTyped] = useState("");
   const address = toAddress(typed);
 
@@ -157,6 +168,7 @@ export function useStations(
   active: boolean,
   round = 0,
   current?: string,
+  connected?: Found,
 ): { found: Found[]; others: string[]; looking: boolean } {
   const [found, setFound] = useState<Found[]>([]);
   const [others, setOthers] = useState<string[]>([]);
@@ -171,7 +183,7 @@ export function useStations(
     if (GUEST) {
       void runningStations().then((running) => {
         if (!live) return;
-        setFound((running ?? []).map(foundRunning));
+        setFound(sharedStationChoices(running, connected));
         setLooking(false);
       });
       return () => {
@@ -194,6 +206,6 @@ export function useStations(
     return () => {
       live = false;
     };
-  }, [active, round, current]);
+  }, [active, round, current, connected]);
   return { found, others, looking };
 }

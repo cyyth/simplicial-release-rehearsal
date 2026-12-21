@@ -90,6 +90,7 @@ import {
   openStation,
   remember,
   sameRunningStation,
+  connectedSharedScratchpad,
   SCRATCHPAD_PORT,
   scratchpadTaken,
   stationPortOf,
@@ -388,7 +389,10 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const [ref, setRef] = useState<StationRef>({ name: "" });
   const currentSharedStation = async (): Promise<Running | undefined> => {
     if (!GUEST || !state.engine || !PORT) return undefined;
-    return (await runningStations())?.find((station) => station.port === PORT && station.engine === state.engine);
+    const listed = await runningStations();
+    return listed
+      ? listed.find((station) => station.port === PORT && station.engine === state.engine)
+      : connectedSharedScratchpad(state.connection === "open", state.engine, URL_, APP_BASE);
   };
   // The open flow's changes that don't fit its station (E4, E9): kept in the file, shown nowhere, until removed.
   const [kept, setKept] = useState<Misfit[]>([]);
@@ -606,16 +610,22 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     if (GUEST) {
       try {
         const running = await runningStations();
-        active = running?.find((station) => station.port === PORT && station.engine === state.engine);
-        if (!running || !active) return void cantFind(doc, at, null);
+        active = running
+          ? running.find((station) => station.port === PORT && station.engine === state.engine)
+          : connectedSharedScratchpad(state.connection === "open", state.engine, URL_, APP_BASE);
+        if (!active) return void cantFind(doc, at, null);
         if (use) {
           mine = true;
           f = { found: placeFromRunning(active) };
         } else {
           if (made.name === "scratchpad") {
-            const scratchpad = running.find((station) => sameRunningStation(station, made));
+            const scratchpad = running
+              ? running.find((station) => sameRunningStation(station, made))
+              : sameRunningStation(active, made)
+                ? active
+                : undefined;
             if (scratchpad) target = placeFromRunning(scratchpad);
-          } else if (root?.hub) {
+          } else if (running && root?.hub) {
             const path = made.path === undefined ? undefined : besidePath(at.path, made.path);
             const found = sharedPackage(made, path, await listHub(root));
             if (found && "found" in found) {
@@ -624,7 +634,13 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
             }
           }
           const foundTarget = target;
-          const exact = foundTarget ? running.find((station) => sameRunningStation(station, foundTarget)) : undefined;
+          const exact = foundTarget
+            ? running
+              ? running.find((station) => sameRunningStation(station, foundTarget))
+              : sameRunningStation(active, foundTarget)
+                ? active
+                : undefined
+            : undefined;
           mine = !!exact && exact.port === active.port;
           f = target ? { found: { ...target, ...(exact ? { port: exact.port } : {}) } } : null;
         }
@@ -1417,7 +1433,13 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   });
   // Ctrl K lists stations from this station's local catalogue or the shared hub's approved list.
   const chooseStation = (station: Found) => guard(() => openStation(station.url));
-  const stations = useStations(!!search && !search.at, 0, URL_).found;
+  const connected = useMemo(() => {
+    const station = connectedSharedScratchpad(GUEST && state.connection === "open", state.engine, URL_, APP_BASE);
+    return station
+      ? { url: `${APP_BASE}/ws/station/${station.port}`, name: station.engine, port: station.port }
+      : undefined;
+  }, [state.connection, state.engine]);
+  const stations = useStations(!!search && !search.at, 0, URL_, connected).found;
   const searchList: SearchItem[] = search?.at
     ? blockList
     : searchItems({
@@ -1831,6 +1853,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         {(picker || (!booted && retrying && !startFailed && !OPENING.start && !pending)) && (
           <StationPicker
             current={URL_}
+            connected={connected}
             wait={!booted}
             onClose={() => close("picker")}
             onStation={chooseStation}

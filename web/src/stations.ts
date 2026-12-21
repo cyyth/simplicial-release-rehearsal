@@ -47,6 +47,27 @@ export function foundRunning(running: Running): Found {
   };
 }
 
+/** A connected scratchpad is a known station even on an older gateway without the shared station catalogue. The page
+ *  must be open on the exact hub-scoped route and the station hello must identify itself as the scratchpad. */
+export function connectedSharedScratchpad(
+  connected: boolean,
+  engine: string,
+  url: string,
+  appBase: string,
+): Running | undefined {
+  const port = stationPortOf(url, true);
+  return connected && engine === "scratchpad" && port && url === `${appBase}/ws/station/${port}`
+    ? { engine, port }
+    : undefined;
+}
+
+/** A missing shared catalogue may expose only the already-connected default scratchpad. A valid empty catalogue or a
+ *  package connection never falls back to it. */
+export function sharedStationChoices(running: readonly Running[] | null, connected?: Found): Found[] {
+  if (running !== null) return running.map(foundRunning);
+  return connected?.name === "scratchpad" && connected.port ? [connected] : [];
+}
+
 /** A running package is the same station only when its approved path, name, version and digest all match. */
 export function sameRunningStation(
   running: Running | undefined,

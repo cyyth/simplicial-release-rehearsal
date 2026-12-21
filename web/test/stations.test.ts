@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { candidates, othersScratchpad, sameRunningStation, stationPortOf, toAddress } from "../src/stations.ts";
+import {
+  candidates,
+  connectedSharedScratchpad,
+  othersScratchpad,
+  sameRunningStation,
+  sharedStationChoices,
+  stationPortOf,
+  toAddress,
+} from "../src/stations.ts";
 
 test("a typed address becomes a station's ws:// address", () => {
   assert.equal(toAddress("51302"), "ws://localhost:51302");
@@ -16,6 +24,24 @@ test("station ports come from the right desktop or hub-scoped address", () => {
   assert.equal(stationPortOf("/h/current/simplicial/ws/station/51303", true), 51303);
   assert.equal(stationPortOf("ws://localhost:51302", true), 0);
   assert.equal(stationPortOf("/h/current/simplicial/ws/station/70000", true), 0);
+});
+
+test("an unavailable shared catalogue keeps only a hello-confirmed hub scratchpad", () => {
+  const base = "/h/synthetic/simplicial";
+  const url = `${base}/ws/station/51305`;
+  const connectedRun = connectedSharedScratchpad(true, "scratchpad", url, base);
+  assert.deepEqual(connectedRun, { engine: "scratchpad", port: 51305 });
+  const connected = { url, name: "scratchpad", port: 51305 };
+  assert.deepEqual(sharedStationChoices(null, connected), [connected]);
+  assert.deepEqual(sharedStationChoices([], connected), [], "an available empty catalogue is authoritative");
+  assert.deepEqual(sharedStationChoices(null, { ...connected, name: "motor" }), []);
+  assert.equal(connectedSharedScratchpad(false, "scratchpad", url, base), undefined);
+  assert.equal(connectedSharedScratchpad(true, "motor", url, base), undefined);
+  assert.equal(connectedSharedScratchpad(true, "scratchpad", "ws://localhost:51305", base), undefined);
+  assert.equal(
+    connectedSharedScratchpad(true, "scratchpad", `${base}/ws/station/51305`, "/h/another/simplicial"),
+    undefined,
+  );
 });
 
 test("it looks at the recent stations first, then the local ports, each once", () => {

@@ -166,6 +166,18 @@ std::vector<RunningStation> StationManager::list_running_stations() {
     }
   }
 
+  // A station started from a .pst: the start record of the process that started it names the archive and digest it
+  // was unpacked from (its own record has the unpacked folder, one for every export of that name). A later start on a
+  // port replaces an earlier one, and a failed start has no station.
+  for (const auto& start : list_starting_stations()) {
+    if (start.state == "failed" || start.package_path.empty() || start.package_sha256.empty()) continue;
+    for (auto& b : result)
+      if (b.port == start.port) {
+        b.package_path = start.package_path;
+        b.package_sha256 = start.package_sha256;
+      }
+  }
+
   // Fallback probe for the station ports: the examples (51301..51310), then the next free numbers. Only in the
   // user's own session: with a runtime dir of its own (a sandbox's, a test's) what listens there is someone else's (#301).
   const char* own_dir = std::getenv("PAPERBOAT_RUNTIME_DIR");
@@ -246,6 +258,8 @@ void StationManager::write_start_record(StartingStation& b) {
               {"updated_at_ms", b.updated_at_ms}};
   if (!b.error.empty()) doc["error"] = b.error;
   if (!b.missing.empty()) doc["missing"] = b.missing;
+  if (!b.package_path.empty()) doc["package_path"] = b.package_path.string();
+  if (!b.package_sha256.empty()) doc["package_sha256"] = b.package_sha256;
   // Written whole, then renamed into place: a reader never sees half a record.
   const fs::path path = start_record_path(b.pid);
   const fs::path tmp = path.string() + ".tmp";
@@ -286,6 +300,8 @@ std::vector<StartingStation> StationManager::list_starting_stations() {
         b.updated_at_ms = doc.value("updated_at_ms", int64_t{0});
         b.error = doc.value("error", "");
         b.missing = doc.value("missing", std::vector<std::string>{});
+        b.package_path = doc.value("package_path", "");
+        b.package_sha256 = doc.value("package_sha256", "");
       } catch (...) {
         b.pid = 0;  // unreadable: pruned below
       }

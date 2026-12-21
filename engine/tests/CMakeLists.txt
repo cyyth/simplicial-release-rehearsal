@@ -198,6 +198,12 @@ add_executable(paperboat_chatty_station chatty-station/main.cpp)
 target_link_libraries(paperboat_chatty_station PRIVATE paperboat::toolkit paperboat::core paperboat_warnings)
 add_dependencies(paperboat_tests paperboat_chatty_station)
 target_compile_definitions(paperboat_tests PRIVATE PAPERBOAT_TEST_CHATTY_STATION="$<TARGET_FILE:paperboat_chatty_station>")
+# The desktop package-replacement e2e's station (web/e2e/desktopPackageReplacement.test.ts): x' = u - k x, run as the station
+# host of a .pst (--module, --descriptor, --port), so the e2e starts a package through the real `start` with a station built here.
+add_executable(paperboat_replacement_station replacement-station/main.cpp)
+target_link_libraries(paperboat_replacement_station PRIVATE paperboat::toolkit paperboat::core paperboat_warnings)
+target_compile_definitions(paperboat_replacement_station
+  PRIVATE PAPERBOAT_DESCRIPTOR="${CMAKE_CURRENT_SOURCE_DIR}/replacement-station/descriptor.toml")
 # Toolkit plugins (pb#352): two tiny ones, one built for another paperboat.
 if(PAPERBOAT_SHARED_LIBS)
   foreach(plugin good bad)

@@ -8,7 +8,7 @@ import {
   movedNote,
   openedChanged,
   refOf,
-  sameSharedReference,
+  sameStationReference,
   sharedStation,
   sharedPackage,
   otherWay,
@@ -213,7 +213,7 @@ test("only an unqualified empty station ref maps to the shared scratchpad", () =
   }
 });
 
-test("a shared Save preserves an exact reference but refreshes a rebuilt or moved package", () => {
+test("Save preserves an exact station reference but refreshes a rebuilt or moved package", () => {
   const place: Place = {
     where: "path",
     name: "motor",
@@ -222,18 +222,40 @@ test("a shared Save preserves an exact reference but refreshes a rebuilt or move
     path: "packages/motor.pst",
   };
   const exact = { name: "motor", version: "1", sha256: "b".repeat(64), path: "../packages/motor.pst" };
-  assert.equal(sameSharedReference(exact, place, "flows/rebuild.psf"), true);
+  assert.equal(sameStationReference(exact, place, "flows/rebuild.psf"), true);
   assert.equal(
-    sameSharedReference({ ...exact, sha256: "a".repeat(64) }, place, "flows/rebuild.psf"),
+    sameStationReference({ ...exact, sha256: "a".repeat(64) }, place, "flows/rebuild.psf"),
     false,
     "saving a PSF after a re-export writes its current digest",
   );
   assert.equal(
-    sameSharedReference({ ...exact, path: "../old/motor.pst" }, place, "flows/rebuild.psf"),
+    sameStationReference({ ...exact, path: "../old/motor.pst" }, place, "flows/rebuild.psf"),
     false,
     "saving a PSF after a move writes its current relative path",
   );
-  assert.equal(sameSharedReference({ name: "scratchpad" }, { name: "scratchpad", path: "" } as Place, "f.psf"), true);
+  assert.equal(sameStationReference({ name: "scratchpad" }, { name: "scratchpad", path: "" } as Place, "f.psf"), true);
+  assert.equal(
+    sameStationReference(
+      { name: "scratchpad" },
+      { where: "path", name: "scratchpad", version: "1", sha256: "a".repeat(64), path: "scratchpad.pst" },
+      "f.psf",
+    ),
+    false,
+    "the bare scratchpad reference never matches a package namesake",
+  );
+  const folder = { where: "path" as const, name: "development", version: "1", path: "stations/development" };
+  assert.equal(
+    sameStationReference(
+      { name: "development", version: "1", path: "../stations/development" },
+      folder,
+      "flows/local.psf",
+    ),
+    true,
+  );
+  assert.equal(
+    sameStationReference({ name: "development", version: "1", path: "../old/development" }, folder, "flows/local.psf"),
+    false,
+  );
 });
 
 test("guest package discovery requires a matching visible station", () => {

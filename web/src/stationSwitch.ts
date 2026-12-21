@@ -42,7 +42,7 @@ export function stationSwitch(
               ? "This station has no visible .pst package in the hub. Choose a package from Files or Open .pst."
               : "This station has no .pst or station folder to start. Choose a station from the desktop picker.",
           );
-        const digest = GUEST ? ("where" in to ? to.sha256 : o.sha256) : undefined;
+        const digest = "where" in to ? to.sha256 : o.sha256;
         const started = await startStation(start, digest);
         station = GUEST ? `${APP_BASE}/ws/station/${started.port}` : (started.ws ?? `ws://localhost:${started.port}`);
       }

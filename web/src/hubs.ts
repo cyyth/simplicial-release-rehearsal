@@ -466,10 +466,16 @@ export const findStation = async (w: Which): Promise<Finding> =>
 /** Start a station (a .pst or folder in a hub, or an installed one by name): its port, once it is on its way. */
 export const startStation = async (w: Which, expectedSha256?: string): Promise<StartedStation> => {
   let url = `/__paperboat/station/start${params(w)}`;
-  if (GUEST) {
-    if (!w.hub || !w.path || Object.keys(w).some((key) => key !== "hub" && key !== "path") || !w.path.endsWith(".pst"))
+  // a .pst of a hub or folder, and nothing else asked for
+  const root: Root | undefined = w.hub ? { hub: w.hub } : w.folder ? { folder: w.folder } : undefined;
+  const pst =
+    w.path?.endsWith(".pst") && Object.keys(w).every((key) => key === "hub" || key === "folder" || key === "path")
+      ? w.path
+      : undefined;
+  if (GUEST || (root && pst)) {
+    if (!root || !pst || (GUEST && !root.hub))
       throw new Error("Choose a visible .pst package from Files or Open .pst.");
-    const entry = (await listHub({ hub: w.hub })).find((row) => row.kind === "file" && row.path === w.path);
+    const entry = (await listHub(root)).find((row) => row.kind === "file" && row.path === pst);
     const digest = entry?.station?.sha256;
     if (!entry?.station?.name || !digest || !/^[a-f\d]{64}$/i.test(digest))
       throw new Error(
@@ -482,7 +488,10 @@ export const startStation = async (w: Which, expectedSha256?: string): Promise<S
       throw new Error(
         "That station package changed while it was opening. Choose it again to open the current package.",
       );
-    url = sharedStationStartUrl(w.hub, w.path, digest);
+    url =
+      root.folder === undefined
+        ? sharedStationStartUrl(root.hub, pst, digest)
+        : `/__paperboat/station/start?${new URLSearchParams({ folder: root.folder, path: pst, sha256: digest })}`;
   }
   const started = (await (await ask(url, page())).json()) as unknown;
   return parseStartedStation(started, GUEST);

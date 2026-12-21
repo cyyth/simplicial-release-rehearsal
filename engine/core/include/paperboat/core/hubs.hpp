@@ -61,6 +61,8 @@ struct StationInfo {
   std::string version;
   std::string sha256;
   int port = 0;
+  // For a running host unpacked from a .pst: station folders are shared by same-stem exports.
+  std::filesystem::path package_path;
 };
 
 // The stations at these paths (.pst files, station folders): the .pst read in one call of the packer

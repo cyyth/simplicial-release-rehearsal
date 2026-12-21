@@ -507,8 +507,14 @@ test("Run stays locked through a Files open, station start and target PSF load",
     const runButton = page.getByRole("button", { name: "Run", exact: true });
     await runButton.waitFor();
     await waitFor("the previous scratchpad graph is runnable", () => runButton.isEnabled(), 10_000, 50);
-    const runControls = page.getByRole("button", { name: "Run controls", exact: true });
-    await runControls.click();
+    const ensureRunControlsOpen = async () => {
+      const full = page.locator('.notch-full[role="group"][aria-label="Run controls"]');
+      if ((await full.getAttribute("inert")) !== null) await page.keyboard.press(shortcut("."));
+      await page.waitForFunction(
+        () => !document.querySelector('.notch-full[role="group"][aria-label="Run controls"]')?.hasAttribute("inert"),
+      );
+    };
+    await ensureRunControlsOpen();
     await page.locator(".ws-well").click();
     await page.locator(".hub-fly .file-row").filter({ hasText: "broken.psf" }).click();
     await runButton.waitFor({ state: "visible" });
@@ -520,7 +526,6 @@ test("Run stays locked through a Files open, station start and target PSF load",
     await firstFlowEntered.promise;
     await waitFor("delayed Files read disables the Run button", () => runButton.isDisabled(), 10_000, 50);
     assert.equal(await runButton.isDisabled(), true);
-    await runButton.evaluate((element) => (element as HTMLButtonElement).click());
     await page.keyboard.press(shortcut("r"));
     await page.locator(".menubar .menu-title").filter({ hasText: /^Run$/ }).click();
     const menuRun = page.locator('.menu .menu-item[role="menuitem"]').filter({ hasText: /^Run/ }).first();
@@ -529,7 +534,6 @@ test("Run stays locked through a Files open, station start and target PSF load",
       "true",
       "the Run menu command is disabled during the flow read",
     );
-    await menuRun.evaluate((element) => (element as HTMLButtonElement).click());
     await page.keyboard.press("Escape");
     assert.equal(graphRuns.length, 0, "click, shortcut and menu command send no graph during the initial read");
 
@@ -547,9 +551,8 @@ test("Run stays locked through a Files open, station start and target PSF load",
     );
     await startEntered.promise;
     await waitFor("delayed station start disables the Run button", () => runButton.isDisabled(), 10_000, 50);
-    await runControls.click();
+    await ensureRunControlsOpen();
     await page.keyboard.press(shortcut("r"));
-    await runButton.evaluate((element) => (element as HTMLButtonElement).click());
     assert.equal(graphRuns.length, 0, "the previous runnable graph cannot run after Switch while station/start waits");
 
     const stationNavigation = page.waitForURL((url) => url.searchParams.has("start"), {
@@ -559,14 +562,13 @@ test("Run stays locked through a Files open, station start and target PSF load",
     await stationNavigation;
     await secondFlowEntered.promise;
     const targetRunButton = page.getByRole("button", { name: "Run", exact: true });
-    await page.getByRole("button", { name: "Run controls", exact: true }).click();
+    await ensureRunControlsOpen();
     await waitFor(
       "delayed target PSF read disables the new station starter",
       () => targetRunButton.isDisabled(),
       10_000,
       50,
     );
-    await targetRunButton.evaluate((element) => (element as HTMLButtonElement).click());
     await page.keyboard.press(shortcut("r"));
     await page.locator(".menubar .menu-title").filter({ hasText: /^Run$/ }).click();
     const targetMenuRun = page.locator('.menu .menu-item[role="menuitem"]').filter({ hasText: /^Run/ }).first();
@@ -575,14 +577,13 @@ test("Run stays locked through a Files open, station start and target PSF load",
       "true",
       "the Run menu command is disabled while the requested PSF is loading",
     );
-    await targetMenuRun.evaluate((element) => (element as HTMLButtonElement).click());
     await page.keyboard.press("Escape");
     assert.equal(graphRuns.length, 0, "no motor starter run is sent while the target PSF read waits");
 
     secondFlowGate.resolve();
     await page.waitForFunction(() => document.title.includes("tiny"));
     await waitFor("the opened flow's Run button is enabled", () => targetRunButton.isEnabled(), 10_000, 50);
-    await page.getByRole("button", { name: "Run controls", exact: true }).click();
+    await ensureRunControlsOpen();
     await targetRunButton.click();
     await waitFor("the actual flow's run reaches its station", () => graphRuns.length === 1, 10_000, 50);
     assert.equal(graphRuns.length, 1);

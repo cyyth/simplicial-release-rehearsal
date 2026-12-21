@@ -14,17 +14,16 @@ export function sharedStation(ref: StationRef): StationRef {
   return ref.name === "" && Object.keys(ref).length === 1 ? { name: "scratchpad" } : ref;
 }
 
-/** Whether a shared PSF already names the exact station currently open at `at`. A normal Save refreshes a
- *  same-path re-export's digest or a moved package's relative path when this returns false. */
-export function sameSharedReference(ref: StationRef, at: Place, psfPath: string): boolean {
+/** Whether a PSF already names the exact station currently open at `at`. A normal Save refreshes a re-export's
+ *  digest or a moved station's relative path when this returns false. */
+export function sameStationReference(ref: StationRef, at: Place, psfPath: string): boolean {
   const made = sharedStation(ref);
   if (made.name === "scratchpad" && !made.path && !made.version && !made.sha256)
-    return at.name === "scratchpad" && !at.path;
+    return at.name === "scratchpad" && !at.path && !at.version && !at.sha256;
   return (
     made.name === at.name &&
     made.version === at.version &&
-    !!made.sha256 &&
-    made.sha256.toLowerCase() === at.sha256?.toLowerCase() &&
+    (made.sha256 === undefined ? at.sha256 === undefined : made.sha256.toLowerCase() === at.sha256?.toLowerCase()) &&
     made.path !== undefined &&
     besidePath(psfPath, made.path) === at.path
   );

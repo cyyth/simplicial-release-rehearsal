@@ -24,6 +24,7 @@ import type { ShelfPss } from "./flow/librarySearch.ts";
 import { docsUrl } from "./docs.ts";
 import { messageSpec } from "./messages.ts";
 import type { PresenceResponse } from "./presence.ts";
+import { parseStartedStation, type StartedStation } from "./stationRouting.ts";
 
 export { parseFlow };
 
@@ -458,7 +459,7 @@ const params = (w: Which) => `?${new URLSearchParams(Object.entries(w).filter((e
 export const findStation = async (w: Which): Promise<Finding> =>
   GUEST ? { missing: { name: w.name ?? "" }, looked: [] } : (await ask(`/__paperboat/station/find${params(w)}`)).json();
 /** Start a station (a .pst or folder in a hub, or an installed one by name): its port, once it is on its way. */
-export const startStation = async (w: Which): Promise<{ port: number; url: string; ws?: string }> => {
+export const startStation = async (w: Which): Promise<StartedStation> => {
   if (GUEST) {
     if (!w.hub || !w.path || Object.keys(w).some((key) => key !== "hub" && key !== "path") || !w.path.endsWith(".pst"))
       throw new Error("Choose an approved station package in this hub.");
@@ -467,25 +468,8 @@ export const startStation = async (w: Which): Promise<{ port: number; url: strin
     if (!entry?.station?.name || !digest || !/^[a-f\d]{64}$/i.test(digest))
       throw new Error("That station package is not approved in this hub.");
   }
-  const started = (await (await ask(`/__paperboat/station/start${params(w)}`, page())).json()) as {
-    port?: unknown;
-    url?: unknown;
-    ws?: unknown;
-  };
-  if (
-    typeof started?.port !== "number" ||
-    !Number.isInteger(started.port) ||
-    started.port < 1 ||
-    started.port > 65535 ||
-    typeof started.url !== "string" ||
-    (started.ws !== undefined && typeof started.ws !== "string")
-  )
-    throw new Error("The station start returned an invalid address.");
-  return {
-    port: started.port,
-    url: started.url,
-    ...(typeof started.ws === "string" ? { ws: started.ws } : {}),
-  };
+  const started = (await (await ask(`/__paperboat/station/start${params(w)}`, page())).json()) as unknown;
+  return parseStartedStation(started, GUEST);
 };
 /** What the start of the station on `port` wrote (its build). */
 export const stationLog = async (port: number): Promise<string> => {

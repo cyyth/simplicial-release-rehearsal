@@ -1,6 +1,7 @@
 #include "page_server.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,16 @@ namespace {
 // Where the page server writes the log of a station it started (`station/start`), by its port.
 fs::path start_log(int port) {
   return platform::runtime_dir() / ("simplicial-station-" + std::to_string(port) + ".log");
+}
+
+bool sha256_text(const std::string& value) {
+  return value.size() == 64 && std::ranges::all_of(value, [](unsigned char c) { return std::isxdigit(c); });
+}
+
+bool same_sha256(const std::string& a, const std::string& b) {
+  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
+           return std::tolower(x) == std::tolower(y);
+         });
 }
 
 }  // namespace
@@ -141,13 +152,28 @@ ix::HttpResponsePtr station_route(const std::string& path, const ix::HttpRequest
   if (request->method != "POST" || !from_page(request))
     return refuse(405, say("simplicial.msg.post-from-page", {{"what", " starts a station"}}));
   fs::path target;
+  std::string package_sha256;
   if (!root.empty()) {
     const auto at = hubs::inside(root, rel);
     if (!at ||
         !(at->extension() == ".pst" ? fs::is_regular_file(*at, ec) : fs::is_regular_file(*at / "station.toml", ec)))
       return refuse(400, say("simplicial.msg.not-a-station"));
     target = *at;
-    if (target.extension() == ".pst") workspace::remember("file", target, id);
+    if (target.extension() == ".pst") {
+      const auto packages = hubs::stations({target});
+      if (packages.size() != 1 || !sha256_text(packages.front().sha256))
+        return refuse(400, say("simplicial.msg.not-a-station"));
+      package_sha256 = packages.front().sha256;
+      const std::string requested_sha256 = query(request->uri, "sha256");
+      if (!requested_sha256.empty() && !sha256_text(requested_sha256))
+        return refuse(400, say("simplicial.msg.request", {{"why", "a SHA-256 package digest"}}));
+      if (!requested_sha256.empty() && !same_sha256(requested_sha256, package_sha256))
+        return respond(409, "text/plain; charset=utf-8",
+                       "The selected package changed while it was opening. Choose the current package again.");
+      workspace::remember("file", target, id);
+    } else if (!query(request->uri, "sha256").empty()) {
+      return refuse(400, say("simplicial.msg.request", {{"why", "a digest only for a .pst package"}}));
+    }
   } else {
     const json f = hubs::find({}, "", name, version, hubs::elsewhere());
     if (!f.contains("found") || f["found"]["where"] != "installed")
@@ -156,8 +182,10 @@ ix::HttpResponsePtr station_route(const std::string& path, const ix::HttpRequest
   }
   const int port = StationManager::find_free_port(51301, 51399);
   if (port <= 0) return refuse(503, say("simplicial.msg.no-station-port"));
+  std::vector<std::pair<std::string, std::string>> env;
+  if (!package_sha256.empty()) env.emplace_back("PAPERBOAT_START_PACKAGE_SHA256", package_sha256);
   const int pid = ProcessRunner::run_detached(
-      {platform::exe_path().string(), "start", target.string(), "--port", std::to_string(port)}, {}, {},
+      {platform::exe_path().string(), "start", target.string(), "--port", std::to_string(port)}, {}, env,
       start_log(port));
   if (pid <= 0) return refuse(500, say("simplicial.msg.cant-start", {{"name", target.filename().string()}}));
   return respond(200, "application/json",

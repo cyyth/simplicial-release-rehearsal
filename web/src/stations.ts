@@ -1,10 +1,11 @@
 // Desktop finding probes recent and local stations for their hello. Shared pages use only the authenticated hub's
 // station list and never probe machine ports.
 import { readStored, writeStored } from "@paperboatlab/ui";
-import { APP_BASE, GUEST, runningStations, type Running } from "./hubs.ts";
+import { APP_BASE, GUEST, runningStations, type Row, type Running } from "./hubs.ts";
 import { stationSearch } from "./stationLink.ts";
 
-export type Found = { url: string; name: string; version?: string; sha256?: string; path?: string; port?: number };
+/** A running station has a connection URL; a visible shared package has a path and starts when selected. */
+export type Found = { url?: string; name: string; version?: string; sha256?: string; path?: string; port?: number };
 
 const RECENT = "simplicial.stations";
 const PORTS = Array.from({ length: 12 }, (_, i) => 51301 + i);
@@ -25,7 +26,7 @@ export function remember(url: string) {
   writeStored(RECENT, [url, ...recent().filter((u) => u !== url)].slice(0, 8));
 }
 
-/** The same-app gateway route for one hub-approved station. */
+/** The same-app gateway route for one active hub station host. */
 export const stationUrl = (port: number) => (GUEST ? `${APP_BASE}/ws/station/${port}` : `ws://localhost:${port}`);
 
 /** Read the station's port from its desktop socket URL or shared gateway path. */
@@ -45,6 +46,43 @@ export function foundRunning(running: Running): Found {
     ...(!scratchpad && running.version !== undefined ? { version: running.version } : {}),
     ...(!scratchpad && running.sha256 !== undefined ? { sha256: running.sha256 } : {}),
   };
+}
+
+/** Visible shared `.pst` rows that do not already represent the same running package. */
+export function sharedPackageChoices(rows: readonly Row[], running: readonly Found[]): Found[] {
+  return rows.flatMap((row): Found[] => {
+    const station = row.station;
+    const parts = row.path.split("/");
+    if (
+      row.kind !== "file" ||
+      !row.path.endsWith(".pst") ||
+      row.path.startsWith("/") ||
+      row.path.includes("\\") ||
+      parts.some((part) => !part || part === "." || part === "..") ||
+      !station?.name ||
+      !station.sha256 ||
+      !/^[a-f\d]{64}$/i.test(station.sha256)
+    )
+      return [];
+    if (
+      running.some(
+        (active) =>
+          active.path === row.path &&
+          active.name === station.name &&
+          active.version === station.version &&
+          active.sha256?.toLowerCase() === station.sha256?.toLowerCase(),
+      )
+    )
+      return [];
+    return [
+      {
+        name: station.name,
+        path: row.path,
+        ...(station.version !== undefined ? { version: station.version } : {}),
+        sha256: station.sha256,
+      },
+    ];
+  });
 }
 
 /** A connected scratchpad is a known station even on an older gateway without the shared station catalogue. The page
@@ -68,7 +106,7 @@ export function sharedStationChoices(running: readonly Running[] | null, connect
   return connected?.name === "scratchpad" && connected.port ? [connected] : [];
 }
 
-/** A running package is the same station only when its approved path, name, version and digest all match. */
+/** A running package is the same station only when its visible path, name, version and digest all match. */
 export function sameRunningStation(
   running: Running | undefined,
   station: { name: string; path?: string; version?: string; sha256?: string },
@@ -126,7 +164,7 @@ export const SCRATCHPAD_PORT = 51301;
 /** Whether `f` is a scratchpad on this machine that this Simplicial didn't start: it isn't in `running`, its stations
  *  (null: not known, so no). It is another Simplicial's, and is never taken for this one's (#574). */
 export function othersScratchpad(f: Found, running: readonly Running[] | null): boolean {
-  const port = Number(/^ws:\/\/(?:localhost|127\.0\.0\.1):(\d+)$/.exec(f.url)?.[1] ?? 0);
+  const port = Number(/^ws:\/\/(?:localhost|127\.0\.0\.1):(\d+)$/.exec(f.url ?? "")?.[1] ?? 0);
   return (
     f.name === "scratchpad" && !!port && !!running && !running.some((r) => r.port === port && r.engine === "scratchpad")
   );

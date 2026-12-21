@@ -5,7 +5,7 @@ import { WINDOW_ID } from "../presence.ts";
 import { readLayout } from "../board/boardLayout.ts";
 import { applyOverrides, diff } from "../project.ts";
 import type { Notice } from "../projectSession.ts";
-import type { BlockDef, Connectors, Graph, StationFlow, Variables } from "../protocol.ts";
+import type { BlockDef, Connectors, Graph, StationFlow, StationRef, Variables } from "../protocol.ts";
 import { fromGraph, toFlow } from "./flowGraph.ts";
 import { type FlowNode, type Wire, withoutLooseWires, wireEnd } from "./flowModel.ts";
 import {
@@ -116,7 +116,8 @@ class GraphSession extends DocumentSession<LiveDocument, Edit> {
 function start(o: Options, original: StationFlow, key: string, render: () => void) {
   const { hub, path } = o.file!;
   const initial = asGraph(o);
-  const opened = shared(original);
+  let baseline = original;
+  const opened = shared(baseline);
   const windowId = WINDOW_ID;
   const settings = canonical(o.settings);
   let view: View = o;
@@ -134,6 +135,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
     closing = false,
     requests = 0;
   let pending = false;
+  let stationOnSave: StationRef | undefined;
   const controller = new AbortController();
   // A drag is one local edit. A reply already in flight must not paint
   // over the gesture before its final position enters the pending queue.
@@ -142,7 +144,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   const resume = () => {
     for (const done of afterDrag.splice(0)) done();
   };
-  const expanded = (g: Graph) => fromGraph(expandGraph(original.flow, g, initial), o.blocks);
+  const expanded = (g: Graph) => fromGraph(expandGraph(baseline.flow, g, initial), o.blocks);
   const check = (g: Graph) => {
     topology(g);
     const { nodes, edges } = expanded(g);
@@ -195,9 +197,10 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
         {
           ...body,
           route,
+          ...(route === "save" && stationOnSave ? { station: stationOnSave } : {}),
           ...(route === "save" && o.scratchpad ? { scratchpad: true } : {}),
           ...(route === "leave" && closing ? { closing: true } : {}),
-          ...(joined ? { session: joined } : { header: header(original), expected: session.recovery && opened }),
+          ...(joined ? { session: joined } : { header: header(baseline), expected: session.recovery && opened }),
         },
         keepalive,
         route === "leave" ? undefined : controller.signal,
@@ -286,7 +289,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   }
   function keep(after: LiveDocument) {
     if (session.recovery) return;
-    const draft: Draft = { base: session.confirmedDocument, document: documentOf(original, after) };
+    const draft: Draft = { base: session.confirmedDocument, document: documentOf(baseline, after) };
     sessionStorage.setItem(key, JSON.stringify(draft));
     pending = true;
   }
@@ -332,7 +335,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
   }, 650);
 
   try {
-    check(original.flow);
+    check(baseline.flow);
     const stored = sessionStorage.getItem(key);
     if (stored) {
       const draft = JSON.parse(stored) as Draft;
@@ -342,7 +345,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
       paint(target);
       // Earlier tabs kept just the graph as the base, with fixed variables.
       const base = "nodes" in draft.base ? { ...target, flow: draft.base } : draft.base;
-      if (!same(header(draft.document), header(original)) || (!same(target, opened) && !same(base, opened)))
+      if (!same(header(draft.document), header(baseline)) || (!same(target, opened) && !same(base, opened)))
         throw new Error(changedDraft);
       if (!same(target, opened)) {
         for (const edit of recoveryEdits(opened, target, initial)) session.edit(edit);
@@ -371,7 +374,7 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
         run: _run,
         board: _board,
         ...extra
-      } = original;
+      } = baseline;
       return { ...extra, ...doc, flow: failure ? collapseLinks(doc.flow) : session.state.flow };
     },
     get dirty() {
@@ -437,9 +440,15 @@ function start(o: Options, original: StationFlow, key: string, render: () => voi
         reject(e);
       }
     },
-    async save() {
-      if (!alive || !(await session.save()).saved || session.pending || pending || !alive)
-        throw new Error(failure || why || "The live flow hasn't been saved yet.");
+    async save(station?: StationRef) {
+      stationOnSave = station;
+      try {
+        if (!alive || !(await session.save()).saved || session.pending || pending || !alive)
+          throw new Error(failure || why || "The live flow hasn't been saved yet.");
+        if (station) baseline = { ...baseline, station };
+      } finally {
+        stationOnSave = undefined;
+      }
     },
   };
 }
@@ -557,9 +566,9 @@ export function useLiveFlow(o: Options) {
         },
       };
     },
-    async save() {
+    async save(station?: StationRef) {
       if (otherChanges) throw new Error("Use Save as to keep changes outside the Flow canvas and variables.");
-      await live?.save();
+      await live?.save(station);
     },
     history: {
       canUndo: !!live?.history.past.length,

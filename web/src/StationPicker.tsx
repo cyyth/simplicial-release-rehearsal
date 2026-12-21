@@ -1,15 +1,16 @@
 // Choose a station (a window in the centre): over the splash while no station answers, and from File any time. Desktop
-// lists recent and local answers; a shared page lists only the hub-approved stations supplied by its server.
+// lists recent and local answers; a shared page lists its active stations and visible hub packages.
 import { useEffect, useState } from "react";
 import { Dialog, Key } from "@paperboatlab/ui";
 import { baseName } from "@paperboatlab/ui/workspace";
-import { GUEST, runningStations } from "./hubs.ts";
+import { GUEST, listHub, runningStations } from "./hubs.ts";
 import { say } from "./messages.ts";
 import {
   candidates,
   othersScratchpad,
   probe,
   recent,
+  sharedPackageChoices,
   sharedStationChoices,
   toAddress,
   type Found,
@@ -18,6 +19,7 @@ import { HELP } from "./docs.ts";
 
 export function StationPicker({
   current,
+  hub,
   connected,
   wait,
   onClose,
@@ -29,6 +31,8 @@ export function StationPicker({
 }: {
   /** The station this page is on, or trying. */
   current: string;
+  /** The shared hub whose visible station packages can be started. */
+  hub?: string;
   /** The hello-confirmed shared scratchpad, when the older gateway cannot list stations. */
   connected?: Found;
   /** No station yet: it can't be closed. */
@@ -45,7 +49,7 @@ export function StationPicker({
   onRecent?: (path: string) => void;
 }) {
   const [round, setRound] = useState(0);
-  const { found, others, looking } = useStations(true, round, current, connected);
+  const { found, others, looking } = useStations(true, round, current, connected, hub);
   const [typed, setTyped] = useState("");
   const address = toAddress(typed);
 
@@ -83,10 +87,10 @@ export function StationPicker({
       <div className="stations-list" role="listbox" aria-label="Stations" aria-busy={looking}>
         {found.map((f) => (
           <button
-            key={f.url}
+            key={f.url ?? `package:${f.path}`}
             type="button"
             role="option"
-            aria-selected={f.url === current}
+            aria-selected={!!f.url && f.url === current}
             className="stations-row"
             onClick={() => onStation(f)}
           >
@@ -94,7 +98,7 @@ export function StationPicker({
               {f.name}
               {f.version ? ` ${f.version}` : ""}
             </span>
-            <span className="stations-url">{f.path ?? f.url.replace(/^ws:\/\//, "")}</span>
+            <span className="stations-url">{f.path ?? f.url?.replace(/^ws:\/\//, "")}</span>
             {f.url === current && <span className="tag">this page</span>}
           </button>
         ))}
@@ -169,6 +173,7 @@ export function useStations(
   round = 0,
   current?: string,
   connected?: Found,
+  hub?: string,
 ): { found: Found[]; others: string[]; looking: boolean } {
   const [found, setFound] = useState<Found[]>([]);
   const [others, setOthers] = useState<string[]>([]);
@@ -181,11 +186,15 @@ export function useStations(
     setOthers([]);
     setLooking(true);
     if (GUEST) {
-      void runningStations().then((running) => {
-        if (!live) return;
-        setFound(sharedStationChoices(running, connected));
-        setLooking(false);
-      });
+      void Promise.all([runningStations(), hub ? listHub({ hub }).catch(() => []) : Promise.resolve([])]).then(
+        ([running, rows]) => {
+          if (!live) return;
+          const found = sharedStationChoices(running, connected);
+          const packages = sharedPackageChoices(rows, found);
+          setFound([...found, ...packages]);
+          setLooking(false);
+        },
+      );
       return () => {
         live = false;
       };
@@ -198,7 +207,7 @@ export function useStations(
         const other = !!f && u !== current && othersScratchpad(f, await running);
         if (!f || !live) return;
         if (other) setOthers((l) => [...new Set([...l, u.slice(u.lastIndexOf(":") + 1)])]);
-        else setFound((l) => [...l, f].sort((a, b) => all.indexOf(a.url) - all.indexOf(b.url)));
+        else setFound((l) => [...l, f].sort((a, b) => all.indexOf(a.url ?? "") - all.indexOf(b.url ?? "")));
       }),
     ).then(() => {
       if (live) setLooking(false);
@@ -206,6 +215,6 @@ export function useStations(
     return () => {
       live = false;
     };
-  }, [active, round, current, connected]);
+  }, [active, round, current, connected, hub]);
   return { found, others, looking };
 }

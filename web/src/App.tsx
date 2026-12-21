@@ -165,6 +165,7 @@ import {
   movedNote,
   openedChanged,
   refOf,
+  sameStationReference,
   sharedStation,
   sharedPackage,
   named,
@@ -355,6 +356,28 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   // New flow: the canvas, with no file yet; a window opened on a station alone (Articula's Start in Simplicial) starts on its starter
   const [untitled, setUntitled] = useState(!!OPENING.station && !OPENING.open && !WITHOUT);
   const [pending, setPending] = useState(!!OPENING.open || BARE); // ?open= (or, until the workspace says, an example's station) is on its way: no Start page meanwhile
+  // Manual Files reads and an accepted station switch are opening intervals outside page boot.
+  const [openingFlow, setOpeningFlow] = useState(false);
+  const openingFlowLeases = useRef(0);
+  const beginOpeningFlow = () => {
+    openingFlowLeases.current++;
+    setOpeningFlow(true);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      openingFlowLeases.current = Math.max(0, openingFlowLeases.current - 1);
+      if (!openingFlowLeases.current) setOpeningFlow(false);
+    };
+  };
+  const duringOpeningFlow = async <T,>(work: () => Promise<T>): Promise<T> => {
+    const finish = beginOpeningFlow();
+    try {
+      return await work();
+    } finally {
+      finish();
+    }
+  };
   const finding = useRef<{ doc: StationFlow | StationFlow0; at: OpenedFile } | null>(null); // what Find the station… is for
   useEffect(() => {
     getWorkspace().then(
@@ -525,7 +548,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   /** A failure as a toast: the catalogue's message (its `{error}`: what failed said), Learn more on its page. */
   const failed = (id: MessageId, err: unknown, params: Values = {}) => notes.show(failure(id, err, params));
   // the window on another station, or on its flow without one (stationSwitch.ts)
-  const { switchTo, openExampleStation, without } = stationSwitch(failed);
+  const { switchTo, openExampleStation, without } = stationSwitch(failed, beginOpeningFlow);
   // the examples, and opening one: one of a package you don't have offered first, with the package to install
   const { examples, loadExamples, offer, closeOffer, offerExample, openAnExample, exampleOfferAdapter, offerKey } =
     useExampleOffer(example ? opened?.to : ws?.root, notes, failed);
@@ -578,7 +601,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       });
       return;
     }
-    findStation({ ...at, name: state.engine }).then(
+    findStation(at && OPENING.start?.path ? { ...at, path: OPENING.start.path } : { ...at, name: state.engine }).then(
       (f) => {
         if (!("found" in f)) return;
         setHome(
@@ -595,7 +618,14 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
    *  a word: Can't find it (E1), or Open it on its station (E5); `auto` (the window opened on the file, ?open=): its
    *  station starts, no word; `started` (the window a switch started it in, ?start=): a station that still calls itself
    *  another name is offered as it is, never started again (#263). */
-  const take = async (doc: StationFlow | StationFlow0, at: OpenedFile, use = false, auto = false, started = false) => {
+  const takeLoaded = async (
+    doc: StationFlow | StationFlow0,
+    at: OpenedFile,
+    use = false,
+    auto = false,
+    started = false,
+    usePlace?: Place,
+  ) => {
     const disk = doc;
     const reference = stationOf(doc);
     const made = GUEST ? sharedStation(reference) : reference;
@@ -603,7 +633,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     const root = rootOf(at);
     if (root) doc = { ...doc, flow: await openLinks(doc.flow, root, at.path) };
     if (WITHOUT) return void (load(doc, at), notes.show(toast("simplicial.msg.flow-without-station", { name })));
-    let mine = use || made.name === state.engine;
+    let mine = false;
     let f: Finding | null = null;
     let active: Running | undefined;
     let target: Place | undefined;
@@ -625,11 +655,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                 ? active
                 : undefined;
             if (scratchpad) target = placeFromRunning(scratchpad);
-          } else if (running && root?.hub) {
+          } else if (root?.hub) {
             const path = made.path === undefined ? undefined : besidePath(at.path, made.path);
-            const found = sharedPackage(made, path, await listHub(root));
+            const found = sharedPackage(made, path || undefined, await listHub(root), true);
             if (found && "found" in found) {
-              const station = running.find((item) => sameRunningStation(item, found.found));
+              const station = running?.find((item) => sameRunningStation(item, found.found));
               target = { ...found.found, ...(station ? { port: station.port } : {}) };
             }
           }
@@ -645,19 +675,36 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           f = target ? { found: { ...target, ...(exact ? { port: exact.port } : {}) } } : null;
         }
       } catch {
-        /* A shared package is usable only when the signed-in station list and hub listing agree. */
+        /* A shared package is usable only when the active station list and current hub listing agree. */
         f = null;
         mine = false;
       }
     } else
       try {
-        f = await findStation(
-          root
-            ? { ...root, ...(use ? { name: state.engine } : { path: at.path }) }
-            : { name: mine ? state.engine : made.name, version: made.version },
-        );
+        // A station of a hub or folder is the one this window runs only by its port (a .pst's own path and digest);
+        // one found by name, installed or running, by that name: there may be several of the scratchpad.
+        const here = (place: Place) =>
+          place.port === PORT ||
+          ((place.where === "installed" || place.where === "running") && place.name === state.engine);
+        if (use) {
+          mine = true;
+          const current = usePlace ?? (home?.port === PORT ? home : undefined);
+          if (current) f = { found: current };
+          else {
+            const starting = rootOf(OPENING.start);
+            const exact = await findStation(
+              starting && OPENING.start?.path
+                ? { ...starting, path: OPENING.start.path }
+                : { name: state.engine, version: ref.version },
+            );
+            f = "found" in exact && here(exact.found) ? exact : null; // never another station's place
+          }
+        } else {
+          f = await findStation(root ? { ...root, path: at.path } : { name: made.name, version: made.version });
+          mine = "found" in f && here(f.found);
+        }
       } catch {
-        /* the page has no server of its own: by name, as before */
+        /* The desktop path must resolve the exact running station before taking this flow. */
       }
     if (!mine) {
       if (!f || !("found" in f)) {
@@ -700,6 +747,14 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       if (v) notes.show(shown(v)); // E3 says it opened, and what to look at
     });
   };
+  const take = (
+    doc: StationFlow | StationFlow0,
+    at: OpenedFile,
+    use = false,
+    auto = false,
+    started = false,
+    usePlace?: Place,
+  ) => duringOpeningFlow(() => takeLoaded(doc, at, use, auto, started, usePlace));
   // E1: no station found anywhere it looked.
   const cantFind = (doc: StationFlow | StationFlow0, at: OpenedFile, f: Finding | null) => {
     const made = stationOf(doc),
@@ -733,21 +788,35 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const foundIt = async (root: Root, path: string) => {
     setFilePick(null);
     const it = finding.current;
-    const st = listedAt(root, path)?.station;
-    if (!it || !st) return void notes.show(toast("simplicial.msg.station-unreadable", { path }));
+    const st = (await listHub(root).catch(() => [])).find((row) => row.kind === "file" && row.path === path)?.station;
+    if (!it || !st?.name || !st.sha256 || !/^[a-f\d]{64}$/i.test(st.sha256))
+      return void notes.show(toast("simplicial.msg.station-unreadable", { path }));
     const active = GUEST ? await currentSharedStation() : undefined;
+    let activePackage: Place | undefined;
+    if (!GUEST) {
+      try {
+        const found = await findStation({ ...root, path });
+        if ("found" in found && found.found.path === path && found.found.port === PORT) activePackage = found.found;
+      } catch {
+        /* An unreadable or no longer active package cannot be the window's current station. */
+      }
+    }
     const currentMatches = GUEST
       ? sameRunningStation(active, { name: st.name, path, version: st.version, sha256: st.sha256 })
-      : st.name === state.engine;
+      : !!activePackage &&
+        activePackage.name === st.name &&
+        activePackage.version === st.version &&
+        activePackage.sha256?.toLowerCase() === st.sha256.toLowerCase();
     const go = () =>
-      currentMatches ? void take(it.doc, it.at, true) : void switchTo({ ...root, path }, it.at, { use: true });
+      currentMatches
+        ? void take(it.doc, it.at, true, false, false, activePackage)
+        : void switchTo({ ...root, path }, it.at, { use: true, sha256: st.sha256 });
     const made = GUEST ? sharedStation(stationOf(it.doc)) : stationOf(it.doc);
-    const referenceMatches = GUEST
-      ? st.name === made.name &&
-        (made.path === undefined || besidePath(it.at.path, made.path) === path) &&
-        made.version === st.version &&
-        made.sha256 === st.sha256
-      : st.name === made.name;
+    const referenceMatches =
+      st.name === made.name &&
+      (made.path === undefined || besidePath(it.at.path, made.path) === path) &&
+      made.version === st.version &&
+      made.sha256 === st.sha256;
     if (referenceMatches) return go();
     project.tell(notThisNotice(stem(it.at.path), st, made, go));
   };
@@ -852,30 +921,44 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     setFilePick(null);
     if (path.endsWith(".pst")) {
       if (!state.engine) return void switchTo({ ...root, path }, null); // no station yet (Choose a station's Open .pst…): straight to it
-      const st =
-        listedAt(root, path)?.station ??
-        (await listHub(root).then(
-          () => listedAt(root, path)?.station,
-          () => undefined,
-        ));
-      const alreadyHere = GUEST
-        ? sameRunningStation(await currentSharedStation(), {
-            name: st?.name ?? "",
-            path,
-            version: st?.version,
-            sha256: st?.sha256,
-          })
-        : st?.name === state.engine;
+      const st = (await listHub(root).catch(() => [])).find((row) => row.kind === "file" && row.path === path)?.station;
+      if (!st?.name || !st.sha256 || !/^[a-f\d]{64}$/i.test(st.sha256)) {
+        notes.show(toast("simplicial.msg.station-unreadable", { path }));
+        return;
+      }
+      let alreadyHere = false;
+      if (GUEST) {
+        alreadyHere = sameRunningStation(await currentSharedStation(), {
+          name: st?.name ?? "",
+          path,
+          version: st?.version,
+          sha256: st?.sha256,
+        });
+      } else {
+        try {
+          const current = await findStation({ ...root, path });
+          alreadyHere =
+            "found" in current &&
+            current.found.path === path &&
+            current.found.port === PORT &&
+            current.found.name === st.name &&
+            current.found.version === st.version &&
+            current.found.sha256?.toLowerCase() === st.sha256.toLowerCase();
+        } catch {
+          /* A same-named host is not proof that this package is running. */
+        }
+      }
       if (alreadyHere) return newProject();
       return project.tell(
         openStationNotice(st, baseName(path), state.engine, {
-          switch: () => guard(() => void switchTo({ ...root, path }, null)),
-          newWindow: () => void switchTo({ ...root, path }, null, { tab: window.open("", "_blank") }),
+          switch: () => guard(() => void switchTo({ ...root, path }, null, { sha256: st?.sha256 })),
+          newWindow: () =>
+            void switchTo({ ...root, path }, null, { tab: window.open("", "_blank"), sha256: st?.sha256 }),
         }),
       );
     }
     try {
-      await take(await readFlow(root, path), { ...root, path });
+      await duringOpeningFlow(async () => take(await readFlow(root, path), { ...root, path }));
     } catch (e) {
       failed("simplicial.msg.not-opened", e, { name: path });
     }
@@ -929,10 +1012,49 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     }
   };
   /** Write the flow to `path` in a hub or folder: its station's path from there (that place's station of its name), else by name (E8). */
+  const sharedPlaceIn = async (root: Root): Promise<Place> => {
+    const running = await currentSharedStation();
+    if (!running || !root.hub)
+      throw new Error(
+        "This station is no longer connected to the hub. Choose a station from the hub's station picker.",
+      );
+    if (running.engine === "scratchpad" && !running.path) return placeFromRunning(running);
+    if (!running.path || !running.sha256)
+      throw new Error("This station has no .pst path and digest. Choose its package again from Files.");
+    const found = sharedPackage(
+      {
+        name: running.engine,
+        ...(running.version !== undefined ? { version: running.version } : {}),
+        sha256: running.sha256,
+        path: running.path,
+      },
+      running.path,
+      await listHub(root),
+    );
+    if (!found || !("found" in found))
+      throw new Error("This station's .pst is no longer visible in the hub. Open the current package from Files.");
+    return { ...found.found, port: running.port };
+  };
   const writeIn = async (root: Root, path: string): Promise<Note | null | false> => {
     if (example) throw new Error(READ_ONLY);
     if (liveFlow && root.hub === file?.hub && path === file?.path) {
-      await sharing.save();
+      if (GUEST && !WITHOUT) {
+        const place = await sharedPlaceIn(root);
+        const station =
+          place.name === "scratchpad"
+            ? ({ name: "scratchpad" } as const)
+            : place.path
+              ? refOf(place, relPath(path, place.path))
+              : (() => {
+                  throw new Error("This station has no visible .pst package in the hub. Open a package from Files.");
+                })();
+        const next = original && !sameStationReference(original.station, place, path) ? station : undefined;
+        await sharing.save(next);
+        if (next && original) {
+          setOriginal({ ...original, station: next });
+          setRef(next);
+        }
+      } else await sharing.save();
       return null;
     }
     const ticket = project.beginSave();
@@ -940,42 +1062,41 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     try {
       let f: Finding | null = null;
       let place: Place | null = null;
-      if (GUEST && !WITHOUT) {
-        const running = await currentSharedStation();
-        if (!running || !root.hub) throw new Error("The current station is no longer available to this hub.");
-        if (running.engine === "scratchpad" && !running.path) {
-          place = placeFromRunning(running);
-        } else {
-          if (!running.path || !running.sha256)
-            throw new Error("The current station has no approved package identity.");
-          const found = sharedPackage(
-            {
-              name: running.engine,
-              ...(running.version !== undefined ? { version: running.version } : {}),
-              sha256: running.sha256,
-              path: running.path,
-            },
-            running.path,
-            await listHub(root),
-          );
-          if (!found || !("found" in found)) throw new Error("The current station is no longer approved in this hub.");
-          place = { ...found.found, port: running.port };
-        }
-      } else {
+      if (GUEST && !WITHOUT) place = await sharedPlaceIn(root);
+      else {
+        const sameFile = root.hub === file?.hub && root.folder === file?.folder && path === file?.path;
         try {
-          f = await findStation({ ...root, name: state.engine, version: ref.version });
+          f = await findStation(sameFile ? { ...root, path } : { ...root, name: state.engine, version: ref.version });
         } catch {
           /* by name */
         }
-        place = f && "found" in f && (f.found.where === "path" || f.found.where === "workspace") ? f.found : null;
+        place =
+          f && "found" in f && (f.found.where === "path" || f.found.where === "workspace") && f.found.port === PORT
+            ? f.found
+            : null;
       }
       if (!ticket.current()) return false;
       const before =
         original && root.hub === file?.hub && root.folder === file?.folder && path === file?.path
           ? original
           : undefined;
-      // The shared station list identifies the active scratchpad or approved package, including for the first untitled Save as.
-      const unchanged = before && !project.changed ? before.station : undefined;
+      const unchanged =
+        before && !project.changed && place && sameStationReference(before.station, place, path)
+          ? before.station
+          : undefined;
+      const keepReference = () => {
+        if (before) return before.station;
+        if (!ref.path) return ref;
+        const sourceRoot = rootOf(file) ?? home?.at;
+        const sourceStation =
+          file && sourceRoot && JSON.stringify(sourceRoot) === JSON.stringify(root)
+            ? besidePath(file.path, ref.path)
+            : home?.at && JSON.stringify(home.at) === JSON.stringify(root)
+              ? home.path
+              : "";
+        // another place: by name, as E8 says (the station stays where it is)
+        return sourceStation ? { ...ref, path: relPath(path, sourceStation) } : writtenRef(ref, null, path);
+      };
       const station = GUEST
         ? WITHOUT
           ? (unchanged ?? ref)
@@ -986,9 +1107,9 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
               : place?.path
                 ? refOf(place, relPath(path, place.path))
                 : (() => {
-                    throw new Error("The current station has no approved package identity.");
+                    throw new Error("This station has no visible .pst package in the hub. Open a package from Files.");
                   })()
-        : (unchanged ?? writtenRef(ref, place, path));
+        : (unchanged ?? (place ? writtenRef(ref, place, path) : keepReference()));
       const psf = { ...project.view, station };
       let outgoing: StationFlow;
       if (liveFlow) outgoing = liveFlow.copy(psf);
@@ -1051,8 +1172,9 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     if (file?.path) url.searchParams.set("open", file.path);
     else url.searchParams.delete("open");
     url.searchParams.delete("station");
+    if (url.searchParams.has("start") && state.engine) url.searchParams.delete("start");
     if (url.href !== location.href) window.history.replaceState(window.history.state, "", url);
-  }, [file?.path, pending]);
+  }, [file?.path, pending, state.engine]);
   // E6: while the window waits for its station, what the station's start says: failed, and why; installing
   const start = useStationStart(PORT, !booted && !WITHOUT && !!PORT);
   const { failed: startFailed, installing } = start;
@@ -1142,7 +1264,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const go = (p: Page) => dispatch({ type: "layout/go", page: p, station });
 
   const inLinked = linkedLock(level, nodes);
-  const whyNot = whyNoRun({ running, connected: state.connection === "open", nodes });
+  const whyNot = whyNoRun({ running, opening: pending || openingFlow, connected: state.connection === "open", nodes });
   /** Arrange the Board, in view: its page in Navigator, its drawer open in Commander. */
   const arrangeBoard = () => {
     if (!arranging && mode === "navigator") setPage("board");
@@ -1150,7 +1272,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     setArranging((a) => !a);
   };
   const run = () => {
-    if (whyNot) return;
+    if (whyNot || openingFlowLeases.current > 0) return;
     if (mode === "commander" && hid("bd")) fit.toggle("bd", false); // a run is watched on the Board
     send({
       type: "graph.run",
@@ -1431,15 +1553,32 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const blockList = blockItems(blocks, (b) => {
     if (search?.at) flow.current?.place(b, search.at);
   });
-  // Ctrl K lists stations from this station's local catalogue or the shared hub's approved list.
-  const chooseStation = (station: Found) => guard(() => openStation(station.url));
+  // Ctrl K lists stations from this station's local catalogue or the shared hub's running stations and visible packages.
+  const chooseStation = (station: Found) =>
+    guard(() => {
+      if (station.url) return openStation(station.url);
+      if (!GUEST || !ws?.hub || !station.path) return;
+      const hub = ws.hub;
+      void (async () => {
+        try {
+          const current = (await listHub({ hub })).find(
+            (row) => row.kind === "file" && row.path === station.path,
+          )?.station;
+          if (!current?.name || !current.sha256 || !/^[a-f\d]{64}$/i.test(current.sha256))
+            throw new Error("That station package is no longer available in this hub.");
+          await switchTo({ hub, path: station.path }, null, { sha256: current.sha256 });
+        } catch (e) {
+          failed("simplicial.msg.station-not-started", e, { station: station.name });
+        }
+      })();
+    });
   const connected = useMemo(() => {
     const station = connectedSharedScratchpad(GUEST && state.connection === "open", state.engine, URL_, APP_BASE);
     return station
       ? { url: `${APP_BASE}/ws/station/${station.port}`, name: station.engine, port: station.port }
       : undefined;
   }, [state.connection, state.engine]);
-  const stations = useStations(!!search && !search.at, 0, URL_, connected).found;
+  const stations = useStations(!!search && !search.at, 0, URL_, connected, ws?.hub).found;
   const searchList: SearchItem[] = search?.at
     ? blockList
     : searchItems({
@@ -1853,6 +1992,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         {(picker || (!booted && retrying && !startFailed && !OPENING.start && !pending)) && (
           <StationPicker
             current={URL_}
+            hub={ws?.hub}
             connected={connected}
             wait={!booted}
             onClose={() => close("picker")}

@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseStartedStation } from "../src/stationRouting.ts";
+import { parseStartedStation, sharedStationStartUrl } from "../src/stationRouting.ts";
+
+test("shared starts pin the exact visible package digest on the existing route", () => {
+  const url = new URL(sharedStationStartUrl("hub one", "stations/motor test.pst", "a".repeat(64)), "http://local");
+  assert.equal(url.pathname, "/__paperboat/station/start");
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    hub: "hub one",
+    path: "stations/motor test.pst",
+    sha256: "a".repeat(64),
+  });
+});
 
 test("a shared station start accepts the gateway's port-only response", () => {
   assert.deepEqual(parseStartedStation({ port: 51302 }, true), { port: 51302 });

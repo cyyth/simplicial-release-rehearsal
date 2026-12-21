@@ -3,6 +3,7 @@
 // windows collapses to one entry while different people with the same display name stay distinct.
 import { people as groupPeople, type Participant } from "@paperboatlab/collab/presence";
 import type { FilePerson } from "@paperboatlab/ui/files";
+import type { PeopleMenuRow } from "@paperboatlab/ui";
 import { useEffect, useState } from "react";
 import { postPresence } from "./hubs.ts";
 
@@ -84,6 +85,17 @@ export function presenceDiscs(people: readonly HubPresence[]): PresenceDisc[] {
       disc: { id: actor, name, color, state, others, label: `${name} · ${place}` },
     };
   });
+}
+
+/** Adapt Simplicial transport rows to the kit's common local/shared People presentation. */
+export function peopleMenuRows(people: readonly HubPresence[]): PeopleMenuRow[] {
+  return presenceDiscs(people).map(({ actor, flow, place, disc }) => ({
+    key: JSON.stringify([actor, flow ?? null, place]),
+    personId: actor,
+    disc,
+    place,
+    path: flow,
+  }));
 }
 
 /** Deduplicate top-bar discs by stable actor ID (keeping namesakes distinct), max 4 visible + overflow count. */

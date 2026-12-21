@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildPresence, barPresence, presenceDiscs, filePeopleMap } from "../src/presence.ts";
+import { buildPresence, barPresence, presenceDiscs, peopleMenuRows, filePeopleMap } from "../src/presence.ts";
 
 test("group windows by identity and show namesakes separately in the bar and Files", () => {
   const a = { actor: "a", name: "Alex", color: 3, documents: ["a.psf"], online: true, lostAt: 0 };
@@ -35,4 +35,26 @@ test("hidden flows stay anonymous and offline people carry the server's disconne
   assert.equal(Object.keys(filePeopleMap(people)).length, 0);
   assert.equal(barPresence(rows).visible.length, 4);
   assert.equal(barPresence(rows).overflow, 2);
+});
+
+test("PeopleMenu rows retain actor identity, location, lost wording and disabled destinations", () => {
+  const people = buildPresence("me", "here.psf", [
+    { actor: "actor-1", name: "Alex", color: 2, documents: ["here.psf"], online: true, lostAt: 0 },
+    { actor: "actor-1", name: "Alex", color: 2, documents: ["there.psf"], online: true, lostAt: 0 },
+    { actor: "actor-2", name: "Alex", color: 5, documents: [null], online: false, lostAt: 123 },
+  ]);
+  const rows = peopleMenuRows(people);
+  assert.deepEqual(
+    rows.slice(0, 2).map(({ personId, path, place, disc }) => [personId, path, place, disc.id, disc.color]),
+    [
+      ["actor-1", "here.psf", "here.psf", "actor-1", 2],
+      ["actor-1", "there.psf", "there.psf", "actor-1", 2],
+    ],
+  );
+  assert.equal(new Set(rows.map((row) => row.key)).size, rows.length);
+  assert.equal(rows[2].personId, "actor-2");
+  assert.equal(rows[2].path, undefined);
+  assert.match(rows[2].place, /^Disconnected/);
+  assert.equal(rows[2].disc.state, "lost");
+  assert.ok(rows[2].disc.label?.includes("Disconnected"));
 });

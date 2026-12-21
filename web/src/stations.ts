@@ -26,7 +26,7 @@ export function remember(url: string) {
   writeStored(RECENT, [url, ...recent().filter((u) => u !== url)].slice(0, 8));
 }
 
-/** The same-app gateway route for one hub-approved station. */
+/** The same-app gateway route for one active hub station host. */
 export const stationUrl = (port: number) => (GUEST ? `${APP_BASE}/ws/station/${port}` : `ws://localhost:${port}`);
 
 /** Read the station's port from its desktop socket URL or shared gateway path. */
@@ -106,7 +106,7 @@ export function sharedStationChoices(running: readonly Running[] | null, connect
   return connected?.name === "scratchpad" && connected.port ? [connected] : [];
 }
 
-/** A running package is the same station only when its approved path, name, version and digest all match. */
+/** A running package is the same station only when its visible path, name, version and digest all match. */
 export function sameRunningStation(
   running: Running | undefined,
   station: { name: string; path?: string; version?: string; sha256?: string },

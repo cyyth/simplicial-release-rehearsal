@@ -1,5 +1,5 @@
 // Choose a station (a window in the centre): over the splash while no station answers, and from File any time. Desktop
-// lists recent and local answers; a shared page lists only the hub-approved stations supplied by its server.
+// lists recent and local answers; a shared page lists its active stations and visible hub packages.
 import { useEffect, useState } from "react";
 import { Dialog, Key } from "@paperboatlab/ui";
 import { baseName } from "@paperboatlab/ui/workspace";

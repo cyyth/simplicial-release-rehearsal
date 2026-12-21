@@ -31,7 +31,12 @@ export function stationSwitch(failed: (id: MessageId, err: unknown, params?: Val
       if ("where" in to && to.port) {
         station = GUEST ? `${APP_BASE}/ws/station/${to.port}` : (to.ws ?? `ws://localhost:${to.port}`);
       } else {
-        if (!start) throw new Error("This station has no approved start path.");
+        if (!start)
+          throw new Error(
+            GUEST
+              ? "This station has no visible .pst package in the hub. Choose a package from Files or Open .pst."
+              : "This station has no .pst or station folder to start. Choose a station from the desktop picker.",
+          );
         const digest = GUEST ? ("where" in to ? to.sha256 : o.sha256) : undefined;
         const started = await startStation(start, digest);
         station = GUEST ? `${APP_BASE}/ws/station/${started.port}` : (started.ws ?? `ws://localhost:${started.port}`);

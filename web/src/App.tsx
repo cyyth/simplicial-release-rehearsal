@@ -646,7 +646,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           f = target ? { found: { ...target, ...(exact ? { port: exact.port } : {}) } } : null;
         }
       } catch {
-        /* A shared package is usable only when the signed-in station list and hub listing agree. */
+        /* A shared package is usable only when the active station list and current hub listing agree. */
         f = null;
         mine = false;
       }
@@ -943,9 +943,13 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   /** Write the flow to `path` in a hub or folder: its station's path from there (that place's station of its name), else by name (E8). */
   const sharedPlaceIn = async (root: Root): Promise<Place> => {
     const running = await currentSharedStation();
-    if (!running || !root.hub) throw new Error("The current station is no longer available to this hub.");
+    if (!running || !root.hub)
+      throw new Error(
+        "This station is no longer connected to the hub. Choose a station from the hub's station picker.",
+      );
     if (running.engine === "scratchpad" && !running.path) return placeFromRunning(running);
-    if (!running.path || !running.sha256) throw new Error("The current station has no approved package identity.");
+    if (!running.path || !running.sha256)
+      throw new Error("This station has no .pst path and digest. Choose its package again from Files.");
     const found = sharedPackage(
       {
         name: running.engine,
@@ -956,7 +960,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       running.path,
       await listHub(root),
     );
-    if (!found || !("found" in found)) throw new Error("The current station is no longer approved in this hub.");
+    if (!found || !("found" in found))
+      throw new Error("This station's .pst is no longer visible in the hub. Open the current package from Files.");
     return { ...found.found, port: running.port };
   };
   const writeIn = async (root: Root, path: string): Promise<Note | null | false> => {
@@ -970,7 +975,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
             : place.path
               ? refOf(place, relPath(path, place.path))
               : (() => {
-                  throw new Error("The current station has no approved package identity.");
+                  throw new Error("This station has no visible .pst package in the hub. Open a package from Files.");
                 })();
         const next = original && !sameSharedReference(original.station, place, path) ? station : undefined;
         await sharing.save(next);
@@ -1000,7 +1005,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         original && root.hub === file?.hub && root.folder === file?.folder && path === file?.path
           ? original
           : undefined;
-      // The shared station list identifies the active scratchpad or approved package, including for the first untitled Save as.
+      // The shared station list identifies the active scratchpad or visible package, including the first untitled Save as.
       const unchanged =
         before && !project.changed && (!GUEST || (place && sameSharedReference(before.station, place, path)))
           ? before.station
@@ -1015,7 +1020,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
               : place?.path
                 ? refOf(place, relPath(path, place.path))
                 : (() => {
-                    throw new Error("The current station has no approved package identity.");
+                    throw new Error("This station has no visible .pst package in the hub. Open a package from Files.");
                   })()
         : (unchanged ?? writtenRef(ref, place, path));
       const psf = { ...project.view, station };
@@ -1461,7 +1466,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const blockList = blockItems(blocks, (b) => {
     if (search?.at) flow.current?.place(b, search.at);
   });
-  // Ctrl K lists stations from this station's local catalogue or the shared hub's approved list.
+  // Ctrl K lists stations from this station's local catalogue or the shared hub's running stations and visible packages.
   const chooseStation = (station: Found) =>
     guard(() => {
       if (station.url) return openStation(station.url);

@@ -468,11 +468,13 @@ export const startStation = async (w: Which, expectedSha256?: string): Promise<S
   let url = `/__paperboat/station/start${params(w)}`;
   if (GUEST) {
     if (!w.hub || !w.path || Object.keys(w).some((key) => key !== "hub" && key !== "path") || !w.path.endsWith(".pst"))
-      throw new Error("Choose an approved station package in this hub.");
+      throw new Error("Choose a visible .pst package from Files or Open .pst.");
     const entry = (await listHub({ hub: w.hub })).find((row) => row.kind === "file" && row.path === w.path);
     const digest = entry?.station?.sha256;
     if (!entry?.station?.name || !digest || !/^[a-f\d]{64}$/i.test(digest))
-      throw new Error("That station package is not approved in this hub.");
+      throw new Error(
+        "This .pst has no readable station metadata in the hub. Refresh Files and choose a package again.",
+      );
     if (
       expectedSha256 !== undefined &&
       (!/^[a-f\d]{64}$/i.test(expectedSha256) || expectedSha256.toLowerCase() !== digest.toLowerCase())
@@ -506,8 +508,8 @@ export type Status = {
   /** Failed for these optional toolkits, not installed: the wait screen offers to install them. */
   missing?: string[];
 };
-/** A running station. Shared guests get only the hub's scratchpad and approved packages, with their exact package
- *  identity; desktop keeps the existing local list. */
+/** A running station. Shared guests get only active hub stations and the scratchpad, with package identities;
+ *  desktop keeps the existing local list. */
 export type Running = { engine: string; port: number; path?: string; version?: string; sha256?: string };
 export async function runningStations(): Promise<Running[] | null> {
   try {

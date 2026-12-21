@@ -77,7 +77,7 @@ std::map<fs::path, FlowRoom> rooms;
 std::map<fs::path, std::map<std::string, PresenceWindow>> hub_windows;
 
 std::string local_owner_name(const fs::path& root) {
-  std::ifstream in(root / ".malachite" / "hub.toml", std::ios::binary);
+  std::ifstream in(root / ".paperboat" / "hub.toml", std::ios::binary);
   if (in) {
     std::string line;
     while (std::getline(in, line)) {
@@ -98,7 +98,7 @@ std::string local_owner_name(const fs::path& root) {
 }
 
 int local_owner_color(const fs::path& root, const std::string& name) {
-  std::ifstream in(root / ".malachite" / "people.json", std::ios::binary);
+  std::ifstream in(root / ".paperboat" / "people.json", std::ios::binary);
   if (in) {
     const json list = json::parse(in, nullptr, false);
     if (list.is_array()) {

@@ -2408,8 +2408,9 @@ TEST_CASE("paperboat open --run finds a format-1 flow's station at its relative 
   CHECK(at_path.exit_code == 0);
   CHECK(fs::is_regular_file(station / "ran.txt"));
 
-  // a stale path: the hub (the folder with a .malachite/) still has it
-  fs::create_directories(hub / ".malachite");
+  // a stale path: the hub (the folder with a .paperboat/hub.toml) still has it
+  fs::create_directories(hub / ".paperboat");
+  std::ofstream(hub / ".paperboat" / "hub.toml") << "id = \"h_test\"\n";
   const auto in_hub = flow("../stations/moved");
   INFO(in_hub.stdout_text << in_hub.stderr_text);
   CHECK(in_hub.exit_code == 0);

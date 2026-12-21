@@ -42,11 +42,11 @@ nlohmann::json copy_example(const std::string& cli, const std::string& id, const
 nlohmann::json list(const std::string& cli);
 
 // A hub's folders and files in tree order, folders first: [{path, kind: "folder" | "file"}], paths hub-relative
-// with `/`. Dot entries (`.malachite/` among them) and node_modules never.
+// with `/`. Dot entries (`.paperboat/` among them) and node_modules never.
 nlohmann::json files(const std::filesystem::path& root);
 
 // `rel` (hub-relative, `/`) as a path inside the hub `root`; nothing when it is empty, leaves the hub (`..`, a
-// link out) or goes through a dot entry (`.malachite/`).
+// link out) or goes through a dot entry (`.paperboat/`).
 std::optional<std::filesystem::path> inside(const std::filesystem::path& root, const std::string& rel);
 
 // A .psf's header: its station {name, version?, sha256?, path?} (format 1), or {name} (format 0's "station":

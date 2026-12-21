@@ -2,7 +2,7 @@
 // file…, Save as…), Open's asks (Open from where, Connect to a hub, a typed folder or file, Copy to), Make a package and
 // the folder it asks for, and the offer of an example of a package you don't have. Each does what the page's workflow
 // says (App.tsx), handed in.
-import { ExampleOffer, HelpScope, type useToasts } from "@paperboatlab/ui";
+import { ExampleOffer, HelpScope, type ExampleOfferAdapter, type useToasts } from "@paperboatlab/ui";
 import type { FileEntry } from "@paperboatlab/ui/files";
 import { ConnectHub, OpenFile, SaveFile, type Hub } from "@paperboatlab/ui/hub";
 import { AskOpen, shell, TypedPath, type Workspace } from "@paperboatlab/ui/workspace";
@@ -54,7 +54,8 @@ export function WorkflowDialogs(p: {
   apps: Record<string, string>;
   notes: ReturnType<typeof useToasts>;
   offer: Offer | null;
-  installAndOpen: (o: Offer) => void;
+  exampleOfferAdapter: (o: Offer) => ExampleOfferAdapter;
+  offerKey: (o: Offer) => string;
   closeOffer: () => void;
   copyTo: (to: string) => void;
   openPath: (path: string) => void;
@@ -182,12 +183,13 @@ export function WorkflowDialogs(p: {
       {offer && (
         <HelpScope id={HELP["example-offer"]}>
           <ExampleOffer
+            key={p.offerKey(offer)}
             name={offer.name}
             pkg={offer.pkg}
             version={offer.version}
             index={offer.index}
             adds={offer.adds}
-            onInstall={() => p.installAndOpen(offer)}
+            adapter={p.exampleOfferAdapter(offer)}
             onClose={p.closeOffer}
           />
         </HelpScope>

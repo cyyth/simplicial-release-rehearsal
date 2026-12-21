@@ -488,11 +488,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   // the window on another station, or on its flow without one (stationSwitch.ts)
   const { switchTo, openExampleStation, without } = stationSwitch(failed);
   // the examples, and opening one: one of a package you don't have offered first, with the package to install
-  const { examples, loadExamples, offer, closeOffer, offerExample, openAnExample, installAndOpen } = useExampleOffer(
-    example ? opened?.to : ws?.root,
-    notes,
-    failed,
-  );
+  const { examples, loadExamples, offer, closeOffer, offerExample, openAnExample, exampleOfferAdapter, offerKey } =
+    useExampleOffer(example ? opened?.to : ws?.root, notes, failed);
   // an example's banner's Copy, and a save refused in its window (exampleCopy.ts)
   const { copyTo, copyExampleTo, refuse } = useExampleCopy({ opened, wsName: ws?.name, home: userHome, notes, failed });
   /** Before the open flow is replaced or closed: Save, Don't save, Cancel, when it has changes (unsaved.tsx). */
@@ -1870,7 +1867,8 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           apps={appLabels}
           notes={notes}
           offer={offer}
-          installAndOpen={installAndOpen}
+          offerKey={offerKey}
+          exampleOfferAdapter={exampleOfferAdapter}
           closeOffer={closeOffer}
           copyTo={copyTo}
           openPath={openPath}

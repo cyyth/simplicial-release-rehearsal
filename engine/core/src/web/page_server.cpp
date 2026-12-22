@@ -4,7 +4,9 @@
 #include "page_server.hpp"
 #include "live_flow.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -38,6 +40,18 @@ namespace paperboat::core {
 using namespace web;
 
 namespace {
+
+// Whether this request is a page load: a browser's navigation says `text/html` first among what it accepts (the
+// Launcher's window as much as a tab). A program that probes the server (curl, fetch, a readiness loop) says nothing or
+// `*/*`, and is not the window the one redirect to a package is for.
+bool asks_for_html(const ix::HttpRequestPtr& request) {
+  const auto accept = request->headers.find("Accept");
+  if (accept == request->headers.end()) return false;
+  std::string wanted = accept->second;
+  std::transform(wanted.begin(), wanted.end(), wanted.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return wanted.find("text/html") != std::string::npos;
+}
 
 // The Station dialog lists what is running, like `paperboat list --json` does.
 ix::HttpResponsePtr station_list(const Ask&) {
@@ -128,8 +142,9 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
     workspace::remember(current_workspace["kind"], current_workspace["root"].get<std::string>(),
                         current_workspace.value("hub", ""));
   }
-  // A station package named on the command line (`simplicial <path>.pst`): the first plain load of the page is sent to
-  // `/?open=:<its path in the workspace>`, the address a window on a file has, so that window opens on its station's page.
+  // A station package named on the command line (`simplicial <path>.pst`): the first plain load of the page (a request
+  // for `/` that accepts HTML) is sent to `/?open=:<its path in the workspace>`, the address a window on a file has, so
+  // that window opens on its station's page. Other requests for `/` (a readiness probe) leave it for the window.
   std::string launch;
   if (!open.empty()) {
     const auto rel = hubs::path_in(fs::path(current_workspace.value("root", "")), fs::absolute(open, ec));
@@ -200,7 +215,9 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
       return refuse(403, say("simplicial.msg.not-here"));
     }
     if (auto answered = answer(routes, path, request, conn->getRemoteIp(), gateway)) return answered;
-    if (!gateway.active && request->method == "GET" && request->uri == "/" && !launched.exchange(true)) {
+    // the redirect is spent only by a page load: a probe of `/` before it (not an HTML request) is answered as ever
+    if (!gateway.active && request->method == "GET" && request->uri == "/" && asks_for_html(request) &&
+        !launched.exchange(true)) {
       auto to = respond(302, "text/plain", "");
       to->headers["Location"] = launch;
       return to;

@@ -1,7 +1,7 @@
 // The flow the window's address asks for (src/openOnStart.ts): when it opens, and the address after.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterOpen, namesWholePath, openNow, startupTarget } from "../src/openOnStart.ts";
+import { afterOpen, namesWholePath, openNow, startupTarget, wholePathIn } from "../src/openOnStart.ts";
 import { fromSearch } from "../src/stationLink.ts";
 
 const open = { path: "flows/cart.psf" };
@@ -55,4 +55,20 @@ test("a file named by its whole path, in no hub, makes its folder the workspace;
   assert.equal(namesWholePath({ path: "C:\\lab\\MotorMSD.pst" }), true);
   assert.equal(namesWholePath({ path: "stations/MotorMSD.pst" }), false);
   assert.equal(namesWholePath({ hub: "furuta", path: "/stations/MotorMSD.pst" }), false, "a hub's own path is its own");
+});
+
+test("a whole path moves no workspace that is open: with none it is the file's folder, with one it must be inside it", () => {
+  const lab = { root: "/home/ada/lab" };
+  assert.deepEqual(wholePathIn("/home/ada/other/MotorMSD.pst", null), { set: true }, "none open: the server sets it");
+  assert.deepEqual(wholePathIn("/home/ada/lab/stations/MotorMSD.pst", lab), { path: "stations/MotorMSD.pst" });
+  assert.deepEqual(wholePathIn("/home/ada/lab/MotorMSD.pst", { root: "/home/ada/lab/" }), { path: "MotorMSD.pst" });
+  assert.equal(wholePathIn("/home/ada/other/MotorMSD.pst", lab), null, "outside it: refused");
+  assert.equal(wholePathIn("/home/ada/lab-two/MotorMSD.pst", lab), null, "a folder that only starts with its name");
+  assert.equal(wholePathIn("/home/ada/lab", lab), null, "the folder itself is no file");
+  assert.equal(wholePathIn("/home/ada/lab/../other/MotorMSD.pst", lab), null, "climbing out of it");
+  assert.equal(wholePathIn("/home/ada/lab/stations/./MotorMSD.pst", lab), null);
+  assert.equal(wholePathIn("~/lab/MotorMSD.pst", lab), null, "a ~ path is not told apart from another's");
+  assert.deepEqual(wholePathIn("C:\\Lab\\stations\\MotorMSD.pst", { root: "c:\\lab" }), {
+    path: "stations/MotorMSD.pst",
+  });
 });

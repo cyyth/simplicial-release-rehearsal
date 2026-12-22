@@ -77,6 +77,38 @@ std::string answer_of(int port, const std::string& method, const std::string& pa
   return out;
 }
 
+// The whole answer to a GET of `path` with these `headers` (each "Name: value\r\n"), asked as this computer's own name.
+std::string get_with(int port, const std::string& path, const std::string& headers) {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  std::string out;
+  if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0) {
+    const std::string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n" + headers +
+                            "Connection: close\r\n\r\n";
+    (void)::send(fd, req.data(), req.size(), 0);
+    char buf[4096];
+    for (ssize_t n; (n = ::recv(fd, buf, sizeof buf, 0)) > 0;) out.append(buf, static_cast<std::size_t>(n));
+  }
+  ::close(fd);
+  return out;
+}
+
+// What paperboat's `app open` does to wait for the server (start_session's listening()): connects to the port and
+// closes it, asking nothing.
+bool connects(int port) {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  const bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0;
+  ::close(fd);
+  return ok;
+}
+
 // A WebSocket to `url` from `origin` ("": no Origin, a program), asking by the name `host` ("": the url's): whether
 // the server answered it (a message came) and the code it closed with (0: still open).
 struct Opened {
@@ -211,6 +243,49 @@ TEST_CASE("the page server answers its routes only to this computer's name, and 
   CHECK(open_from(share, "").closed == 0);  // Julix
   CHECK(open_from(share, "https://evil.example").closed == 4403);
   CHECK(open_from(share, "", "evil.example:" + std::to_string(port)).closed == 4403);
+
+  core::ProcessRunner::kill_pid(pid);
+  fs::remove_all(root);
+}
+
+// `simplicial <path>.pst` (web start --open): the first load of the page by a browser is sent to the package's page, once.
+// What the server is asked before that is not the window: paperboat's `app open` waits by connecting to the port, a
+// script by a GET of `/` that says no Accept or `*/*`, and none of them spends the one redirect.
+TEST_CASE(
+    "a package named on the command line takes the first page load of a browser, whatever probed the server first") {
+  ix::initNetSystem();
+  const fs::path root = fs::temp_directory_path() / ("pb_launch_" + std::to_string(::getpid()));
+  fs::remove_all(root);
+  fs::create_directories(root / "web" / "dist");
+  fs::create_directories(root / "engine" / "toolkit");
+  fs::create_directories(root / "stations");
+  std::ofstream(root / "commands.toml") << "";
+  std::ofstream(root / "web" / "dist" / "index.html") << "<!doctype html>";
+  std::ofstream(root / "stations" / "x y.pst") << "a package";
+  const int port = test_port();
+  const int pid = core::ProcessRunner::run_detached(
+      {PAPERBOAT_TEST_CLI, "web", "start", "--port", std::to_string(port), "--folder", root.string(), "--open",
+       (root / "stations" / "x y.pst").string()},
+      root, {{"PAPERBOAT_ROOT", root.string()}, {"PAPERBOAT_NO_SCRATCHPAD", "1"}, {"PAPERBOAT_BIN", "false"}},
+      root / "web.log");
+  REQUIRE(pid > 0);
+  for (int i = 0; i < 100 && !connects(port); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  REQUIRE(connects(port));
+
+  const std::string browser = "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n";
+  // the probes first: a connect that asks nothing, a GET with no Accept (curl, a readiness loop), `*/*` (fetch), JSON
+  const std::string plain = get_with(port, "/", "");
+  CHECK(plain.starts_with("HTTP/1.1 200"));
+  CHECK(get_with(port, "/", "Accept: */*\r\n").starts_with("HTTP/1.1 200"));
+  CHECK(get_with(port, "/", "Accept: application/json\r\n").starts_with("HTTP/1.1 200"));
+  CHECK(get_with(port, "/__paperboat/workspace", "X-Paperboat-Page: 1\r\n" + browser).starts_with("HTTP/1.1 200"));
+  CHECK(get_with(port, "/?a=1", browser).starts_with("HTTP/1.1 200"));  // not the plain address
+  // then the window's load: sent to the package, as the address a window on a file has (its path in the folder)
+  const std::string first = get_with(port, "/", browser);
+  CHECK(first.starts_with("HTTP/1.1 302"));
+  CHECK(first.find("Location: /?open=%3Astations/x%20y.pst\r\n") != std::string::npos);
+  // once: a window opened or reloaded later is the page's own
+  CHECK(get_with(port, "/", browser).starts_with("HTTP/1.1 200"));
 
   core::ProcessRunner::kill_pid(pid);
   fs::remove_all(root);

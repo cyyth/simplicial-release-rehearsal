@@ -26,14 +26,19 @@ export function readPicked(fileName: string, text: string): Picked {
 }
 
 /**
- * Whether the picked flow's station is in the hub, as the hub listing has it: a .pst there with the station's name (a
- * different version or digest still counts: opening says so, E3 and E4), or the scratchpad, which every window has.
- * `shared`: a shared hub's flow with no name at all is the scratchpad's.
+ * Whether the picked flow's station is in the hub, as the hub listing has it: a .pst there or a station folder (a
+ * folder with a station.toml) with the station's name (a different version or digest still counts: opening says so, E3
+ * and E4), or the scratchpad, which every window has. `shared`: a shared hub's flow with no name at all is the
+ * scratchpad's. A flow's own row carries its header's station too, so only these two kinds of row count.
  */
 export function stationInHub(station: StationRef, rows: readonly HubEntry[], shared: boolean): boolean {
   const ref = shared ? sharedStation(station) : station;
   if (ref.name === "scratchpad") return true;
-  return rows.some((e) => e.kind === "file" && e.path.toLowerCase().endsWith(".pst") && e.station?.name === ref.name);
+  return rows.some(
+    (e) =>
+      (e.kind === "folder" || (e.kind === "file" && e.path.toLowerCase().endsWith(".pst"))) &&
+      e.station?.name === ref.name,
+  );
 }
 
 /** The station as the toast names it: "Gearbox 0.2.0". */

@@ -120,6 +120,12 @@ test("the scratchpad provides its toolkits, once each, in the order they come", 
   assert.deepEqual(providesOf([], "scratchpad", true), []);
 });
 
+test("the scratchpad's toolkits leave out group, the In and Out blocks every catalog has", () => {
+  const blocks = [block("sine", "signal"), block("inport", "group"), block("const", "base"), block("outport", "group")];
+  assert.deepEqual(providesOf(blocks, "scratchpad", true), [{ label: "Toolkits", items: ["signal", "base"], more: 0 }]);
+  assert.deepEqual(providesOf([block("inport", "group")], "scratchpad", true), [], "nothing left: no empty list");
+});
+
 test("another station provides its own blocks and the signals its probes read", () => {
   const blocks = [
     block("motor-msd", "motor-msd", {

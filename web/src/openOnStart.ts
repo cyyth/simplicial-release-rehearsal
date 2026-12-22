@@ -1,6 +1,7 @@
 // ?open=<hub>:<path> shows a .pst's station page or opens a flow on its station.
-// A bare path uses the served workspace; a whole path (the file manager's, with no folder open) makes its folder or hub
-// the workspace first. Flow links survive a station switch.
+// A bare path uses the served workspace; a whole path (the file manager's) makes its folder or hub the workspace first
+// when none is open, and with one open is read in it, else refused: a link never moves a window's workspace from under
+// it. Flow links survive a station switch.
 import { isAbsolute } from "@paperboatlab/ui/workspace";
 import { useEffect, useRef } from "react";
 import {
@@ -18,8 +19,25 @@ import type { MessageId, Values } from "./messages.ts";
 import type { StationFlow, StationFlow0 } from "./protocol.ts";
 import { toSearch, type Opening } from "./stationLink.ts";
 
-/** A file in no hub, named by its whole path: the server makes its folder (or the hub that holds it) the workspace. */
+/** A file in no hub, named by its whole path. */
 export const namesWholePath = (o: NonNullable<Opening["open"]>) => !o.hub && isAbsolute(o.path);
+
+/**
+ * What a whole path means for the workspace the server has (`workspace`, null: none open). With none, the server makes
+ * the file's folder (or the hub that holds it) the workspace: `{ set: true }`. With a folder or hub open nothing may
+ * change, so the file opens only when it is inside it, by its path there; a path outside it (or one that climbs out
+ * with `..`) is `null`: refused.
+ */
+export function wholePathIn(path: string, workspace: { root: string } | null): { set: true } | { path: string } | null {
+  if (!workspace) return { set: true };
+  const slashed = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const root = slashed(workspace.root);
+  const file = slashed(path);
+  const blind = /^[A-Za-z]:/.test(root); // a Windows drive: no telling its letters' case apart
+  if (!(blind ? file.toLowerCase() : file).startsWith((blind ? root.toLowerCase() : root) + "/")) return null;
+  const inside = file.slice(root.length + 1);
+  return inside.split("/").some((part) => part === "" || part === "." || part === "..") ? null : { path: inside };
+}
 
 export function startupTarget(o: NonNullable<Opening["open"]>, workspace: Parameters<typeof rootOf>[0]) {
   const root = o.hub ? { hub: o.hub } : rootOf(workspace);
@@ -81,8 +99,13 @@ export function useOpenOnStart(
         let served = await getWorkspace();
         let target = o;
         if (namesWholePath(o)) {
-          served = await setWorkspace({ file: o.path });
-          if (served.path !== undefined) target = { path: served.path };
+          const at = wholePathIn(o.path, served.workspace);
+          if (!at) throw new Error("not in the folder or hub this window has open");
+          if ("path" in at) target = at;
+          else {
+            served = await setWorkspace({ file: o.path });
+            if (served.path !== undefined) target = { path: served.path };
+          }
         }
         setWs(served.workspace);
         const { station, flow } = startupTarget(target, served.workspace);

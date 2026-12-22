@@ -53,6 +53,9 @@ export function openFirst(flows: readonly FlowItem[], openPath: string | undefin
 /** One group of what a station provides: its label, its names, and how many more there are than shown. */
 export type Provided = { label: "Blocks" | "Signals" | "Toolkits"; items: string[]; more: number };
 const SHOWN = 24;
+/** Packages every catalog has whether or not anyone chose them, so they are no toolkit to list: `group`, the In and Out
+ *  blocks that let any flow group blocks (engine/toolkit/src/descriptor.cpp imports it without being asked). */
+const ENGINE_PACKAGES: ReadonlySet<string> = new Set(["group"]);
 const capped = (label: Provided["label"], all: string[]): Provided[] =>
   all.length ? [{ label, items: all.slice(0, SHOWN), more: Math.max(0, all.length - SHOWN) }] : [];
 const once = (names: Iterable<string>) => [...new Set(names)];
@@ -65,7 +68,8 @@ const once = (names: Iterable<string>) => [...new Set(names)];
  * outputs of its probes and of the blocks its objects spawn.
  */
 export function providesOf(blocks: readonly BlockDef[], engine: string, scratchpad: boolean): Provided[] {
-  if (scratchpad) return capped("Toolkits", once(blocks.flatMap((b) => (b.group ? [b.group] : []))));
+  if (scratchpad)
+    return capped("Toolkits", once(blocks.flatMap((b) => (b.group && !ENGINE_PACKAGES.has(b.group) ? [b.group] : []))));
   const domains = new Set([...blocks.filter((b) => b.linked && b.group).map((b) => b.group), engine]);
   const own = blocks.filter((b) => b.group !== undefined && domains.has(b.group));
   return [

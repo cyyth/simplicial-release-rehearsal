@@ -10,6 +10,8 @@ const hub = toEntries([
   { path: "stations", kind: "folder" },
   { path: "stations/MotorMSD.pst", kind: "file", station: { name: "MotorMSD", version: "0.3.1", sha256: "a" } },
   { path: "flows/notes.psf", kind: "file", station: { name: "Gearbox" } },
+  { path: "stations/lathe", kind: "folder", station: { name: "Lathe", version: "0.4.0" } },
+  { path: "stations/lathe/station.toml", kind: "file" },
 ] satisfies Row[]);
 
 test("a picked flow is kept as it is, under a name with .psf", () => {
@@ -47,6 +49,11 @@ test("its station is in the hub when a package of its name is, whatever the vers
   assert.equal(stationInHub({ name: "MotorMSD", version: "0.2.0", sha256: "z" }, hub, false), true);
   assert.equal(stationInHub({ name: "Gearbox", version: "0.2.0" }, hub, false), false, "a flow is no station");
   assert.equal(stationInHub({ name: "Pendulum" }, hub, false), false);
+  assert.equal(
+    stationInHub({ name: "Lathe", version: "0.9.0" }, hub, false),
+    true,
+    "a station folder is a station too",
+  );
   assert.equal(stationInHub({ name: "scratchpad" }, [], false), true);
   assert.equal(stationInHub({ name: "" }, [], true), true, "a shared hub's nameless reference is the scratchpad's");
   assert.equal(stationInHub({ name: "" }, [], false), false);

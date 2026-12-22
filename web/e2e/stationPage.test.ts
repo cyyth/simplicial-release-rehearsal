@@ -81,6 +81,7 @@ test("with no hub, a window with no station shows the page for Scratchpad", { sk
     const toolkits = await region.getByRole("list", { name: "Toolkits" }).innerText();
     assert.match(toolkits, /base/);
     assert.match(toolkits, /signal/);
+    assert.doesNotMatch(toolkits, /\bgroup\b/, "group is the In and Out blocks every catalog has, no toolkit");
     await region.getByText("Open a folder or a hub to see the flows saved on Scratchpad.").waitFor();
     for (const key of ["New blank flow", "Choose a station…", "Open .pst…", "Open folder…", "Open file…"])
       await region.getByRole("button", { name: key }).waitFor();
@@ -138,7 +139,9 @@ test("with no hub, Open .pst… picks a package in the file browser and the page
     assert.match(await region.locator(".station-where").innerText(), /motor-bench\/tiny\.pst$/);
     const blocks = await region.getByRole("list", { name: "Blocks" }).innerText();
     assert.match(blocks, /Tiny/);
-    // the folder's flows whose reference names this package, and not the one that names another station
+    // the folder's flows whose reference names this package, and not the one that names another station (the list is
+    // read from the folder after the page shows: wait for its row)
+    await region.getByRole("button", { name: /^step/ }).waitFor();
     assert.deepEqual(await flowNames(page), ["step"]);
     assert.equal(await region.getByRole("button", { name: "Import a flow…" }).count(), 0, "a folder is no hub");
   } finally {
@@ -175,6 +178,7 @@ test("with a hub, the page lists the package's flows newest first, and Choose a 
     await switchToPackageFromFiles(page);
     const region = station(page, "tiny");
     await region.getByRole("heading", { name: /^tiny/ }).waitFor();
+    await region.getByText("0.1.0", { exact: true }).waitFor(); // the package's place is known (its path under the name)
     assert.equal((await region.locator(".station-where").innerText()).trim(), "stations/tiny.pst");
     // newest first: written 2 h, 1 d and 5 d ago
     await page.locator(".station-page .start-rec", { hasText: "step-response" }).waitFor();
@@ -287,6 +291,12 @@ test("Import a flow… copies a flow into the hub: a free name, a taken name, a 
   const env = sv.env(tmp, hubCli(tmp, [{ id: hubId, name: HUB, path: hub }]));
   const outside = path.join(tmp, "downloads");
   fs.mkdirSync(outside, { recursive: true });
+  // a station that is a folder in the hub (a station.toml), not a .pst
+  fs.mkdirSync(path.join(hub, "stations/lathe"), { recursive: true });
+  fs.writeFileSync(
+    path.join(hub, "stations/lathe/station.toml"),
+    '[station]\nformat = 0\nname = "lathe"\nversion = "0.4.0"\nlanguage = "cpp"\nrun = "build/lathe"\n',
+  );
   let web = 0;
   try {
     const scratch = await sv.scratchpad(hub, env);
@@ -328,6 +338,14 @@ test("Import a flow… copies a flow into the hub: a free name, a taken name, a 
     await saveDialog.getByRole("button", { name: "Replace" }).click();
     await page.getByText("Imported step-response").waitFor();
     assert.equal(fs.readFileSync(path.join(hub, "flows/step-response.psf"), "utf8"), takenText);
+
+    // a station that is a folder in the hub is in the hub: copied, with no warning
+    const lathe = writeFlow(outside, "lathe-run.psf", { name: "lathe", version: "0.4.0" });
+    await importFile("lathe-run.psf", fs.readFileSync(lathe, "utf8"));
+    await saveDialog.getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByText("Imported lathe-run").waitFor();
+    assert.ok(fs.existsSync(path.join(hub, "lathe-run.psf")));
+    assert.equal(await page.getByText("is not in Furuta Lab", { exact: false }).count(), 0, "its station is there");
 
     // a station that is not in the hub: copied, with a warning that names it
     const lost = writeFlow(outside, "pendulum-check.psf", { name: "pendulum", version: "0.2.0" });
@@ -540,20 +558,27 @@ test("simplicial <path>.pst on the command line opens the window on that station
       stdio: "ignore",
     });
     base = `http://127.0.0.1:${web}`;
-    await waitFor("the page server", async () => (await fetch(`${base}/__paperboat/workspace`)).ok, 20_000, 250); // not `/`: its first load is the package's
+    // readiness as a program asks it, by a plain GET of `/` (no Accept for a page): that load is not the window's
+    await waitFor(
+      "the page server",
+      async () => (await fetch(`${base}/`, { redirect: "manual" })).status === 200,
+      20_000,
+      250,
+    );
     const page = await (await sv.open(tmp)).newPage();
     const sent = page.waitForResponse((r) => new URL(r.url()).pathname === "/" && r.status() === 302);
     await page.goto(`${base}/`);
     assert.equal((await sent).headers().location, "/?open=%3Atiny.pst", "the first plain load is sent to the package");
     const region = station(page, "tiny");
     await region.getByRole("heading", { name: /^tiny/ }).waitFor();
+    await region.getByRole("button", { name: /^step/ }).waitFor();
     assert.deepEqual(await flowNames(page), ["step"]);
     assert.ok(
       await listening(Number(/:(\d+)/.exec(new URL(page.url()).searchParams.get("station") ?? "")?.[1])),
       "its host is up",
     );
     // once: a window opened or reloaded later is the page's own
-    assert.equal((await fetch(`${base}/`, { redirect: "manual" })).status, 200);
+    assert.equal((await fetch(`${base}/`, { redirect: "manual", headers: { accept: "text/html" } })).status, 200);
   } finally {
     await sv.end(base || undefined, env, tmp);
     await stop(server);
@@ -599,6 +624,65 @@ test("a package opened by its address, in a folder or in a hub, ends on its page
     await station(whole, "tiny").getByRole("heading", { name: /^tiny/ }).waitFor();
   } finally {
     await sv.end(`http://127.0.0.1:${hubWeb}`, env, tmp);
+    removeTemp(tmp);
+  }
+});
+
+// a link is no way to move the folder or hub a window works in (the whole path is the file manager's, for a window with
+// none open)
+test("a whole path in the address moves no workspace that is open: inside it opens, outside it is refused", {
+  skip,
+  timeout: 300_000,
+}, async () => {
+  const tmp = tempDir("page-whole-path");
+  const sv = new Services();
+  const { hub } = makeHub(tmp, sv.env(tmp));
+  const env = sv.env(tmp, hubCli(tmp, [{ id: hubId, name: HUB, path: hub }]));
+  const mine = path.join(tmp, "mine");
+  fs.mkdirSync(mine, { recursive: true });
+  packStation(tmp, path.join(mine, "tiny.pst"), env);
+  const elsewhere = path.join(hub, "stations", "tiny.pst"); // a real package, in another folder
+  let web = 0;
+  try {
+    web = await sv.server(mine, env);
+    const base = `http://127.0.0.1:${web}`;
+    const served = async () =>
+      ((await (await fetch(`${base}/__paperboat/workspace`)).json()) as { workspace: { root: string } | null })
+        .workspace?.root;
+    const running = async () =>
+      (
+        (await (await fetch(`${base}/__paperboat/stations`, { headers: { "X-Paperboat-Page": "1" } })).json()) as {
+          engine: string;
+        }[]
+      ).map((r) => r.engine);
+    const root = await served();
+    assert.equal(root && fs.realpathSync(root), fs.realpathSync(mine));
+    const context = await sv.open(tmp);
+    const address = (file: string) => `${base}/?open=${encodeURIComponent(`:${file}`)}`;
+    // outside the folder this window has open: refused with the usual message, and nothing changes: the workspace is
+    // the same, no package started
+    const outside = await context.newPage();
+    await outside.goto(address(elsewhere));
+    await outside.getByText(`Can't open ${elsewhere}`).waitFor();
+    assert.equal(await served(), root, "the folder stays");
+    assert.deepEqual(
+      (await running()).filter((e) => e === "tiny"),
+      [],
+      "and the package is not started",
+    );
+    // climbing out of it by `..` is outside too
+    const climbing = await context.newPage();
+    const up = path.join(mine, "..", path.basename(hub), "stations", "tiny.pst");
+    await climbing.goto(address(up));
+    await climbing.getByText(`Can't open ${up}`).waitFor();
+    assert.equal(await served(), root);
+    // inside it: its path there, the same page as by the bare path
+    const inside = await context.newPage();
+    await inside.goto(address(path.join(mine, "tiny.pst")));
+    await station(inside, "tiny").getByRole("heading", { name: /^tiny/ }).waitFor();
+    assert.equal(await served(), root);
+  } finally {
+    await sv.end(`http://127.0.0.1:${web}`, env, tmp);
     removeTemp(tmp);
   }
 });

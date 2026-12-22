@@ -20,7 +20,7 @@ const NOW = Math.floor(Date.now() / 1000);
  *  order is not alphabetical or creation order), and one on the scratchpad. */
 function makeHub(tmp: string, env: NodeJS.ProcessEnv) {
   const hub = path.join(tmp, "hub");
-  fs.mkdirSync(path.join(hub, ".malachite"), { recursive: true });
+  fs.mkdirSync(path.join(hub, ".paperboat"), { recursive: true });
   const digest = packStation(tmp, path.join(hub, "stations/tiny.pst"), env);
   const station = { name: "tiny", version: "0.1.0", sha256: digest, path: "../stations/tiny.pst" };
   writeFlow(hub, "flows/load-disturbance.psf", station, NOW - 5 * 86400);

@@ -89,7 +89,7 @@ struct SharedHub {
     std::ofstream(root / "commands.toml") << "";
     std::ofstream(root / "web" / "dist" / "index.html") << "<!doctype html>";
     hub = fs::weakly_canonical(root / "hub");
-    fs::create_directories(hub / ".malachite");
+    fs::create_directories(hub / ".paperboat");
     // the stand-in for `paperboat hub list --json`: this hub is the hub the guests were let into
     const fs::path cli = root / "paperboat";
     std::ofstream(cli)
@@ -114,9 +114,9 @@ struct SharedHub {
   }
 
   void toml(const std::string& text) const {
-    fs::create_directories(hub / ".malachite");
-    fs::remove_all(hub / ".malachite" / "hub.toml");
-    std::ofstream(hub / ".malachite" / "hub.toml") << text;
+    fs::create_directories(hub / ".paperboat");
+    fs::remove_all(hub / ".paperboat" / "hub.toml");
+    std::ofstream(hub / ".paperboat" / "hub.toml") << text;
   }
   // a flow of the hub, as a person made it
   void flow(const std::string& rel, const std::string& text = kFlow) const {
@@ -210,7 +210,7 @@ TEST_CASE("a guest's writes into packages/ are refused whatever hub.toml says, a
   shared.flow("flows/live.psf");
   shared.flow("customtools/mytools/live.psf");
   // no hub.toml at all: nothing declared
-  fs::remove_all(shared.hub / ".malachite");
+  fs::remove_all(shared.hub / ".paperboat");
   CHECK(shared.write("packages/mytools/write.psf").status == 403);
   CHECK(shared.live("join", "packages/mytools/live.psf").status == 403);
   CHECK(shared.write("customtools/mytools/write.psf").status == 200);
@@ -245,13 +245,37 @@ TEST_CASE("a guest writes nowhere when hub.toml can't be read or isn't TOML: any
     CHECK(shared.read("flows/other.psf").status == 200);  // reading is not writing
   }
   // not a file it can read: a folder where the file should be
-  fs::remove_all(shared.hub / ".malachite" / "hub.toml");
-  fs::create_directories(shared.hub / ".malachite" / "hub.toml");
+  fs::remove_all(shared.hub / ".paperboat" / "hub.toml");
+  fs::create_directories(shared.hub / ".paperboat" / "hub.toml");
   CHECK(shared.write("flows/after.psf").status == 403);
   CHECK(shared.live("join", "flows/live.psf").status == 403);
   // and readable again: the guests are let back in
   shared.toml(kHead);
   CHECK(shared.write("flows/after.psf").status == 200);
+}
+
+TEST_CASE(
+    "a folder that only has .malachite/hub.toml is no hub: a plain folder to a guest, its declarations protect nothing") {
+  SharedHub shared;
+  fs::remove_all(shared.hub / ".paperboat");
+  fs::create_directories(shared.hub / ".malachite");
+  std::ofstream(shared.hub / ".malachite" / "hub.toml")
+      << kHead
+      << "[packages]\nmytools = { path = \"customtools/mytools\" }\n[packages.other]\npath = \"tools2/other\"\n";
+  shared.flow("customtools/mytools/live.psf");
+  shared.flow("tools2/other/live.psf");
+  CHECK(shared.write("customtools/mytools/write.psf").status == 200);
+  CHECK(shared.write("tools2/other/write.psf").status == 200);
+  CHECK(shared.live("join", "customtools/mytools/live.psf").status == 200);
+  // what is a plain folder's to a guest, nothing else: packages/ and a dot folder (the old one too) are not theirs
+  CHECK(shared.write("packages/mytools/write.psf").status == 403);
+  CHECK(shared.write(".malachite/hub.toml").status == 403);
+  CHECK(shared.read(".malachite/hub.toml").status == 403);
+  // and the same declarations in the folder #653 names are a hub's: refused
+  fs::create_directories(shared.hub / ".paperboat");
+  fs::copy_file(shared.hub / ".malachite" / "hub.toml", shared.hub / ".paperboat" / "hub.toml");
+  CHECK(shared.write("customtools/mytools/again.psf").status == 403);
+  CHECK(shared.write("tools2/other/again.psf").status == 403);
 }
 
 TEST_CASE("a path that is the hub itself names all of it; one that leaves it, or says nothing, names nothing in it") {

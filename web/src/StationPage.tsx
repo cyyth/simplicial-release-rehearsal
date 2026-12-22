@@ -4,10 +4,10 @@
 // (Open folder…, Open file…, Connect to a hub…) and its recent lists. With a hub open it also imports a flow from
 // outside. App.tsx supplies what it reads and does what it asks: this is the drawing, on the kit's Start classes.
 import { Icon, Key, Spinner, Tag } from "@paperboatlab/ui";
-import { fileIconFor } from "@paperboatlab/ui/files";
 import { HubMark } from "@paperboatlab/ui/hub";
 import {
   baseName,
+  FileGlyph,
   isOpening,
   recentFor,
   tilde,
@@ -18,15 +18,6 @@ import {
 import { useRef } from "react";
 import { HELP } from "./docs.ts";
 import type { FlowItem, Provided } from "./stationPage.ts";
-
-const glyph = (path: string, kind: "file" | "folder") => {
-  const { icon, tone } = fileIconFor(path, kind);
-  return (
-    <span className="ws-glyph" style={{ color: `var(--file-${tone})` }}>
-      <Icon name={icon} />
-    </span>
-  );
-};
 
 export type StationPageProps = {
   /** The station's name, and its version when it has one. */
@@ -79,7 +70,7 @@ export function StationPage(p: StationPageProps) {
       ) : e.kind === "hub" ? (
         <HubMark />
       ) : (
-        glyph(e.path, e.kind === "folder" ? "folder" : "file")
+        <FileGlyph path={e.path} kind={e.kind === "folder" ? "folder" : "file"} />
       )}
       <span>
         <b>{baseName(e.path)}</b>
@@ -206,7 +197,7 @@ export function StationPage(p: StationPageProps) {
                   disabled={busy}
                   onClick={() => p.onFlow(f)}
                 >
-                  {glyph(f.path, "file")}
+                  <FileGlyph path={f.path} kind="file" />
                   <span>
                     <b>{f.name}</b>
                     <small>{f.path}</small>

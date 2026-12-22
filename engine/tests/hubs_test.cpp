@@ -372,7 +372,7 @@ TEST_CASE("a file named on the command line is a path in the hub or folder it is
   const fs::path base = fs::temp_directory_path() / "pb_hubs_path_in", root = base / "hub";
   fs::remove_all(base);
   write(root / "stations" / "tiny.pst");
-  write(root / ".malachite" / "x.pst");
+  write(root / ".paperboat" / "x.pst");
   write(base / "outside.pst");
   fs::create_symlink(base / "outside.pst", root / "link.pst");
   CHECK(hubs::path_in(root, root / "stations" / "tiny.pst") == "stations/tiny.pst");
@@ -380,7 +380,7 @@ TEST_CASE("a file named on the command line is a path in the hub or folder it is
   CHECK_FALSE(hubs::path_in(root, base / "outside.pst"));  // another folder
   CHECK_FALSE(hubs::path_in(root, root / "stations"));  // a folder
   CHECK_FALSE(hubs::path_in(root, root / "stations" / "none.pst"));  // no file
-  CHECK_FALSE(hubs::path_in(root, root / ".malachite" / "x.pst"));  // a dot entry
+  CHECK_FALSE(hubs::path_in(root, root / ".paperboat" / "x.pst"));  // a dot entry
   CHECK_FALSE(hubs::path_in(root, root / "link.pst"));  // a link out of it
   fs::remove_all(base);
 }

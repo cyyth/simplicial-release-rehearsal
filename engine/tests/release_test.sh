@@ -23,9 +23,13 @@ for link in $(grep -o ']([^)#]*)' "$here/simplicial/README.md" | sed 's/^](//; s
   [ -e "$here/simplicial/$link" ] || { echo "the README links $link, which the release doesn't have"; exit 1; }
 done
 export PAPERBOAT_RUNTIME_DIR="$here/rt" PAPERBOAT_HOME="$here/home"  # this test's stations only
-# --help and --version answer and end, they don't start the app server
+# --help and --version answer and end, they don't start the app server. One still running after 30 s is killed, which
+# fails the wait (a Mac has no `timeout`)
 for flag in --help --version; do
-  timeout 30 "$here/simplicial/bin/simplicial" $flag > "$here/flag.log" 2>&1 || { echo "simplicial $flag didn't answer and end"; cat "$here/flag.log"; exit 1; }
+  "$here/simplicial/bin/simplicial" $flag > "$here/flag.log" 2>&1 &
+  answering=$!
+  (for i in $(seq 300); do sleep 0.1; kill -0 $answering || exit 0; done; kill -9 $answering) > /dev/null 2>&1 &
+  wait $answering || { echo "simplicial $flag didn't answer and end"; cat "$here/flag.log"; exit 1; }
 done
 grep -q "^simplicial $version" "$here/flag.log" || { echo "simplicial --version says: $(cat "$here/flag.log")"; exit 1; }
 port=$((20000 + $$ % 10000))  # below the ephemeral range (32768+), clear of Paperboat's own (30471, 513xx, 592xx)

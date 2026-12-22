@@ -168,6 +168,9 @@ std::vector<Form> forms() {
       {"a key that only ends in path", "[packages]\nx = { install_path = \"tools16/ends\" }\n", {"tools16/ends"}},
       {"an array of paths", "[packages]\nx = { paths = [\"tools17/a\", \"tools18/b\"] }\n", {"tools17/a", "tools18/b"}},
       {"packages and a folder under a package", "[packages]\nx = { path = \"tools19/up\" }\n", {"tools19/up/deeper"}},
+      {"a table under a path key",
+       "[packages]\nx = { path = { dir = \"tools20/dir\" } }\n[packages.y.path]\ndir = \"tools21/sub\"\nlist = [\"tools22/in\"]\n",
+       {"tools20/dir", "tools21/sub", "tools22/in"}},
   };
 }
 
@@ -201,6 +204,43 @@ TEST_CASE("a guest changes nothing in a folder hub.toml names as a package, in a
     CHECK(shared.live("save", "free/steps.psf").status == 412);
     fs::remove_all(shared.hub / "free");
     for (const auto& folder : form.folders) fs::remove_all(shared.hub / fs::path(folder).begin()->string());
+  }
+}
+
+TEST_CASE("a declared package folder is protected however it is spelled, and whether or not it is there yet") {
+  SharedHub shared;
+  const std::string absolute = shared.hub.generic_string() + "/ghost/pkg/";
+  const std::vector<std::string> spellings = {"ghost/pkg",   "ghost/pkg/",      "./ghost/pkg/", "ghost//pkg//",
+                                              "ghost/pkg/.", "ghost/x/../pkg/", "ghost/./pkg",  "ghost/pkg//.//",
+                                              "GHOST/Pkg/",  absolute};
+  for (const bool there : {false, true}) {
+    for (const auto& spelling : spellings) {
+      INFO(spelling << (there ? " (the folder is there)" : " (the folder is not there)"));
+      fs::remove_all(shared.hub / "ghost");
+      if (there) {
+        shared.flow("ghost/pkg/live.psf");
+        shared.flow("ghost/pkg/steps.psf");
+      }
+      shared.toml(kHead + "[packages]\nghost = { path = \"" + spelling + "\" }\n");
+      CHECK(shared.write("ghost/pkg/x.psf").status == 403);
+      CHECK(shared.write("ghost/pkg/new/x.psf").status == 403);
+      CHECK_FALSE(fs::exists(shared.hub / "ghost" / "pkg" / "x.psf"));
+      CHECK_FALSE(fs::exists(shared.hub / "ghost" / "pkg" / "new"));
+      CHECK(shared.live("join", "ghost/pkg/live.psf").status == 403);
+      CHECK(shared.live("steps", "ghost/pkg/steps.psf").status == 403);
+      // a neighbour whose name starts the same is the guest's
+      CHECK(shared.write("ghost/pkg2/x.psf").status == 200);
+      CHECK(shared.write("ghost/other/x.psf").status == 200);
+    }
+  }
+  // and the request may be spelled as it likes too
+  shared.toml(kHead + "[packages]\nghost = { path = \"ghost/pkg\" }\n");
+  fs::remove_all(shared.hub / "ghost");
+  for (const std::string spelling :
+       {"ghost//pkg/x.psf", "ghost/./pkg/x.psf", "ghost/x/../pkg/x.psf", "GHOST/PKG/x.psf"}) {
+    INFO(spelling);
+    CHECK(shared.write(spelling).status == 403);
+    CHECK_FALSE(fs::exists(shared.hub / "ghost" / "pkg"));
   }
 }
 
@@ -249,9 +289,22 @@ TEST_CASE("a guest writes nowhere when hub.toml can't be read or isn't TOML: any
   fs::create_directories(shared.hub / ".paperboat" / "hub.toml");
   CHECK(shared.write("flows/after.psf").status == 403);
   CHECK(shared.live("join", "flows/live.psf").status == 403);
+  // a link that leads nowhere is a hub.toml that is there and can't be read, not one that isn't
+  fs::remove_all(shared.hub / ".paperboat" / "hub.toml");
+  fs::create_symlink(shared.root / "nowhere.toml", shared.hub / ".paperboat" / "hub.toml");
+  CHECK(shared.write("flows/after.psf").status == 403);
+  CHECK_FALSE(fs::exists(shared.hub / "flows" / "after.psf"));
+  CHECK(shared.live("join", "flows/live.psf").status == 403);
+  CHECK(shared.read("flows/other.psf").status == 200);
+  // one that leads to a file is read as the file is
+  std::ofstream(shared.root / "linked.toml") << kHead << "[packages]\nx = { path = \"customtools/mytools\" }\n";
+  fs::remove_all(shared.hub / ".paperboat" / "hub.toml");
+  fs::create_symlink(shared.root / "linked.toml", shared.hub / ".paperboat" / "hub.toml");
+  CHECK(shared.write("flows/after.psf").status == 200);
+  CHECK(shared.write("customtools/mytools/after.psf").status == 403);
   // and readable again: the guests are let back in
   shared.toml(kHead);
-  CHECK(shared.write("flows/after.psf").status == 200);
+  CHECK(shared.write("flows/again.psf").status == 200);
 }
 
 TEST_CASE(

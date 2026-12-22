@@ -8,6 +8,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -97,14 +98,15 @@ struct Packages {
   std::vector<std::string> folders;  // hub-relative, lower case, as written and as a link leads
 };
 
-// Every string that a key naming a path holds in `node` and below (a table of any depth, an inline table, a table of
-// the array of tables, a dotted or a quoted key: all of them are tables, or keys of tables, once read as TOML).
+// Every string that a key naming a path holds in `node` and below, whatever it is in (a table of any depth, an inline
+// table, a table of an array of tables, a dotted or a quoted key: all of them are tables, or keys of tables, once read
+// as TOML; `path = { dir = "…" }` names `dir`'s folder too).
 void named_paths(const toml::node& node, std::vector<std::string>& out, bool named = false) {
   if (const auto* text = node.as_string()) {
     if (named) out.push_back(text->get());
   } else if (const auto* table = node.as_table()) {
-    for (const auto& [key, child] : *table)
-      named_paths(child, out, lower_ascii(std::string(key.str())).find("path") != std::string::npos);
+    for (const auto& [key, child] : *table)  // under a key that names a path, every string below it does too
+      named_paths(child, out, named || lower_ascii(std::string(key.str())).find("path") != std::string::npos);
   } else if (const auto* list = node.as_array()) {
     for (const auto& child : *list) named_paths(child, out, named);
   }
@@ -113,17 +115,29 @@ void named_paths(const toml::node& node, std::vector<std::string>& out, bool nam
 // hub.toml, the hub's own settings (and which packages are its own: `[packages]`).
 fs::path hub_toml(const fs::path& root) { return root / ".paperboat" / "hub.toml"; }
 
+// A folder named by `at` as a key under `base`: hub-relative, lower case, "/" between its parts and none at the end,
+// no empty or "." part and ".." resolved (the lexical forms `ghost/pkg/`, `./ghost//pkg/.` and `ghost/x/../pkg` are one
+// folder); "" for the hub itself; none when it leaves the hub (it names nothing in it).
+std::optional<std::string> folder_key(const fs::path& at, const fs::path& base) {
+  const fs::path rel = at.lexically_normal().lexically_relative(base);
+  std::string key = rel.generic_string();
+  while (!key.empty() && key.back() == '/') key.pop_back();
+  if (rel.empty() || key == ".." || key.starts_with("../")) return std::nullopt;
+  return key == "." ? std::string() : lower_ascii(key);
+}
+
 Packages declared_packages(const fs::path& root) {
   Packages found;
   const fs::path file = hub_toml(root);
   std::error_code ec;
-  const auto status = fs::status(file, ec);
-  if (status.type() == fs::file_type::not_found)
-    return found;  // no settings, no declarations (whether or not `ec` says why)
+  // not there at all (a link is there, though it lead nowhere): no settings, no declarations
+  if (fs::symlink_status(file, ec).type() == fs::file_type::not_found) return found;
   const auto fail = [&] {
     found.unknown = true;
     return found;
   };
+  ec.clear();
+  const auto status = fs::status(file, ec);  // follows a link: one that leads nowhere, or to a folder, can't be read
   if (ec || !fs::is_regular_file(status)) return fail();
   std::ifstream in(file, std::ios::binary);
   if (!in) return fail();
@@ -140,11 +154,9 @@ Packages declared_packages(const fs::path& root) {
   for (const std::string& declared : paths) {
     if (declared.empty()) continue;  // no path written: none named
     const fs::path abs = (root / declared).lexically_normal();
-    // a path that leaves the hub names nothing in it; one that is the hub itself names all of it
-    for (const fs::path& rel : {abs.lexically_relative(root), canonical_or_normal(abs).lexically_relative(base)}) {
-      if (rel.empty() || *rel.begin() == "..") continue;
-      found.folders.push_back(rel == "." ? std::string() : lower_ascii(rel.generic_string()));
-    }
+    // as it is written and where a link leads (the folder need not be there: both are then the written one)
+    for (const auto& folder : {folder_key(abs, root.lexically_normal()), folder_key(canonical_or_normal(abs), base)})
+      if (folder) found.folders.push_back(*folder);
   }
   return found;
 }

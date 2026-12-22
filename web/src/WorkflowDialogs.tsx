@@ -2,7 +2,7 @@
 // file…, Save as…), Open's asks (Open from where, Connect to a hub, a typed folder or file, Copy to), Make a package and
 // the folder it asks for, and the offer of an example of a package you don't have. Each does what the page's workflow
 // says (App.tsx), handed in.
-import { ExampleOffer, HelpScope, type useToasts } from "@paperboatlab/ui";
+import { ExampleOffer, HelpScope, type ExampleOfferAdapter, type useToasts } from "@paperboatlab/ui";
 import type { FileEntry } from "@paperboatlab/ui/files";
 import { ConnectHub, OpenFile, SaveFile, type Hub } from "@paperboatlab/ui/hub";
 import { AskOpen, shell, TypedPath, type Workspace } from "@paperboatlab/ui/workspace";
@@ -12,6 +12,7 @@ import type { Offer } from "./exampleOffer.ts";
 import { listHub, rootOf, type HubEntry, type OpenedFile, type Root } from "./hubs.ts";
 import { MakePackage } from "./MakePackage.tsx";
 import { useWorkflow } from "./state/page.tsx";
+import type { Picked } from "./importFlow.ts";
 import { named } from "./stationLink.ts";
 
 /** The picker's preview of a flow or a station: its station, and where the flow points to it. */
@@ -47,6 +48,10 @@ export function WorkflowDialogs(p: {
   openIn: (root: Root, path: string) => Promise<unknown>;
   saveName: string;
   saveIn: (root: Root, path: string) => Promise<unknown>;
+  /** The flow Import a flow… picked, waiting for the hub's Save as picker: where it goes, and what saving it does. */
+  importing: Picked | null;
+  importIn: (root: Root, path: string) => Promise<unknown>;
+  closeImport: () => void;
   openLocal: () => Promise<unknown>;
   newHub: () => void;
   connect: (id: string, thenOpen?: boolean) => void;
@@ -54,7 +59,8 @@ export function WorkflowDialogs(p: {
   apps: Record<string, string>;
   notes: ReturnType<typeof useToasts>;
   offer: Offer | null;
-  installAndOpen: (o: Offer) => void;
+  exampleOfferAdapter: (o: Offer) => ExampleOfferAdapter;
+  offerKey: (o: Offer) => string;
   closeOffer: () => void;
   copyTo: (to: string) => void;
   openPath: (path: string) => void;
@@ -104,6 +110,19 @@ export function WorkflowDialogs(p: {
             name={p.saveName}
             onSave={(path) => void p.saveIn({ hub: wsHub.id }, path)}
             onClose={() => setFilePick(null)}
+          />
+        </HelpScope>
+      )}
+      {filePick === "import" && wsHub && p.importing && (
+        <HelpScope id={HELP["save-to-hub"]}>
+          <SaveFile
+            what="the flow"
+            types={["psf"]}
+            hub={wsHub}
+            list={() => listHub({ hub: wsHub.id })}
+            name={p.importing.name}
+            onSave={(path) => void p.importIn({ hub: wsHub.id }, path)}
+            onClose={p.closeImport}
           />
         </HelpScope>
       )}
@@ -182,12 +201,13 @@ export function WorkflowDialogs(p: {
       {offer && (
         <HelpScope id={HELP["example-offer"]}>
           <ExampleOffer
+            key={p.offerKey(offer)}
             name={offer.name}
             pkg={offer.pkg}
             version={offer.version}
             index={offer.index}
             adds={offer.adds}
-            onInstall={() => p.installAndOpen(offer)}
+            adapter={p.exampleOfferAdapter(offer)}
             onClose={p.closeOffer}
           />
         </HelpScope>

@@ -1,12 +1,12 @@
 {
   "schema": "paperboat-help-ids/1",
   "app": "simplicial",
-  "version": "0.10.1",
+  "version": "0.12.1",
   "ids": [
     {
       "id": "simplicial.page.start",
       "kind": "page",
-      "title": "Start"
+      "title": "Start (the station, its flows, Open and Recent)"
     },
     {
       "id": "simplicial.panel.pages",
@@ -284,6 +284,16 @@
       "title": "Saved {name}"
     },
     {
+      "id": "simplicial.msg.flow-imported",
+      "kind": "message",
+      "title": "Imported {name}"
+    },
+    {
+      "id": "simplicial.msg.flow-imported-no-station",
+      "kind": "message",
+      "title": "Imported {name}"
+    },
+    {
       "id": "simplicial.msg.subsystem-saved",
       "kind": "message",
       "title": "Saved {name}"
@@ -322,6 +332,11 @@
       "id": "simplicial.msg.not-opened",
       "kind": "message",
       "title": "Can't open {name}"
+    },
+    {
+      "id": "simplicial.msg.not-imported",
+      "kind": "message",
+      "title": "Can't import {name}"
     },
     {
       "id": "simplicial.msg.not-saved",

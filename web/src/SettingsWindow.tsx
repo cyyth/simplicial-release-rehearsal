@@ -110,7 +110,7 @@ export function SettingsWindow({
           {
             id: "hub",
             label: "Hub",
-            icon: "mark-malachite",
+            icon: "hub",
             body: (
               <div className="hub-settings">
                 <SettingsSection title="The hub">

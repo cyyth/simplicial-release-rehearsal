@@ -2,16 +2,31 @@
 // station (E2, E3, E4, E8, the places E1 looked), and the page's address across a station switch (`?open=`). Pure, so
 // it is tested; App.tsx does the asking, opening and saving.
 import { say, type Said } from "./messages.ts";
-import type { Misfit } from "./project.ts";
-import type { Finding, Place, Root, Which } from "./hubs.ts";
+import { besidePath, type Misfit } from "./project.ts";
+import type { Row, Finding, Place, Root, Which } from "./hubs.ts";
 import type { StationRef } from "./protocol.ts";
 
 /** A station as the messages name it: "cart-pole 0.2.0". */
 export const named = (s: { name: string; version?: string }) => (s.version ? `${s.name} ${s.version}` : s.name);
-/** Older shared scratchpads wrote {name:""} when host lookup was unavailable.
- * Only that unqualified reference can inherit the connected scratchpad. */
-export function sharedStation(ref: StationRef, engine: string): StationRef {
-  return engine === "scratchpad" && ref.name === "" && Object.keys(ref).length === 1 ? { name: engine } : ref;
+/** Older shared scratchpads wrote {name:""} when host lookup was unavailable. The shared hub always has its own
+ * scratchpad, so this exact empty reference stays bound to it even when a package station is currently connected. */
+export function sharedStation(ref: StationRef): StationRef {
+  return ref.name === "" && Object.keys(ref).length === 1 ? { name: "scratchpad" } : ref;
+}
+
+/** Whether a PSF already names the exact station currently open at `at`. A normal Save refreshes a re-export's
+ *  digest or a moved station's relative path when this returns false. */
+export function sameStationReference(ref: StationRef, at: Place, psfPath: string): boolean {
+  const made = sharedStation(ref);
+  if (made.name === "scratchpad" && !made.path && !made.version && !made.sha256)
+    return at.name === "scratchpad" && !at.path && !at.version && !at.sha256;
+  return (
+    made.name === at.name &&
+    made.version === at.version &&
+    (made.sha256 === undefined ? at.sha256 === undefined : made.sha256.toLowerCase() === at.sha256?.toLowerCase()) &&
+    made.path !== undefined &&
+    besidePath(psfPath, made.path) === at.path
+  );
 }
 
 /** The header a flow file gets for a station (`s`: as found, or as the file had it): its name, and its version and
@@ -164,6 +179,14 @@ export function toSearch(o: Opening, now = ""): string {
   return q.toString();
 }
 
+/** A deliberate station selection drops an old flow/start intent, keeping unrelated page preferences. */
+export function stationSearch(station: string, now = ""): string {
+  const q = new URLSearchParams(now);
+  for (const key of ["open", "use", "start", "nostation"]) q.delete(key);
+  q.set("station", station);
+  return q.toString();
+}
+
 export function fromSearch(search: string): Opening {
   const q = new URLSearchParams(search);
   const open = q.get("open"),
@@ -184,5 +207,78 @@ export function fromSearch(search: string): Opening {
     ...(q.get("use") ? { use: true } : {}),
     ...(which ? { start: which } : {}),
     ...(q.get("nostation") ? { nostation: true } : {}),
+  };
+}
+
+// A guest can follow an exact package reference in the visible listing. The gateway
+// still authorizes the switch. Different packages require an explicit choice.
+export function sharedPackage(
+  ref: StationRef,
+  path: string | undefined,
+  rows: readonly Row[],
+  allowChanged = false,
+): Finding | null {
+  if (path === undefined && ref.sha256 === undefined && !allowChanged) return null;
+  const candidates = rows.flatMap((row) => {
+    const station = row.station;
+    if (
+      row.kind !== "file" ||
+      !row.path.endsWith(".pst") ||
+      row.path.startsWith("/") ||
+      row.path.includes("\\") ||
+      row.path.split("/").some((part) => !part || part === "." || part === "..") ||
+      !station ||
+      station.name !== ref.name ||
+      !station.sha256 ||
+      !/^[a-f\d]{64}$/i.test(station.sha256)
+    )
+      return [];
+    return [{ path: row.path, station }];
+  });
+  // An exact saved path wins. If that path moved, or its package was rebuilt, `allowChanged` may
+  // follow the saved digest, version, or a sole same-name package so the normal moved/changed notice
+  // can explain it. Two same-name copies stay ambiguous without an exact path or digest.
+  const exact = (matches: typeof candidates) =>
+    matches.filter(
+      (candidate) =>
+        (ref.version === undefined || candidate.station.version === ref.version) &&
+        (ref.sha256 === undefined || ref.sha256.toLowerCase() === candidate.station.sha256?.toLowerCase()),
+    );
+  const fallback = (matches: typeof candidates) => {
+    const byVersion =
+      ref.version === undefined ? matches : matches.filter((candidate) => candidate.station.version === ref.version);
+    return byVersion.length === 1
+      ? byVersion[0]
+      : byVersion.length === 0 && matches.length === 1
+        ? matches[0]
+        : undefined;
+  };
+  const atPath = path === undefined ? candidates : candidates.filter((candidate) => candidate.path === path);
+  const exactAtPath = exact(atPath);
+  let selected = exactAtPath.length === 1 ? exactAtPath[0] : undefined;
+  if (!selected && allowChanged) {
+    if (atPath.length === 1 && exactAtPath.length === 0) selected = atPath[0];
+    else if (atPath.length === 0) {
+      const exactElsewhere = exact(candidates);
+      selected =
+        exactElsewhere.length === 1
+          ? exactElsewhere[0]
+          : exactElsewhere.length === 0
+            ? fallback(candidates)
+            : undefined;
+    }
+  }
+  if (!selected) return null;
+  const { path: foundPath, station } = selected;
+  const sha256 = station.sha256;
+  if (!sha256) return null;
+  return {
+    found: {
+      where: "path",
+      path: foundPath,
+      name: station.name,
+      ...(station.version !== undefined ? { version: station.version } : {}),
+      sha256,
+    },
   };
 }

@@ -11,6 +11,7 @@ import { chromium } from "playwright-core";
 import { browser, port, tempDir, removeTemp, waitFor } from "./harness.ts";
 import { shortcut } from "./shortcuts.ts";
 
+if (process.env.SIMPLICIAL_E2E_TMP) process.env.TMPDIR = process.env.SIMPLICIAL_E2E_TMP;
 const gateway = process.env.SIMPLICIAL_SHARE_GATEWAY;
 test("a shared scratchpad joins the saved flow, shows peers and saves the Board", {
   skip: !gateway || !browser(),
@@ -20,8 +21,8 @@ test("a shared scratchpad joins the saved flow, shows peers and saves the Board"
     id = crypto.randomUUID();
   const home = process.env.PAPERBOAT_HOME!;
   const codes = await import(pathToFileURL(path.join(home, "apps/malachite/server/shareCode.ts")).href);
-  fs.mkdirSync(path.join(root, ".malachite"));
-  fs.writeFileSync(path.join(root, ".malachite/hub.toml"), `schema = 3\nid = "${id}"\nname = "Lab"\n`);
+  fs.mkdirSync(path.join(root, ".paperboat"));
+  fs.writeFileSync(path.join(root, ".paperboat/hub.toml"), `schema = 3\nid = "${id}"\nname = "Lab"\n`);
   const registry = path.join(home, "hubs.toml");
   const entry = `\n[[hub]]\nid = "${id}"\npath = ${JSON.stringify(root)}\nplace = "local"\n`;
   fs.appendFileSync(registry, entry);
@@ -68,6 +69,24 @@ test("a shared scratchpad joins the saved flow, shows peers and saves the Board"
   await b.locator(".hub-fly .file-row").filter({ hasText: "shared.psf" }).click();
   await b.getByText("Live · saved", { exact: true }).waitFor();
   assert.equal(await b.getByText("Edit live", { exact: true }).count(), 0);
+  const extraPeers: Awaited<ReturnType<typeof login>>[] = [];
+  for (const name of ["Cy", "Dee", "Eli", "Flo"]) extraPeers.push(await login(name));
+  for (const peer of extraPeers) {
+    await peer.locator(".ws-well").click();
+    await peer.locator(".hub-fly .file-row").filter({ hasText: "shared.psf" }).click();
+    await peer.getByText("Live · saved", { exact: true }).waitFor();
+  }
+  const people = a.getByRole("button", { name: "People" });
+  await waitFor(
+    "the shared People menu's four visible discs and one-person overflow",
+    async () => (await people.locator(".pb-person").count()) === 4 && (await people.innerText()).includes("+1"),
+  );
+  await people.click();
+  const menuItems = a.getByRole("menuitem");
+  assert.ok((await menuItems.count()) > 5, "the menu keeps all visible file locations");
+  assert.ok((await menuItems.filter({ hasText: "shared.psf" }).count()) > 0, "a file destination remains accessible");
+  await a.keyboard.press("Escape");
+  assert.equal(extraPeers.length, 4);
   await a.bringToFront();
   const node = a.locator(".react-flow__node").first();
   await node.click();

@@ -1,7 +1,7 @@
 {
   "schema": "paperboat-messages/1",
   "app": "simplicial",
-  "version": "0.10.1",
+  "version": "0.12.1",
   "messages": [
     {
       "id": "simplicial.msg.station-lost",
@@ -282,6 +282,34 @@
       "fix": "Nothing to do."
     },
     {
+      "id": "simplicial.msg.flow-imported",
+      "level": "done",
+      "from": "page",
+      "title": "Imported {name}",
+      "detail": "Saved in {where}. The original stays where it was.",
+      "params": {
+        "name": "the flow",
+        "where": "the hub and its folder, as the person chose"
+      },
+      "meaning": "A flow from outside the hub was copied into it; its station is in the hub.",
+      "fix": "Nothing to do."
+    },
+    {
+      "id": "simplicial.msg.flow-imported-no-station",
+      "level": "warning",
+      "from": "page",
+      "title": "Imported {name}",
+      "detail": "Its station, {station}, is not in {hub}. The flow asks for it when you open it. Saved in {where}. The original stays where it was.",
+      "params": {
+        "name": "the flow",
+        "station": "its station",
+        "hub": "the hub",
+        "where": "the hub and its folder, as the person chose"
+      },
+      "meaning": "A flow from outside the hub was copied into it, but no station package of its name is in the hub.",
+      "fix": "Add the station's package to the hub, or open the flow and Find the station…."
+    },
+    {
       "id": "simplicial.msg.subsystem-saved",
       "level": "done",
       "from": "page",
@@ -383,6 +411,19 @@
       },
       "meaning": "The file couldn't be opened.",
       "fix": "Read the reason, then open it again."
+    },
+    {
+      "id": "simplicial.msg.not-imported",
+      "level": "error",
+      "from": "page",
+      "title": "Can't import {name}",
+      "detail": "{error}",
+      "params": {
+        "name": "the file",
+        "error": "why"
+      },
+      "meaning": "The file couldn't be imported: it is no flow, or the hub refused it.",
+      "fix": "Read the reason, then import it again."
     },
     {
       "id": "simplicial.msg.not-saved",

@@ -20,7 +20,7 @@ using json = nlohmann::json;
 
 // What the page works in, switched at runtime (one per page server; plans/2026-11-26_11-05_one_file_workflow.md).
 extern std::mutex workspace_lock;
-extern json current_workspace;  // {kind, root, name, hub?} or null: the Start page
+extern json current_workspace;  // {kind, root, name, hub?} or null: no folder or hub open
 
 std::string paperboat_cli();
 fs::path hub_root(const std::string& cli, const std::string& id);

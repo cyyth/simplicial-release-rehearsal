@@ -61,7 +61,7 @@ test("commands first (quiet ones left out, what can't run last), then blocks, st
       { url: "ws://localhost:2", name: "there" },
     ],
     url: "ws://localhost:1",
-    openStation: (u) => opened.push(u),
+    openStation: (station) => opened.push(station.url ?? station.path ?? ""),
     variables: [
       { name: "k", value: 2, unit: "m" },
       { name: "f", expr: "k*2" },
@@ -86,4 +86,24 @@ test("commands first (quiet ones left out, what can't run last), then blocks, st
   assert.equal(byId["v:f"].detail, "ƒ k*2");
   byId["v:k"].run?.();
   assert.equal(shown, 1);
+});
+
+test("Ctrl K exposes a visible, not-yet-running package as a station choice", () => {
+  const opened: string[] = [];
+  const [item] = searchItems({
+    commands: [],
+    blocks: [],
+    stations: [{ name: "motor", version: "1", path: "stations/motor.pst", sha256: "a".repeat(64) }],
+    url: "/h/synthetic/simplicial/ws/station/51301",
+    openStation: (station) => opened.push(station.path ?? station.url ?? ""),
+    variables: [],
+    varValues: {},
+    showVariables: () => {},
+  });
+  assert.equal(item.id, "s:package:stations/motor.pst");
+  assert.equal(item.label, "Station: motor 1");
+  assert.equal(item.detail, "stations/motor.pst · 1");
+  assert.equal(item.disabled, false);
+  item.run?.();
+  assert.deepEqual(opened, ["stations/motor.pst"]);
 });

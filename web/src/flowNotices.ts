@@ -81,7 +81,7 @@ export const openStationNotice = (
 ): Notice => ({
   title: `Open ${st ? st.name : name}?`,
   text: [
-    `This window works on ${engine}. Switch it to ${st?.name ?? "that station"} (a new flow on its starter), or open it in a new window.`,
+    `This window works on ${engine}. Switch it to ${st?.name ?? "that station"} to see its page, or open it in a new window.`,
   ],
   actions: [
     { label: "Switch", primary: true, run: act.switch },

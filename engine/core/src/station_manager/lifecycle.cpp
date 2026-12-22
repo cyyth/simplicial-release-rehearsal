@@ -221,6 +221,32 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
     target = unpack_res.destination_dir;
   }
 
+  // The host records only its unpacked folder, which every export of that file name shares: the archive it came from
+  // and its digest go in this start's record (below), where a running host's listing finds them.
+  std::string package_sha256;
+  if (!from_package.empty()) {
+    std::ifstream stamp(target / ".pst-stamp.json", std::ios::binary);
+    const nlohmann::json doc = nlohmann::json::parse(stamp, nullptr, /*allow_exceptions=*/false);
+    package_sha256 = doc.is_object() ? doc.value("sha256", std::string{}) : std::string{};
+    if (package_sha256.size() != 64 ||
+        !std::ranges::all_of(package_sha256, [](unsigned char c) { return std::isxdigit(c); }))
+      return refused("could not verify the extracted package digest");
+    // The digest the page server's start pinned this one to: read once, and not handed on to what this start runs.
+    std::string selected;
+    if (const char* pinned = std::getenv("PAPERBOAT_START_PACKAGE_SHA256"); pinned && *pinned) selected = pinned;
+#if defined(_WIN32)
+    _putenv_s("PAPERBOAT_START_PACKAGE_SHA256", "");
+#else
+    unsetenv("PAPERBOAT_START_PACKAGE_SHA256");
+#endif
+    if (!selected.empty()) {
+      const bool same = selected.size() == package_sha256.size() &&
+                        std::equal(selected.begin(), selected.end(), package_sha256.begin(),
+                                   [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+      if (!same) return refused("the selected package changed before it started; choose the current package again");
+    }
+  }
+
   const fs::path dir = resolve_station_dir(target);
   const fs::path wb_bin = scratchpad_binary(toolkit::find_repo_root(dir));
   std::error_code wb_ec;
@@ -316,7 +342,9 @@ int StationManager::run_station(const fs::path& path_or_domain, const StationRun
                         .stage = "prepare",
                         .started_at_ms = 0,
                         .updated_at_ms = 0,
-                        .error = {}};
+                        .error = {},
+                        .package_path = from_package,
+                        .package_sha256 = package_sha256};
   write_start_record(start);
   struct Forget {
     int pid;

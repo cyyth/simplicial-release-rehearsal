@@ -265,11 +265,11 @@ std::string copy_path(const std::string& path) {
   return out;
 }
 
-// The folder `.malachite/` marks a hub: the nearest above `from`, else `from` itself
+// `.paperboat/hub.toml` marks a hub (not bare `.paperboat/`, which `$HOME/.paperboat/stations` also uses): the nearest above `from`, else `from` itself
 fs::path hub_or_folder(const fs::path& from) {
   std::error_code ec;
   for (fs::path d = from; !d.empty(); d = d.parent_path()) {
-    if (fs::is_directory(d / ".malachite", ec)) return d;
+    if (fs::is_regular_file(d / ".paperboat" / "hub.toml", ec)) return d;
     if (d == d.parent_path()) break;
   }
   return from;

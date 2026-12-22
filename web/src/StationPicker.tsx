@@ -1,29 +1,47 @@
-// Choose a station (a window in the centre): over the splash while no station answers, and from File any
-// time. It lists the stations it finds (the recent ones and this machine's station ports) and the .pst files opened
-// lately; an address opens any other, Open .pst… a station package (Articula's Export station…).
+// Choose a station (a window in the centre): over the splash while no station answers, and from File any time. Desktop
+// lists recent and local answers; a shared page lists its active stations and visible hub packages.
 import { useEffect, useState } from "react";
 import { Dialog, Key } from "@paperboatlab/ui";
 import { baseName } from "@paperboatlab/ui/workspace";
-import { GUEST, runningStations } from "./hubs.ts";
+import { GUEST, listHub, runningStations } from "./hubs.ts";
 import { say } from "./messages.ts";
-import { candidates, openStation, othersScratchpad, probe, recent, toAddress, type Found } from "./stations.ts";
+import {
+  candidates,
+  othersScratchpad,
+  probe,
+  recent,
+  sharedPackageChoices,
+  sharedStationChoices,
+  toAddress,
+  type Found,
+} from "./stations.ts";
 import { HELP } from "./docs.ts";
 
 export function StationPicker({
   current,
+  hub,
   connected,
   wait,
   onClose,
+  onStation,
+  onAddress,
   onOpenPst,
   recentPst = [],
   onRecent,
 }: {
   /** The station this page is on, or trying. */
   current: string;
+  /** The shared hub whose visible station packages can be started. */
+  hub?: string;
+  /** The hello-confirmed shared scratchpad, when the older gateway cannot list stations. */
   connected?: Found;
   /** No station yet: it can't be closed. */
   wait?: boolean;
   onClose: () => void;
+  /** Select one of the stations returned by this page's server, under the normal unsaved guard. */
+  onStation: (station: Found) => void;
+  /** Open a typed address on desktop, under the normal unsaved guard. */
+  onAddress: (url: string) => void;
   /** Open .pst…: the app's Open file…, stations only. */
   onOpenPst?: () => void;
   /** The .pst files opened lately (their paths), most recent first, and opening one. */
@@ -31,7 +49,7 @@ export function StationPicker({
   onRecent?: (path: string) => void;
 }) {
   const [round, setRound] = useState(0);
-  const { found, others, looking } = useStations(true, round, current, connected);
+  const { found, others, looking } = useStations(true, round, current, connected, hub);
   const [typed, setTyped] = useState("");
   const address = toAddress(typed);
 
@@ -61,7 +79,7 @@ export function StationPicker({
     >
       <p>
         {GUEST
-          ? "The station shared with this hub."
+          ? "The stations available to this hub."
           : wait
             ? `Nothing answers at ${current}. Choose a station, or give its address.`
             : "The stations on this machine, and the ones you used."}
@@ -69,15 +87,18 @@ export function StationPicker({
       <div className="stations-list" role="listbox" aria-label="Stations" aria-busy={looking}>
         {found.map((f) => (
           <button
-            key={f.url}
+            key={f.url ?? `package:${f.path}`}
             type="button"
             role="option"
-            aria-selected={f.url === current}
+            aria-selected={!!f.url && f.url === current}
             className="stations-row"
-            onClick={() => (GUEST ? onClose() : openStation(f.url))}
+            onClick={() => onStation(f)}
           >
-            <span className="stations-name">{f.name}</span>
-            <span className="stations-url">{f.url.replace(/^ws:\/\//, "")}</span>
+            <span className="stations-name">
+              {f.name}
+              {f.version ? ` ${f.version}` : ""}
+            </span>
+            <span className="stations-url">{f.path ?? f.url?.replace(/^ws:\/\//, "")}</span>
             {f.url === current && <span className="tag">this page</span>}
           </button>
         ))}
@@ -97,12 +118,14 @@ export function StationPicker({
             </button>
           ))}
         {looking ? (
-          <span className="stations-note">Looking on this machine</span>
+          <span className="stations-note">{GUEST ? "Loading available stations" : "Looking on this machine"}</span>
         ) : (
           !found.length &&
           !others.length && (
             <span className="stations-note">
-              {GUEST ? "No station connected to this hub." : "No station answers on this machine (ports 51301–51312)"}
+              {GUEST
+                ? "No station is available to this hub."
+                : "No station answers on this machine (ports 51301–51312)"}
             </span>
           )
         )}
@@ -117,7 +140,7 @@ export function StationPicker({
           className="stations-addr"
           onSubmit={(e) => {
             e.preventDefault();
-            if (address) openStation(address);
+            if (address) onAddress(address);
           }}
         >
           <label className="well">
@@ -143,24 +166,39 @@ export function StationPicker({
   );
 }
 
-/** The stations that answer (the recent ones and this machine's station ports), in that order, while `active`; a new
- *  `round` looks again. `others`: the ports another Simplicial's scratchpad is on, which is none of this one's stations
- *  (#574; the one this page is on stays: its address was given). */
+/** Stations while `active`: shared pages use the hub catalogue; desktop probes recent and local addresses. A new `round`
+ *  looks again. `others` is the desktop scratchpad notice (#574). */
 export function useStations(
   active: boolean,
   round = 0,
   current?: string,
   connected?: Found,
+  hub?: string,
 ): { found: Found[]; others: string[]; looking: boolean } {
   const [found, setFound] = useState<Found[]>([]);
   const [others, setOthers] = useState<string[]>([]);
   const [looking, setLooking] = useState(active);
   useEffect(() => {
-    if (!active || GUEST) return;
+    void round; // The Look again counter intentionally restarts this effect.
+    if (!active) return;
     let live = true;
     setFound([]);
     setOthers([]);
     setLooking(true);
+    if (GUEST) {
+      void Promise.all([runningStations(), hub ? listHub({ hub }).catch(() => []) : Promise.resolve([])]).then(
+        ([running, rows]) => {
+          if (!live) return;
+          const found = sharedStationChoices(running, connected);
+          const packages = sharedPackageChoices(rows, found);
+          setFound([...found, ...packages]);
+          setLooking(false);
+        },
+      );
+      return () => {
+        live = false;
+      };
+    }
     const all = candidates(current ? [current, ...recent()] : recent());
     const running = runningStations();
     void Promise.all(
@@ -169,7 +207,7 @@ export function useStations(
         const other = !!f && u !== current && othersScratchpad(f, await running);
         if (!f || !live) return;
         if (other) setOthers((l) => [...new Set([...l, u.slice(u.lastIndexOf(":") + 1)])]);
-        else setFound((l) => [...l, f].sort((a, b) => all.indexOf(a.url) - all.indexOf(b.url)));
+        else setFound((l) => [...l, f].sort((a, b) => all.indexOf(a.url ?? "") - all.indexOf(b.url ?? "")));
       }),
     ).then(() => {
       if (live) setLooking(false);
@@ -177,9 +215,6 @@ export function useStations(
     return () => {
       live = false;
     };
-  }, [active, round, current]);
-  // The host grants one station through the hub. Its hello is authoritative.
-  // Never query the host listing, the local ports or desktop history here.
-  if (GUEST) return { found: active && connected ? [connected] : [], others: [], looking: false };
+  }, [active, round, current, connected, hub]);
   return { found, others, looking };
 }

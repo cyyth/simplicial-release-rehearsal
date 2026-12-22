@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <fstream>
 #include <map>
 #include <regex>
@@ -53,7 +54,7 @@ bool case_blind(const fs::path& dir) {
   return false;
 }
 
-/** Left out of a hub: a dot entry (`.malachite`, `..`) and node_modules, in any case on a disk that is `blind` to it. */
+/** Left out of a hub: a dot entry (`.paperboat`, `..`) and node_modules, in any case on a disk that is `blind` to it. */
 bool hidden(const std::string& name, bool blind) {
   if (name.empty() || name[0] == '.') return true;
   if (!blind) return name == "node_modules";
@@ -133,11 +134,20 @@ json found(const char* where, const StationInfo& s, const Elsewhere& outside, co
   else {
     const fs::path dir = runs_from(root, s);
     std::error_code ec;
-    for (const auto& r : outside.running)
-      if (r.name == s.name && !r.at.empty() && fs::weakly_canonical(r.at, ec) == dir) {
-        out["port"] = r.port;
-        break;
+    for (const auto& r : outside.running) {
+      if (r.name != s.name || r.at.empty() || fs::weakly_canonical(r.at, ec) != dir) continue;
+      if (s.at.extension() == ".pst") {
+        // Same-stem exports unpack into one directory. A live host belongs to a package only when both
+        // its original archive path and digest match the visible package currently being resolved.
+        if (r.package_path.empty() || r.sha256 != s.sha256) continue;
+        std::error_code package_ec, selected_ec;
+        const fs::path running_package = fs::weakly_canonical(r.package_path, package_ec);
+        const fs::path selected_package = fs::weakly_canonical(root / s.at, selected_ec);
+        if (package_ec || selected_ec || running_package != selected_package) continue;
       }
+      out["port"] = r.port;
+      break;
+    }
   }
   return {{"found", out}};
 }
@@ -185,7 +195,7 @@ std::vector<StationInfo> stations(const std::vector<fs::path>& at) {
   for (const auto& p : at) {
     if (fs::is_directory(p, ec)) {
       const auto m = StationManager::load_manifest(p);
-      if (!m.name.empty()) out.push_back({p, m.name, m.version, "", 0});
+      if (!m.name.empty()) out.push_back({p, m.name, m.version, "", 0, {}});
     } else if (fs::is_regular_file(p, ec)) {
       args.push_back(p.string());
     }
@@ -200,7 +210,7 @@ std::vector<StationInfo> stations(const std::vector<fs::path>& at) {
   if (!doc.is_object() || !doc.value("stations", json()).is_array()) return out;
   for (const auto& s : doc["stations"]) {
     if (s.value("name", "").empty()) continue;
-    out.push_back({fs::path(s.value("path", "")), s["name"], s.value("version", ""), s.value("sha256", ""), 0});
+    out.push_back({fs::path(s.value("path", "")), s["name"], s.value("version", ""), s.value("sha256", ""), 0, {}});
   }
   return out;
 }
@@ -224,18 +234,36 @@ Elsewhere elsewhere() {
                          : builtin              ? StationManager::resolve_station_dir("scratchpad")
                                                 : r.cwd;
     const auto m = dir.empty() ? StationManifest{} : StationManager::load_manifest(dir);
-    out.running.push_back({dir, r.engine, m.name.empty() ? "" : m.version, "", r.port});
+    out.running.push_back({dir, r.engine, m.name.empty() ? "" : m.version, r.package_sha256, r.port, r.package_path});
   }
   return out;
 }
 
-json entries(const fs::path& root, const Elsewhere& outside) {
-  json tree = files(root);
-  const auto in_hub = hub_stations(root, tree);
-  for (auto& e : tree) {
+namespace {
+
+// When `file` was last written, seconds since 1970 (what the page lists a station's flows newest first by); nothing
+// when it can't be read. The file clock has no fixed epoch before C++20: it is related to the system clock by now.
+std::optional<std::int64_t> written_at(const fs::path& file) {
+  std::error_code ec;
+  const auto at = fs::last_write_time(file, ec);
+  if (ec) return std::nullopt;
+  const auto system = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+      at - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+  return std::chrono::duration_cast<std::chrono::seconds>(system.time_since_epoch()).count();
+}
+
+}  // namespace
+
+void annotate(json& rows, const fs::path& root, const std::vector<StationInfo>& in_hub, const Elsewhere& outside) {
+  for (auto& e : rows) {
     const std::string p = e["path"];
+    if (e.value("kind", "") == "file")
+      if (const auto at = written_at(root / p)) e["mtime"] = *at;
     for (const auto& s : in_hub) {
-      if (s.at.generic_string() == p) e["station"] = {{"name", s.name}, {"version", s.version}};
+      if (s.at.generic_string() == p) {
+        e["station"] = {{"name", s.name}, {"version", s.version}};
+        if (!s.sha256.empty()) e["station"]["sha256"] = s.sha256;
+      }
     }
     if (!ends_with(p, ".psf")) continue;
     const auto h = header(root / p);
@@ -250,13 +278,23 @@ json entries(const fs::path& root, const Elsewhere& outside) {
       e["parent"] = r["found"]["path"];
     }
   }
+}
+
+json entries(const fs::path& root, const Elsewhere& outside) {
+  json tree = files(root);
+  annotate(tree, root, hub_stations(root, tree), outside);
   return tree;
 }
 
 json find(const fs::path& root, const std::string& psf, const std::string& name, const std::string& version,
           const Elsewhere& outside) {
   std::string n = name, v = version, path;
+  const json tree = root.empty() ? json::array() : files(root);
+  const auto in_hub = root.empty() ? std::vector<StationInfo>{} : hub_stations(root, tree);
   if (!root.empty() && !psf.empty()) {
+    for (const auto& station : in_hub)
+      if (station.at.generic_string() == fs::path(psf).lexically_normal().generic_string())
+        return found("path", station, outside, root);
     if (const auto at = inside(root, psf)) {
       if (const auto h = header(*at)) {
         if (n.empty()) n = h->value("name", "");
@@ -266,8 +304,7 @@ json find(const fs::path& root, const std::string& psf, const std::string& name,
     }
   }
   if (n.empty()) return {{"error", "no station named"}};
-  const json tree = root.empty() ? json::array() : files(root);
-  return resolve(root, root.empty() ? std::vector<StationInfo>{} : hub_stations(root, tree), psf, n, v, path, outside);
+  return resolve(root, in_hub, psf, n, v, path, outside);
 }
 
 json known(const std::string& cli) {
@@ -389,6 +426,16 @@ json files(const fs::path& root) {
   return out;
 }
 
+std::optional<std::string> path_in(const fs::path& root, const fs::path& file) {
+  std::error_code ec;
+  const fs::path base = fs::weakly_canonical(root, ec), at = fs::weakly_canonical(file, ec);
+  if (ec || !fs::is_regular_file(at, ec)) return std::nullopt;
+  const fs::path rel = at.lexically_relative(base);
+  if (rel.empty() || rel == "." || *rel.begin() == "..") return std::nullopt;
+  const std::string text = rel.generic_string();
+  return inside(root, text) ? std::optional<std::string>(text) : std::nullopt;
+}
+
 std::optional<fs::path> inside(const fs::path& root, const std::string& rel) {
   if (rel.empty() || rel.front() == '/' || rel.find('\\') != std::string::npos) return std::nullopt;
   std::error_code ec;
@@ -396,7 +443,7 @@ std::optional<fs::path> inside(const fs::path& root, const std::string& rel) {
   if (ec) return std::nullopt;
   const bool blind = case_blind(base);
   for (const auto& part : fs::path(rel)) {
-    if (hidden(part.string(), blind)) return std::nullopt;  // `..`, `.malachite`, node_modules and the like
+    if (hidden(part.string(), blind)) return std::nullopt;  // `..`, `.paperboat`, node_modules and the like
   }
   const fs::path file = fs::weakly_canonical(base / rel, ec);  // a link out of the hub resolves outside it
   const auto in = file.lexically_relative(base);

@@ -77,7 +77,7 @@ std::map<fs::path, FlowRoom> rooms;
 std::map<fs::path, std::map<std::string, PresenceWindow>> hub_windows;
 
 std::string local_owner_name(const fs::path& root) {
-  std::ifstream in(root / ".malachite" / "hub.toml", std::ios::binary);
+  std::ifstream in(root / ".paperboat" / "hub.toml", std::ios::binary);
   if (in) {
     std::string line;
     while (std::getline(in, line)) {
@@ -98,7 +98,7 @@ std::string local_owner_name(const fs::path& root) {
 }
 
 int local_owner_color(const fs::path& root, const std::string& name) {
-  std::ifstream in(root / ".malachite" / "people.json", std::ios::binary);
+  std::ifstream in(root / ".paperboat" / "people.json", std::ios::binary);
   if (in) {
     const json list = json::parse(in, nullptr, false);
     if (list.is_array()) {
@@ -183,6 +183,37 @@ std::string read_flow(const fs::path& file) {
   std::ostringstream bytes;
   bytes << input.rdbuf();
   return input.bad() ? "" : bytes.str();
+}
+
+bool exact_shared_station(const fs::path& root, const std::string& flow, const json& reference) {
+  if (!reference.is_object() || !reference.contains("name") || !reference["name"].is_string()) return false;
+  if (reference == json{{"name", "scratchpad"}}) return true;
+  for (const auto& entry : reference.items())
+    if (entry.key() != "name" && entry.key() != "version" && entry.key() != "sha256" && entry.key() != "path")
+      return false;
+  if (!reference.contains("path") || !reference["path"].is_string() || !reference.contains("sha256") ||
+      !reference["sha256"].is_string())
+    return false;
+  const std::string rel = reference["path"].get<std::string>();
+  if (rel.empty() || rel.find('\\') != std::string::npos) return false;
+  const fs::path package_rel = (fs::path(flow).parent_path() / rel).lexically_normal();
+  if (package_rel.empty() || package_rel.is_absolute() || package_rel.generic_string().starts_with("..")) return false;
+  const std::string package_path = package_rel.generic_string();
+  const auto package = hubs::inside(root, package_path);
+  if (!package || package->extension() != ".pst" || !guest_path_allowed(root, package_path, false)) return false;
+  const auto info = hubs::stations({*package});
+  if (info.size() != 1 || info.front().name != reference["name"].get<std::string>() ||
+      info.front().sha256.size() != 64 || reference["sha256"].get<std::string>().size() != 64)
+    return false;
+  const auto& sha = reference["sha256"].get_ref<const std::string&>();
+  for (std::size_t i = 0; i < sha.size(); ++i)
+    if (std::tolower(static_cast<unsigned char>(sha[i])) !=
+        std::tolower(static_cast<unsigned char>(info.front().sha256[i])))
+      return false;
+  if (reference.contains("version") &&
+      (!reference["version"].is_string() || reference["version"].get<std::string>() != info.front().version))
+    return false;
+  return true;
 }
 
 bool named(const json& id) { return id.is_string() && id != ""; }
@@ -624,14 +655,18 @@ ix::HttpResponsePtr live_flow(const Ask& a) {
   const bool repair = a.gateway.active && request.value("scratchpad", false) && room.document.contains("station") &&
                       room.document["station"] == json{{"name", ""}};
   if (route == "save") {
-    if (repair) {
-      auto fixed = room.document;
-      fixed["station"]["name"] = "scratchpad";
-      auto bytes = fixed.dump(2);
+    auto updated = room.document;
+    if (repair) updated["station"] = json{{"name", "scratchpad"}};
+    if (request.contains("station")) {
+      if (!a.gateway.active || !exact_shared_station(root, path, request["station"])) return reply(403);
+      updated["station"] = request["station"];
+    }
+    if (updated != room.document) {
+      auto bytes = updated.dump(2);
       if (auto failure =
               write_file(file, bytes, [&] { return hubs::inside(root, path) == at && read_flow(file) == disk; }))
         return failure;
-      room.document = std::move(fixed);
+      room.document = std::move(updated);
       room.bytes = std::move(bytes);
     }
     return reply(200, {{"saved", true}});

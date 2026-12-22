@@ -229,8 +229,37 @@ TEST_CASE("StationManager trusts only its own records, and lists only stations o
   const fs::path record = tmp / "paperboat" / file;
   REQUIRE(fs::is_regular_file(record));
   CHECK((fs::status(record).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write));
-  const auto listed = core::StationManager::list_running_stations();
+  auto listed = core::StationManager::list_running_stations();
   CHECK(std::ranges::count_if(listed, [&](const core::RunningStation& r) { return r.port == mock.port; }) == 1);
+  // started from a .pst: the start record of the process that started it names the archive and its digest, from before
+  // the host runs; the host's own record, with its unpacked folder, never does
+  const fs::path package = tmp / "tiny.pst";
+  const std::string package_sha256(64, 'a');
+  CHECK((*std::ranges::find_if(listed, [&](const core::RunningStation& r) {
+          return r.port == mock.port;
+        })).package_path.empty());
+  core::StartingStation start{.name = "tiny",
+                              .dir = tmp / "stations" / "tiny",
+                              .port = mock.port,
+                              .pid = getpid(),
+                              .state = "starting",
+                              .stage = "waiting",
+                              .error = {},
+                              .package_path = package,
+                              .package_sha256 = package_sha256};
+  core::StationManager::write_start_record(start);
+  listed = core::StationManager::list_running_stations();
+  const auto running = std::ranges::find_if(listed, [&](const core::RunningStation& r) { return r.port == mock.port; });
+  REQUIRE(running != listed.end());
+  CHECK(running->package_path == package);
+  CHECK(running->package_sha256 == package_sha256);
+  start.state = "failed";  // a failed start has no station: its package is not the running one's
+  core::StationManager::write_start_record(start);
+  listed = core::StationManager::list_running_stations();
+  CHECK(std::ranges::find_if(listed, [&](const core::RunningStation& r) {
+          return r.port == mock.port;
+        })->package_sha256.empty());
+  core::StationManager::remove_start_record(start.pid);
 
   // another user's record there (a link to a root-owned file stands in) is neither read nor removed;
   // a half-written one of ours is pruned
@@ -2408,8 +2437,13 @@ TEST_CASE("paperboat open --run finds a format-1 flow's station at its relative 
   CHECK(at_path.exit_code == 0);
   CHECK(fs::is_regular_file(station / "ran.txt"));
 
-  // a stale path: the hub (the folder with a .malachite/) still has it
-  fs::create_directories(hub / ".malachite");
+  // a stale path, in a folder whose .paperboat/ has no hub.toml (as ~/.paperboat/stations has): not a hub, no station
+  fs::create_directories(hub / ".paperboat");
+  const auto not_a_hub = flow("../stations/moved");
+  CHECK(not_a_hub.exit_code != 0);
+
+  // a stale path: the hub (the folder with a .paperboat/hub.toml) still has it
+  std::ofstream(hub / ".paperboat" / "hub.toml") << "id = \"h_test\"\n";
   const auto in_hub = flow("../stations/moved");
   INFO(in_hub.stdout_text << in_hub.stderr_text);
   CHECK(in_hub.exit_code == 0);

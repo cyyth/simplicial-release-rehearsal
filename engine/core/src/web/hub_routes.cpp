@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -45,7 +46,8 @@ namespace paperboat::core::web {
 namespace {
 
 // The hubs for the page's File › Open and Save as (paperboat#16): GET /__paperboat/hubs, a hub's files
-// (GET /__paperboat/hub/files?hub=<id>, with their stations: hubs::entries), and one .psf in it (GET to read, POST
+// (GET /__paperboat/hub/files?hub=<id>, with desktop entries from hubs::entries and filtered shared .pst metadata from
+// hubs::stations), and one .psf in it (GET to read, POST
 // to write: /__paperboat/hub/file?hub=<id>&path=<in the hub>). Only for this computer, and a write only from the
 // page itself (its own header, which a cross-site form can't send). Nothing when `path` isn't a hub or station route.
 // Ctrl+K's Open example: <name> (paperboat#72): GET /__paperboat/examples (`paperboat example list --app simplicial`,
@@ -58,6 +60,20 @@ namespace {
 // folder this window has open, and bytes that are that kind of file, at most kShotMax. The route writes them as it writes a flow, but never
 // through a link (screenshots/x.png -> ../flow.psf would put an image over a flow).
 constexpr std::size_t kShotMax = std::size_t{32} << 20;  // a 4K window as PNG is well under it
+constexpr std::uintmax_t kSharedStationBytesMax = std::uintmax_t{8} << 30;
+
+bool no_symlink_path(const fs::path& root, const std::string& rel) {
+  const fs::path path = rel;
+  if (path.empty() || path.is_absolute()) return false;
+  std::error_code ec;
+  fs::path at = root;
+  for (const auto& part : path.lexically_normal()) {
+    at /= part;
+    const auto status = fs::symlink_status(at, ec);
+    if (ec || fs::is_symlink(status)) return false;
+  }
+  return true;
+}
 
 bool screenshot_file(const std::string& rel, const std::string& body) {
   constexpr std::string_view dir = "screenshots/";
@@ -131,8 +147,79 @@ ix::HttpResponsePtr hub_apps_or_sessions(const Ask& a) {
 ix::HttpResponsePtr hub_files(const Ask& a) {
   if (a.gateway.active) {
     json visible = json::array();
+    std::vector<fs::path> packages;
+    std::map<std::string, json> station_by_path;
+    std::map<std::string, std::string> station_warnings;
+    std::error_code ec;
     for (const auto& entry : hubs::files(a.root)) {
-      if (guest_path_allowed(a.root, entry.value("path", ""), false)) visible.push_back(entry);
+      const std::string path = entry.value("path", "");
+      if (!guest_path_allowed(a.root, path, false)) continue;
+      visible.push_back(entry);
+      if (entry.value("kind", "") != "file" || !path.ends_with(".pst")) continue;
+      if (!no_symlink_path(a.root, path)) {
+        station_warnings[path] = "Station package links aren't followed in shared hubs.";
+        continue;
+      }
+      const auto at = hubs::inside(a.root, path);
+      if (!at || at->extension() != ".pst") {
+        station_warnings[path] = "Station package couldn't be read.";
+        continue;
+      }
+      const auto status = fs::symlink_status(*at, ec);
+      if (ec || fs::is_symlink(status) || !fs::is_regular_file(status)) {
+        station_warnings[path] = "Station package couldn't be read.";
+        ec.clear();
+        continue;
+      }
+      const auto size = fs::file_size(*at, ec);
+      if (ec || size > kSharedStationBytesMax) {
+        station_warnings[path] = "Station package is too large to inspect in a shared hub.";
+        ec.clear();
+        continue;
+      }
+      packages.push_back(*at);
+    }
+    // Read every filtered, in-hub .pst path in one batch so listing order never hides a
+    // later package. The desktop reader has a fixed timeout; oversized and unreadable files
+    // get an explicit warning and don't reach it.
+    const fs::path canonical_root = fs::weakly_canonical(a.root, ec);
+    if (!ec) {
+      for (const auto& station : hubs::stations(packages)) {
+        if (station.name.empty() || station.sha256.size() != 64) continue;
+        const fs::path canonical_package = fs::weakly_canonical(station.at, ec);
+        if (ec) {
+          ec.clear();
+          continue;
+        }
+        const std::string path = canonical_package.lexically_relative(canonical_root).generic_string();
+        if (path.empty() || path.starts_with("..")) continue;
+        station_by_path[path] = {{"name", station.name}, {"version", station.version}, {"sha256", station.sha256}};
+      }
+    }
+    // The same rows a desktop listing has (hubs::annotate): each file's modification time, and for a flow its header
+    // and the package it resolves to. A shared hub looks nowhere but in its own visible packages.
+    std::vector<hubs::StationInfo> in_hub;
+    for (const auto& [path, station] : station_by_path)
+      in_hub.push_back({fs::path(path),
+                        station.at("name").get<std::string>(),
+                        station.at("version").get<std::string>(),
+                        station.at("sha256").get<std::string>(),
+                        0,
+                        {}});
+    // Nothing else of this computer is looked at (no running host, no installed station), but the one station every
+    // window has: the built-in Scratchpad, which a flow saved on it names. In a shared hub a header with no name at all
+    // is the Scratchpad's too (the page reads it so: a flow a pre-fix session saved).
+    hubs::Elsewhere built_in;
+    built_in.installed.push_back({fs::path(), "scratchpad", "", "", 0, {}});
+    built_in.installed.push_back({fs::path(), "", "", "", 0, {}});
+    hubs::annotate(visible, a.root, in_hub, built_in);
+    for (auto& entry : visible) {
+      const std::string path = entry.value("path", "");
+      if (entry.contains("station") || !path.ends_with(".pst")) continue;
+      if (auto warning = station_warnings.find(path); warning != station_warnings.end())
+        entry["warn"] = warning->second;
+      else if (entry.value("kind", "") == "file")
+        entry["warn"] = "Station package metadata couldn't be read within the shared listing limit.";
     }
     return respond(200, "application/json", visible.dump());
   }
@@ -191,12 +278,7 @@ ix::HttpResponsePtr hub_open(const Ask& a) {
   } else if (auto refused = page_of(a, app, url)) {
     return refused;
   }
-  std::string open;  // the path, percent-encoded but for what a path keeps
-  for (const char ch : at->lexically_relative(fs::weakly_canonical(a.root, ec)).generic_string()) {
-    const auto c = static_cast<unsigned char>(ch);
-    if (std::isalnum(c) || std::strchr("-._~/", c)) open += static_cast<char>(c);
-    else open += "%" + std::string(1, "0123456789ABCDEF"[c >> 4]) + "0123456789ABCDEF"[c & 15];
-  }
+  const std::string open = percent_encoded(at->lexically_relative(fs::weakly_canonical(a.root, ec)).generic_string());
   return respond(200, "application/json", json{{"url", url + "?open=" + open}}.dump());
 }
 

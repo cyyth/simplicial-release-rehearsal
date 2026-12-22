@@ -1,13 +1,19 @@
 // The hubs the page's File › Open lists (hubs.hpp), with a stand-in `paperboat hub list --json`.
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "paperboat/core/hubs.hpp"
 #include "paperboat/core/process.hpp"
+#include "paperboat/core/station_manager.hpp"
 
 namespace fs = std::filesystem;
+namespace core = paperboat::core;
 namespace hubs = paperboat::core::hubs;
 
 namespace {
@@ -25,7 +31,7 @@ TEST_CASE("a hub's tree: folders first, no dot entries or node_modules") {
   write(root / "b.psf");
   write(root / "a" / "x.pst");
   write(root / "a" / "notes.md");
-  write(root / ".malachite" / "hub.toml");
+  write(root / ".paperboat" / "hub.toml");
   write(root / "node_modules" / "k.psf");
   const auto got = hubs::files(root);
   REQUIRE(got == nlohmann::json::parse(R"([
@@ -71,7 +77,7 @@ TEST_CASE("a hub's tree lists a linked file that stays in it, not one that point
   fs::remove_all(base);
 }
 
-TEST_CASE("a path in a hub stays in it and out of .malachite") {
+TEST_CASE("a path in a hub stays in it and out of .paperboat") {
   const fs::path root = fs::temp_directory_path() / "pb_hubs_inside";
   fs::remove_all(root);
   write(root / "flows" / "a.psf");
@@ -81,7 +87,7 @@ TEST_CASE("a path in a hub stays in it and out of .malachite") {
   CHECK_FALSE(hubs::inside(root, "../a.psf"));
   CHECK_FALSE(hubs::inside(root, "flows/../../a.psf"));
   CHECK_FALSE(hubs::inside(root, "/etc/passwd"));
-  CHECK_FALSE(hubs::inside(root, ".malachite/hub.toml"));
+  CHECK_FALSE(hubs::inside(root, ".paperboat/hub.toml"));
   fs::create_directory_symlink(fs::temp_directory_path(), root / "out");
   CHECK_FALSE(hubs::inside(root, "out/a.psf"));  // a link out of the hub
   fs::remove_all(root);
@@ -206,13 +212,14 @@ TEST_CASE(
 namespace {
 
 // A .pst as `paperboat pack` makes one: a zip with station.toml at its root.
-void pack(const fs::path& pst, const std::string& name, const std::string& version) {
+void pack(const fs::path& pst, const std::string& name, const std::string& version, const std::string& revision = "") {
   fs::create_directories(pst.parent_path());
   const auto r = paperboat::core::ProcessRunner::run_sync(
       {"python3", "-c",
        "import sys, zipfile\nwith zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:\n"
-       " z.writestr('station.toml', '[station]\\nformat = 0\\nname = \"' + sys.argv[2] + '\"\\nversion = \"' + sys.argv[3] + '\"\\n')",
-       pst.string(), name, version});
+       " z.writestr('station.toml', '[station]\\nformat = 0\\nname = \"' + sys.argv[2] + '\"\\nversion = \"' + sys.argv[3] + '\"\\n')\n"
+       " z.writestr('revision.txt', sys.argv[4])",
+       pst.string(), name, version, revision});
   REQUIRE(r.ok());
 }
 
@@ -261,8 +268,8 @@ TEST_CASE("finding a flow's station: its path, the hub, installed, running, by n
   write(hub / "lost.psf",
         R"({"paperboat": 1, "station": {"name": "pump-rig", "version": "0.1.0"}, "flow": {"nodes": [], "edges": []}})");
   write(hub / "ex.psf", R"({"paperboat": 1, "station": {"name": "thermostat"}, "flow": {"nodes": [], "edges": []}})");
-  const hubs::Elsewhere outside{{{"/home/u/.paperboat/stations/thermostat", "thermostat", "0.1.0", "", 0}},
-                                {{"/tmp/run/pendulum", "pendulum", "0.4.0", "", 51302}}};
+  const hubs::Elsewhere outside{{{"/home/u/.paperboat/stations/thermostat", "thermostat", "0.1.0", "", 0, {}}},
+                                {{"/tmp/run/pendulum", "pendulum", "0.4.0", "", 51302, {}}}};
 
   auto f = hubs::find(hub, "flows/here.psf", "", "", outside);
   CHECK(f["found"]["where"] == "path");
@@ -289,14 +296,151 @@ TEST_CASE("finding a flow's station: its path, the hub, installed, running, by n
       if (e["path"] == p) return e;
     return nlohmann::json();
   };
-  CHECK(at("stations/cart-pole.pst")["station"] == nlohmann::json{{"name", "cart-pole"}, {"version", "0.2.0"}});
+  const auto package = hubs::stations({hub / "stations" / "cart-pole.pst"});
+  REQUIRE(package.size() == 1);
+  CHECK(at("stations/cart-pole.pst")["station"] ==
+        nlohmann::json{{"name", "cart-pole"}, {"version", "0.2.0"}, {"sha256", package.front().sha256}});
   CHECK(at("flows/here.psf")["parent"] == "stations/cart-pole.pst");
   CHECK(at("flows/here.psf")["station"]["path"] == "../stations/cart-pole.pst");
   CHECK(at("old.psf")["station"] == nlohmann::json{{"name", "cart-pole"}});
   CHECK(at("lost.psf")["parent"].is_null());
   CHECK(at("lost.psf")["warn"] == "pump-rig 0.1.0 not found");
   CHECK_FALSE(at("ex.psf").contains("parent"));  // found, outside the hub: not nested
+  CHECK_FALSE(at("flows").contains("mtime"));  // a folder has no time
   fs::remove_all(hub);
+}
+
+TEST_CASE("every file in a listing says when it was written, to the second") {
+  const fs::path hub = fs::temp_directory_path() / "pb_hubs_mtime";
+  fs::remove_all(hub);
+  write(hub / "flows" / "old.psf", R"({"paperboat": 1, "station": {"name": "x"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "flows" / "new.psf", R"({"paperboat": 1, "station": {"name": "x"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "notes.md");
+  const auto now = fs::file_time_type::clock::now();
+  fs::last_write_time(hub / "flows" / "old.psf", now - std::chrono::hours(48));
+  fs::last_write_time(hub / "flows" / "new.psf", now - std::chrono::seconds(30));
+  const std::int64_t clock =
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const auto tree = hubs::entries(hub, {});
+  const auto at = [&](const std::string& p) {
+    for (const auto& e : tree)
+      if (e["path"] == p) return e;
+    return nlohmann::json();
+  };
+  CHECK(std::abs(at("flows/old.psf")["mtime"].get<std::int64_t>() - (clock - 48 * 3600)) <= 5);
+  CHECK(std::abs(at("flows/new.psf")["mtime"].get<std::int64_t>() - (clock - 30)) <= 5);
+  CHECK(at("notes.md").contains("mtime"));
+  CHECK_FALSE(at("flows").contains("mtime"));
+  fs::remove_all(hub);
+}
+
+TEST_CASE("a shared hub's listing is annotated from its own stations alone") {
+  const fs::path hub = fs::temp_directory_path() / "pb_hubs_shared";
+  fs::remove_all(hub);
+  pack(hub / "stations" / "cart-pole.pst", "cart-pole", "0.2.0");
+  write(
+      hub / "flows" / "here.psf",
+      R"({"paperboat": 1, "station": {"name": "cart-pole", "version": "0.2.0", "path": "../stations/cart-pole.pst"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "flows" / "named.psf",
+        R"({"paperboat": 1, "station": {"name": "cart-pole"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "flows" / "installed.psf",
+        R"({"paperboat": 1, "station": {"name": "thermostat"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "flows" / "sketch.psf",
+        R"({"paperboat": 1, "station": {"name": "scratchpad"}, "flow": {"nodes": [], "edges": []}})");
+  auto rows = hubs::files(hub);
+  const auto package = hubs::stations({hub / "stations" / "cart-pole.pst"});
+  REQUIRE(package.size() == 1);
+  hubs::annotate(rows, hub, {{"stations/cart-pole.pst", "cart-pole", "0.2.0", package.front().sha256, 0, {}}}, {});
+  const auto at = [&](const std::string& p) {
+    for (const auto& e : rows)
+      if (e["path"] == p) return e;
+    return nlohmann::json();
+  };
+  CHECK(at("stations/cart-pole.pst")["station"] ==
+        nlohmann::json{{"name", "cart-pole"}, {"version", "0.2.0"}, {"sha256", package.front().sha256}});
+  CHECK(at("flows/here.psf")["parent"] == "stations/cart-pole.pst");
+  CHECK(at("flows/named.psf")["parent"] == "stations/cart-pole.pst");  // by name, in the hub
+  CHECK(
+      at("flows/installed.psf")["parent"].is_null());  // a shared hub looks nowhere else: not this computer's stations
+  CHECK(at("flows/installed.psf")["warn"] == "thermostat not found");
+  CHECK(at("flows/sketch.psf")["station"] == nlohmann::json{{"name", "scratchpad"}});
+  CHECK(at("flows/here.psf").contains("mtime"));
+  fs::remove_all(hub);
+}
+
+TEST_CASE("a file named on the command line is a path in the hub or folder it is in, or none") {
+  const fs::path base = fs::temp_directory_path() / "pb_hubs_path_in", root = base / "hub";
+  fs::remove_all(base);
+  write(root / "stations" / "tiny.pst");
+  write(root / ".paperboat" / "x.pst");
+  write(base / "outside.pst");
+  fs::create_symlink(base / "outside.pst", root / "link.pst");
+  CHECK(hubs::path_in(root, root / "stations" / "tiny.pst") == "stations/tiny.pst");
+  CHECK(hubs::path_in(root, root / "stations" / ".." / "stations" / "tiny.pst") == "stations/tiny.pst");
+  CHECK_FALSE(hubs::path_in(root, base / "outside.pst"));  // another folder
+  CHECK_FALSE(hubs::path_in(root, root / "stations"));  // a folder
+  CHECK_FALSE(hubs::path_in(root, root / "stations" / "none.pst"));  // no file
+  CHECK_FALSE(hubs::path_in(root, root / ".paperboat" / "x.pst"));  // a dot entry
+  CHECK_FALSE(hubs::path_in(root, root / "link.pst"));  // a link out of it
+  fs::remove_all(base);
+}
+
+TEST_CASE("a packaged host is reused only for its exact archive path and digest") {
+  const auto saved_home = std::getenv("HOME") ? std::optional<std::string>(std::getenv("HOME")) : std::nullopt;
+  const fs::path dir = fs::temp_directory_path() / "pb_hubs_package_identity";
+  fs::remove_all(dir);
+  fs::create_directories(dir / "home");
+  setenv("HOME", (dir / "home").c_str(), 1);
+  struct RestoreHome {
+    std::optional<std::string> home;
+    ~RestoreHome() {
+      if (home) setenv("HOME", home->c_str(), 1);
+      else unsetenv("HOME");
+    }
+  } restore{saved_home};
+
+  const fs::path hub = dir / "hub";
+  const fs::path selected = hub / "tiny.pst";
+  const fs::path sibling = hub / "another" / "tiny.pst";
+  pack(selected, "tiny", "1.0.0", "old module");
+  const auto original = hubs::stations({selected});
+  REQUIRE(original.size() == 1);
+  const fs::path extracted = core::StationManager::user_stations_dir() / "tiny";
+  const fs::path flow = hub / "flows" / "tiny.psf";
+  write(flow, "{\"paperboat\":1,\"station\":{\"name\":\"tiny\",\"version\":\"1.0.0\",\"sha256\":\"" +
+                  original.front().sha256 + "\",\"path\":\"../tiny.pst\"},\"flow\":{\"nodes\":[],\"edges\":[]}}");
+  hubs::StationInfo old_host{extracted, "tiny", "1.0.0", original.front().sha256, 51302, selected};
+  hubs::Elsewhere outside{{}, {old_host}};
+
+  auto found = hubs::find(hub, "flows/tiny.psf", "", "", outside);
+  CHECK(found["found"]["port"] == 51302);
+  found = hubs::find(hub, "tiny.pst", "", "", outside);
+  CHECK(found["found"]["port"] == 51302);
+
+  pack(selected, "tiny", "1.0.0", "replacement module");
+  const auto replacement = hubs::stations({selected});
+  REQUIRE(replacement.size() == 1);
+  REQUIRE(replacement.front().sha256 != original.front().sha256);
+  found = hubs::find(hub, "flows/tiny.psf", "", "", outside);
+  CHECK(found["found"]["sha256"] == replacement.front().sha256);
+  CHECK_FALSE(found["found"].contains("port"));
+
+  pack(sibling, "tiny", "1.0.0", "replacement module");
+  found = hubs::find(hub, "another/tiny.pst", "", "", outside);
+  CHECK(found["found"]["sha256"] == replacement.front().sha256);
+  CHECK_FALSE(found["found"].contains("port"));  // same name, version and bytes at a different source path
+
+  outside.running.push_back({extracted, "tiny", "1.0.0", replacement.front().sha256, 51303, selected});
+  found = hubs::find(hub, "tiny.pst", "", "", outside);
+  CHECK(found["found"]["port"] == 51303);  // the changed export is now running, and an unchanged open reuses it
+
+  pack(hub / "scratchpad.pst", "scratchpad", "1.0.0", "packaged namesake");
+  outside.running.push_back(
+      {core::StationManager::user_stations_dir() / "scratchpad", "scratchpad", "1.0.0", "", 51301, {}});
+  found = hubs::find(hub, "scratchpad.pst", "", "", outside);
+  CHECK(found["found"]["name"] == "scratchpad");
+  CHECK_FALSE(found["found"].contains("port"));  // a bare scratchpad isn't this packaged namesake
+  fs::remove_all(dir);
 }
 
 TEST_CASE("a station in a folder is running only when one runs from that folder, not a twin elsewhere") {
@@ -308,7 +452,7 @@ TEST_CASE("a station in a folder is running only when one runs from that folder,
   write(
       dir / "a" / "here.psf",
       R"({"paperboat": 1, "station": {"name": "scratchpad", "version": "9.9.9-twin", "path": "scratchpad"}, "flow": {"nodes": [], "edges": []}})");
-  const hubs::Elsewhere outside{{}, {{dir / "b" / "scratchpad", "scratchpad", "9.9.9-twin", "", 51302}}};
+  const hubs::Elsewhere outside{{}, {{dir / "b" / "scratchpad", "scratchpad", "9.9.9-twin", "", 51302, {}}}};
 
   auto f = hubs::find(dir / "a", "", "scratchpad", "9.9.9-twin", outside);
   CHECK(f["found"]["where"] == "workspace");
@@ -319,7 +463,7 @@ TEST_CASE("a station in a folder is running only when one runs from that folder,
   f = hubs::find(dir / "b", "", "scratchpad", "9.9.9-twin", outside);
   CHECK(f["found"]["port"] == 51302);  // its own, running
   f = hubs::find(dir / "b", "", "scratchpad", "9.9.9-twin",
-                 {{}, {{dir / "a" / ".." / "b" / "scratchpad", "scratchpad", "9.9.9-twin", "", 51303}}});
+                 {{}, {{dir / "a" / ".." / "b" / "scratchpad", "scratchpad", "9.9.9-twin", "", 51303, {}}}});
   CHECK(f["found"]["port"] == 51303);  // the same folder, however it is spelled
   fs::remove_all(dir);
 }

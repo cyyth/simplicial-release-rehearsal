@@ -21,6 +21,10 @@ struct RunningStation {
   std::string domain;
   std::filesystem::path cwd;
   std::filesystem::path station_dir;
+  // Started from a .pst: the archive it was unpacked from and that archive's digest (the start record of the process
+  // that started it, list_running_stations). station_dir is one folder for every export of that file name.
+  std::filesystem::path package_path;
+  std::string package_sha256;
   std::string executable;
   std::string ws_url;
   int64_t started_at = 0;
@@ -43,6 +47,10 @@ struct StartingStation {
   std::string error;  // when failed
   std::vector<std::string> missing =
       {};  // failed: the optional toolkits it needs that aren't installed (the page offers them)
+  // From a .pst: its path and digest, as unpacked. Written before the host starts, so a running host is never seen
+  // without them; the host's own record names only the unpacked folder.
+  std::filesystem::path package_path = {};
+  std::string package_sha256 = {};
 };
 
 struct StationRunOptions {
@@ -262,7 +270,7 @@ class StationManager {
 
   // Web application management
   static bool start_app(int port = 30471, const std::string& host = "127.0.0.1", bool daemon = false,
-                        const std::filesystem::path& folder = {});
+                        const std::filesystem::path& folder = {}, const std::filesystem::path& open = {});
   static bool stop_app(int port = 30471);
   static bool restart_app(int port = 30471, const std::string& host = "127.0.0.1");
   static bool build_app();

@@ -114,7 +114,7 @@ export function WorkflowDialogs(p: {
         </HelpScope>
       )}
       {filePick === "import" && wsHub && p.importing && (
-        <HelpScope id={HELP["import-flow"]}>
+        <HelpScope id={HELP["save-to-hub"]}>
           <SaveFile
             what="the flow"
             types={["psf"]}

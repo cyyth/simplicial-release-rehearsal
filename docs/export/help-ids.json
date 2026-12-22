@@ -109,11 +109,6 @@
       "title": "Save as, in the hub"
     },
     {
-      "id": "simplicial.dialog.import-flow",
-      "kind": "dialog",
-      "title": "Import a flow into the hub"
-    },
-    {
       "id": "simplicial.dialog.open-subsystem",
       "kind": "dialog",
       "title": "Place or locate a subsystem file"

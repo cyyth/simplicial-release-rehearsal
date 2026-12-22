@@ -49,6 +49,11 @@ nlohmann::json files(const std::filesystem::path& root);
 // link out) or goes through a dot entry (`.paperboat/`).
 std::optional<std::filesystem::path> inside(const std::filesystem::path& root, const std::string& rel);
 
+// The hub-relative path (`/`) of `file` when it is a regular file in the hub or folder `root`, by the rules of inside()
+// (never through a dot entry, or a link that leaves it); nothing otherwise: what a file named on the command line is,
+// to the page that works in `root`.
+std::optional<std::string> path_in(const std::filesystem::path& root, const std::filesystem::path& file);
+
 // A .psf's header: its station {name, version?, sha256?, path?} (format 1), or {name} (format 0's "station":
 // "cart-pole"); nothing when it isn't a flow file.
 std::optional<nlohmann::json> header(const std::filesystem::path& psf);
@@ -78,10 +83,16 @@ struct Elsewhere {
 // This computer's.
 Elsewhere elsewhere();
 
-// A hub's files as files() gives them, with Simplicial's stations on them: a .pst's and a station folder's
-// `station` {name, version}; a .psf's `station` {name, version?, path?} (its header), its `parent` (the hub
-// path of the .pst or folder it resolves to; null when its station is found nowhere, absent when it is found
-// outside the hub) and, when null, `warn` ("pump-rig 0.1.0 not found").
+// `rows` (files()'s rows, in place) with what the page lists them by: every file's `mtime` (when it was last written,
+// seconds since 1970); a .pst's and a station folder's `station` {name, version, sha256?} (from `in_hub`); a .psf's
+// `station` {name, version?, sha256?, path?} (its header), its `parent` (the hub path of the .pst or folder it
+// resolves to; null when its station is found nowhere, absent when it is found outside the hub) and, when null,
+// `warn` ("pump-rig 0.1.0 not found"). `in_hub`: the hub's stations, hub-relative paths; `outside`: where else a
+// flow's station may be (a shared hub looks nowhere but in the hub, and for the built-in Scratchpad).
+void annotate(nlohmann::json& rows, const std::filesystem::path& root, const std::vector<StationInfo>& in_hub,
+              const Elsewhere& outside);
+
+// A hub's files as files() gives them, annotated (annotate) with the hub's own stations and this computer's.
 nlohmann::json entries(const std::filesystem::path& root, const Elsewhere& outside);
 
 // Finding a flow's station (plans/2026-11-26_12-55_psf_pst_rework.md): the flow's `path` (relative to `psf`, in

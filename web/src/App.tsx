@@ -10,8 +10,8 @@
 // Background news (the station lost and back, a run's fault) comes as toasts (news.ts), kept by the bar's
 // Notifications key.
 // The one file workflow (plans/2026-11-26_11-05_one_file_workflow.md): Simplicial works in a folder or a hub (the page's
-// server keeps which, hubs.ts); the bar's well after the menu bar names it, the File menu is the kit's, and with none the
-// Start page fills the bay. In a hub, Open and Save as are our picker over it; outside one, the system's dialogs in a
+// server keeps which, hubs.ts); the bar's well after the menu bar names it, the File menu is the kit's, and with no flow
+// open the station page (StationPage.tsx: the Start area) fills the bay. In a hub, Open and Save as are our picker over it; outside one, the system's dialogs in a
 // Paperboat window (`shell()`), else a typed path and a download. Recent and the theme are the store every app shares.
 import {
   describe,
@@ -54,7 +54,6 @@ import { useScreenshot } from "@paperboatlab/ui/annotate";
 import {
   Morph,
   ServerGone,
-  Start,
   useSettings,
   WorkspaceWell,
   baseName,
@@ -72,7 +71,7 @@ import {
   type Workspace,
 } from "@paperboatlab/ui/workspace";
 import { useEdgesState, useNodesState, useReactFlow, type FitViewOptions } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
 import { BoardPanel } from "./board/BoardPanel.tsx";
 import { dropBrowserLayout, openingLayout, useBoardLayout } from "./board/boardLayout.ts";
 import { monitorIdsOf, useBoardWiring } from "./board/boardWiring.ts";
@@ -83,6 +82,17 @@ import { HELP, docsAt, failed as failure, news, openDocs, toast } from "./docs.t
 import type { MessageId, Values } from "./messages.ts";
 import { addableBlocks, blockItems, searchItems } from "./searchItems.ts";
 import { StationPicker, useStations } from "./StationPicker.tsx";
+import { StationPage } from "./StationPage.tsx";
+import {
+  flowsOnPackage,
+  flowsOnScratchpad,
+  openFirst,
+  providesOf,
+  SCRATCHPAD_LINE,
+  SCRATCHPAD_NAME,
+  type FlowItem,
+} from "./stationPage.ts";
+import { importedWhere, readPicked, stationInHub, stationWords, type Picked } from "./importFlow.ts";
 import { bindable, liveOf, renamedIn } from "./variableEdits.ts";
 import { Variables } from "./Variables.tsx";
 import { StationPanel, useStationView } from "./station/StationPanel.tsx";
@@ -131,6 +141,7 @@ import { fidelity } from "./runNotch.ts";
 import { Toolkits } from "./Toolkits.tsx";
 import {
   clearRecent,
+  writeFlowText,
   listSubsystems,
   findStation,
   getWorkspace,
@@ -157,6 +168,7 @@ import {
   type Place,
   type Running,
   type Root,
+  type HubEntry,
 } from "./hubs.ts";
 import {
   apartNote,
@@ -353,9 +365,16 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   const [original, setOriginal] = useState<StationFlow | null>(null);
   const [file, setFile] = useState<OpenedFile | null>(null);
   const launchFlow = useRef(false);
-  // New flow: the canvas, with no file yet; a window opened on a station alone (Articula's Start in Simplicial) starts on its starter
-  const [untitled, setUntitled] = useState(!!OPENING.station && !OPENING.open && !WITHOUT);
-  const [pending, setPending] = useState(!!OPENING.open || BARE); // ?open= (or, until the workspace says, an example's station) is on its way: no Start page meanwhile
+  // New flow: the canvas, with no file yet. A window opened on a running station by its address (?station=) starts on its
+  // starter, as does an example's (?example=, which runs its starter); one the page started a station for (?start=: a package
+  // switched to) or one with no address (the scratchpad's) shows the station page, as does any window once its flow is closed.
+  const [untitled, setUntitled] = useState(
+    !!OPENING.station && !OPENING.open && (!requested.start || !!EXAMPLE) && !WITHOUT,
+  );
+  // The station page shown over the flow that is open (the package opened again, Open .pst…): it ends when a flow is
+  // picked, a page of the window is, or the flow changes
+  const [stationPageOver, setStationPageOver] = useState(false);
+  const [pending, setPending] = useState(!!OPENING.open || BARE); // ?open= (or, until the workspace says, an example's station) is on its way: no station page meanwhile
   // Manual Files reads and an accepted station switch are opening intervals outside page boot.
   const [openingFlow, setOpeningFlow] = useState(false);
   const openingFlowLeases = useRef(0);
@@ -555,7 +574,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   // an example's banner's Copy, and a save refused in its window (exampleCopy.ts)
   const { copyTo, copyExampleTo, refuse } = useExampleCopy({ opened, wsName: ws?.name, home: userHome, notes, failed });
   /** Before the open flow is replaced or closed: Save, Don't save, Cancel, when it has changes (unsaved.tsx). */
-  // Only a flow that is open: on Start (Ctrl W closed it) the starter behind it is no one's work, even if it changed as
+  // Only a flow that is open: on the station page (Ctrl W closed it) the starter behind it is no one's work, even if it changed as
   // it settled on a slow machine (#418)
   const { guard, settled, dirty } = useGuard(project.dirty && (!!file || untitled));
   // A note's key (E2's Save, E3's Review), wired here; Save through a ref: the note outlives the render that made it.
@@ -832,19 +851,21 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     setRef((r) => refOf({ ...r, name: r.name || state.engine }));
     project.opened(browserBoard);
   };
-  /** File › New flow: the station's starter, unsaved until Save asks where. Close file: back to Start. */
+  /** File › New flow: the station's starter, unsaved until Save asks where. Close file: back to the station page. */
   const newProject = () =>
     guard(() => {
       fresh(true);
       setUntitled(true);
+      setStationPageOver(false);
     });
   const closeFile = () =>
     guard(() => {
       fresh(false);
       setUntitled(false);
+      setStationPageOver(false);
     });
-  /** Work somewhere else (a folder, a hub, nothing): the open flow closes first (unsaved work asks), then Start.
-   *  `what`: the folder or hub on its way: Start, the well and Connect to a hub say so until it is open. */
+  /** Work somewhere else (a folder, a hub, nothing): the open flow closes first (unsaved work asks), then the station page.
+   *  `what`: the folder or hub on its way: the page, the well and Connect to a hub say so until it is open. */
   const switchWs = (
     to: Parameters<typeof setWorkspace>[0],
     said?: (w: Workspace | null) => string,
@@ -916,10 +937,11 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
         })(),
       path.startsWith(`${ws?.root ?? "\0"}/`) ? undefined : closingWs,
     );
-  /** Picking a .pst opens its station on its starter (a new flow); a .psf opens on its station. */
+  /** Picking a .pst opens its station and shows its page (the window already on it: the page comes over the open flow); a .psf opens on its station. */
   const openIn = async (root: Root, path: string) => {
     setFilePick(null);
     if (path.endsWith(".pst")) {
+      close("picker"); // Choose a station…'s Open .pst… leaves its dialog under the picker
       if (!state.engine) return void switchTo({ ...root, path }, null); // no station yet (Choose a station's Open .pst…): straight to it
       const st = (await listHub(root).catch(() => [])).find((row) => row.kind === "file" && row.path === path)?.station;
       if (!st?.name || !st.sha256 || !/^[a-f\d]{64}$/i.test(st.sha256)) {
@@ -948,7 +970,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           /* A same-named host is not proof that this package is running. */
         }
       }
-      if (alreadyHere) return newProject();
+      if (alreadyHere) return void (file || untitled ? setStationPageOver(true) : undefined); // its page is the window's already, or comes over the flow
       return project.tell(
         openStationNotice(st, baseName(path), state.engine, {
           switch: () => guard(() => void switchTo({ ...root, path }, null, { sha256: st?.sha256 })),
@@ -963,7 +985,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
       failed("simplicial.msg.not-opened", e, { name: path });
     }
   };
-  /** File › Open recent and the Start page's Recent: a folder, a hub, or a file (its folder or hub comes with it). */
+  /** File › Open recent and the station page's Recent: a folder, a hub, or a file (its folder or hub comes with it). */
   const openRecent = (e: RecentEntry) =>
     e.kind === "folder" ? workInFolder(e.path) : e.kind === "hub" && e.hub ? connect(e.hub) : openPath(e.path);
   const recentItems = recentMenu(
@@ -1261,7 +1283,10 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
     remember: "simplicial.focus",
     onHidden: (next) => dispatch({ type: "layout/drawers", hidden: next }),
   });
-  const go = (p: Page) => dispatch({ type: "layout/go", page: p, station });
+  const go = (p: Page) => {
+    setStationPageOver(false); // a page of the window, the Flow too, leaves the station page that came over it
+    dispatch({ type: "layout/go", page: p, station });
+  };
 
   const inLinked = linkedLock(level, nodes);
   const whyNot = whyNoRun({ running, opening: pending || openingFlow, connected: state.connection === "open", nodes });
@@ -1273,6 +1298,7 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   };
   const run = () => {
     if (whyNot || openingFlowLeases.current > 0) return;
+    setStationPageOver(false); // a run is watched on the flow, not behind the station page
     if (mode === "commander" && hid("bd")) fit.toggle("bd", false); // a run is watched on the Board
     send({
       type: "graph.run",
@@ -1364,13 +1390,84 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
   });
 
   const picked = nodes.some((n) => n.selected && !(isBlock(n) && n.data.def.linked));
+  // The station page shows while the window has a station and no flow in front, or comes over the open flow
+  // (stationPageOver); the File menu's "a file is open" is about the flow, not the page.
+  const noFlow = booted && !WITHOUT && !pending && !file && !untitled;
+  const showStart = noFlow || (stationPageOver && booted && !WITHOUT && !pending);
+  // what the page lists: the open folder or hub as the server lists it, read whenever the page shows (null: none is open;
+  // undefined: being read), and what changes it (an import)
+  const pageRoot = rootOf(ws);
+  const [flowRows, setFlowRows] = useState<HubEntry[] | null | undefined>(null);
+  const [flowsRead, readFlowsAgain] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (!pageRoot) return void setFlowRows(null);
+    if (!showStart) return;
+    let live = true;
+    setFlowRows((rows) => rows ?? undefined);
+    void listHub(pageRoot).then(
+      (rows) => live && setFlowRows(rows),
+      () => live && setFlowRows([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [showStart, ws?.hub, ws?.root, state.engine, flowsRead]); // eslint-disable-line react-hooks/exhaustive-deps -- pageRoot is ws's
+  // the page over a flow ends with that flow: another is open, or the window goes to its Save as
+  useEffect(() => setStationPageOver(false), [file?.path, untitled]);
+  const scratchpad = state.engine === "scratchpad";
+  const packaged = !!home && (home.where === "path" || home.where === "workspace");
+  // a .pst or a station folder of the open folder or hub; a shared page has one hub, and its station's path is in it
+  const packagePath =
+    packaged && (GUEST || JSON.stringify(home.at) === JSON.stringify(pageRoot)) ? home.path : undefined;
+  const stationFlows: FlowItem[] | null | undefined = !flowRows
+    ? flowRows
+    : scratchpad
+      ? flowsOnScratchpad(flowRows, GUEST)
+      : packagePath
+        ? flowsOnPackage(flowRows, packagePath)
+        : [];
+  // Import a flow…: the picked file waits for the hub's Save as picker, which says where it goes
+  const [importing, setImporting] = useState<Picked | null>(null);
+  const pickImport = async (picked: File) => {
+    try {
+      setImporting(readPicked(picked.name, await picked.text()));
+      setFilePick("import");
+    } catch (e) {
+      failed("simplicial.msg.not-imported", e, { name: picked.name });
+    }
+  };
+  const importIn = async (root: Root, path: string) => {
+    const it = importing;
+    setFilePick(null);
+    setImporting(null);
+    if (!it || !root.hub) return;
+    const hub = hubOf(root.hub).name;
+    try {
+      const inHub = stationInHub(it.station, await listHub(root), GUEST);
+      await writeFlowText(root, path, it.text);
+      const name = stem(path),
+        where = importedWhere(hub, path);
+      notes.show(
+        inHub
+          ? toast("simplicial.msg.flow-imported", { name, where })
+          : toast("simplicial.msg.flow-imported-no-station", {
+              name,
+              station: stationWords(it.station),
+              hub,
+              where,
+            }),
+      );
+      readFlowsAgain();
+    } catch (e) {
+      failed("simplicial.msg.not-imported", e, { name: baseName(path) });
+    }
+  };
   // the File menu is the kit's (the same in every app); the rest is Simplicial's own
-  const showStart = booted && !WITHOUT && !pending && !file && !untitled;
   const files = fileItems(
     fileMenu({
       noun: "flow",
       workspace: ws,
-      file: booted && !showStart,
+      file: booted && !noFlow,
       hubs: hubs.length > 0,
       recent: recentItems,
       onNew: newProject,
@@ -1805,22 +1902,36 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
                 )}
                 {needsNotices}
                 {showStart && (
-                  <div className="panel start-card" data-help={HELP.start}>
-                    <Start
-                      app="Simplicial"
-                      noun="flow"
-                      nouns="flows and stations"
-                      hubs={hubs.length > 0}
-                      recent={recent}
-                      home={userHome}
-                      opening={opener.opening}
-                      onOpenFolder={() => void openFolder()}
-                      onOpenFile={() => void openFile()}
-                      onNew={newProject}
-                      onConnect={() => void askConnect()}
-                      onRecent={openRecent}
-                    />
-                  </div>
+                  <StationPage
+                    name={scratchpad ? SCRATCHPAD_NAME : packaged ? home.name : state.engine}
+                    version={packaged ? home.version : undefined}
+                    line={
+                      scratchpad
+                        ? SCRATCHPAD_LINE
+                        : packaged
+                          ? home.at?.folder
+                            ? tilde(`${home.at.folder}/${home.path}`, userHome)
+                            : home.path
+                          : URL_.replace(/^wss?:\/\//, "")
+                    }
+                    package={!scratchpad && packaged && home.path.endsWith(".pst")}
+                    provides={providesOf(state.blocks, state.engine, scratchpad)}
+                    flows={stationFlows ? openFirst(stationFlows, file?.path) : stationFlows}
+                    hub={ws?.kind === "hub"}
+                    hubs={hubs.length > 0}
+                    recent={recent}
+                    home={userHome}
+                    opening={opener.opening}
+                    onChooseStation={() => open("picker")}
+                    onOpenPst={() => void openFile(["pst"])}
+                    onNew={newProject}
+                    onFlow={(f) => (f.open ? setStationPageOver(false) : pageRoot && void openIn(pageRoot, f.path))}
+                    onImport={(f) => void pickImport(f)}
+                    onOpenFolder={() => void openFolder()}
+                    onOpenFile={() => void openFile()}
+                    onConnect={() => void askConnect()}
+                    onRecent={openRecent}
+                  />
                 )}
                 <div
                   ref={pcol}
@@ -2155,6 +2266,12 @@ export function App({ settings: loaded }: { settings: LoadedSettings }) {
           openIn={openIn}
           saveName={file ? stem(file.path) : state.engine}
           saveIn={saveIn}
+          importing={importing}
+          importIn={importIn}
+          closeImport={() => {
+            setFilePick(null);
+            setImporting(null);
+          }}
           openLocal={() => openLocal()}
           newHub={newHub}
           connect={connect}

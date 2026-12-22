@@ -1,4 +1,6 @@
 // The hubs the page's File › Open lists (hubs.hpp), with a stand-in `paperboat hub list --json`.
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -304,7 +306,83 @@ TEST_CASE("finding a flow's station: its path, the hub, installed, running, by n
   CHECK(at("lost.psf")["parent"].is_null());
   CHECK(at("lost.psf")["warn"] == "pump-rig 0.1.0 not found");
   CHECK_FALSE(at("ex.psf").contains("parent"));  // found, outside the hub: not nested
+  CHECK_FALSE(at("flows").contains("mtime"));  // a folder has no time
   fs::remove_all(hub);
+}
+
+TEST_CASE("every file in a listing says when it was written, to the second") {
+  const fs::path hub = fs::temp_directory_path() / "pb_hubs_mtime";
+  fs::remove_all(hub);
+  write(hub / "flows" / "old.psf", R"({"paperboat": 1, "station": {"name": "x"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "flows" / "new.psf", R"({"paperboat": 1, "station": {"name": "x"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "notes.md");
+  const auto now = fs::file_time_type::clock::now();
+  fs::last_write_time(hub / "flows" / "old.psf", now - std::chrono::hours(48));
+  fs::last_write_time(hub / "flows" / "new.psf", now - std::chrono::seconds(30));
+  const std::int64_t clock =
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const auto tree = hubs::entries(hub, {});
+  const auto at = [&](const std::string& p) {
+    for (const auto& e : tree)
+      if (e["path"] == p) return e;
+    return nlohmann::json();
+  };
+  CHECK(std::abs(at("flows/old.psf")["mtime"].get<std::int64_t>() - (clock - 48 * 3600)) <= 5);
+  CHECK(std::abs(at("flows/new.psf")["mtime"].get<std::int64_t>() - (clock - 30)) <= 5);
+  CHECK(at("notes.md").contains("mtime"));
+  CHECK_FALSE(at("flows").contains("mtime"));
+  fs::remove_all(hub);
+}
+
+TEST_CASE("a shared hub's listing is annotated from its own stations alone") {
+  const fs::path hub = fs::temp_directory_path() / "pb_hubs_shared";
+  fs::remove_all(hub);
+  pack(hub / "stations" / "cart-pole.pst", "cart-pole", "0.2.0");
+  write(
+      hub / "flows" / "here.psf",
+      R"({"paperboat": 1, "station": {"name": "cart-pole", "version": "0.2.0", "path": "../stations/cart-pole.pst"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "flows" / "named.psf",
+        R"({"paperboat": 1, "station": {"name": "cart-pole"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "flows" / "installed.psf",
+        R"({"paperboat": 1, "station": {"name": "thermostat"}, "flow": {"nodes": [], "edges": []}})");
+  write(hub / "flows" / "sketch.psf",
+        R"({"paperboat": 1, "station": {"name": "scratchpad"}, "flow": {"nodes": [], "edges": []}})");
+  auto rows = hubs::files(hub);
+  const auto package = hubs::stations({hub / "stations" / "cart-pole.pst"});
+  REQUIRE(package.size() == 1);
+  hubs::annotate(rows, hub, {{"stations/cart-pole.pst", "cart-pole", "0.2.0", package.front().sha256, 0, {}}}, {});
+  const auto at = [&](const std::string& p) {
+    for (const auto& e : rows)
+      if (e["path"] == p) return e;
+    return nlohmann::json();
+  };
+  CHECK(at("stations/cart-pole.pst")["station"] ==
+        nlohmann::json{{"name", "cart-pole"}, {"version", "0.2.0"}, {"sha256", package.front().sha256}});
+  CHECK(at("flows/here.psf")["parent"] == "stations/cart-pole.pst");
+  CHECK(at("flows/named.psf")["parent"] == "stations/cart-pole.pst");  // by name, in the hub
+  CHECK(
+      at("flows/installed.psf")["parent"].is_null());  // a shared hub looks nowhere else: not this computer's stations
+  CHECK(at("flows/installed.psf")["warn"] == "thermostat not found");
+  CHECK(at("flows/sketch.psf")["station"] == nlohmann::json{{"name", "scratchpad"}});
+  CHECK(at("flows/here.psf").contains("mtime"));
+  fs::remove_all(hub);
+}
+
+TEST_CASE("a file named on the command line is a path in the hub or folder it is in, or none") {
+  const fs::path base = fs::temp_directory_path() / "pb_hubs_path_in", root = base / "hub";
+  fs::remove_all(base);
+  write(root / "stations" / "tiny.pst");
+  write(root / ".paperboat" / "x.pst");
+  write(base / "outside.pst");
+  fs::create_symlink(base / "outside.pst", root / "link.pst");
+  CHECK(hubs::path_in(root, root / "stations" / "tiny.pst") == "stations/tiny.pst");
+  CHECK(hubs::path_in(root, root / "stations" / ".." / "stations" / "tiny.pst") == "stations/tiny.pst");
+  CHECK_FALSE(hubs::path_in(root, base / "outside.pst"));  // another folder
+  CHECK_FALSE(hubs::path_in(root, root / "stations"));  // a folder
+  CHECK_FALSE(hubs::path_in(root, root / "stations" / "none.pst"));  // no file
+  CHECK_FALSE(hubs::path_in(root, root / ".paperboat" / "x.pst"));  // a dot entry
+  CHECK_FALSE(hubs::path_in(root, root / "link.pst"));  // a link out of it
+  fs::remove_all(base);
 }
 
 TEST_CASE("a packaged host is reused only for its exact archive path and digest") {

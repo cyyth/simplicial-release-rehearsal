@@ -12,6 +12,7 @@ import type { Offer } from "./exampleOffer.ts";
 import { listHub, rootOf, type HubEntry, type OpenedFile, type Root } from "./hubs.ts";
 import { MakePackage } from "./MakePackage.tsx";
 import { useWorkflow } from "./state/page.tsx";
+import type { Picked } from "./importFlow.ts";
 import { named } from "./stationLink.ts";
 
 /** The picker's preview of a flow or a station: its station, and where the flow points to it. */
@@ -47,6 +48,10 @@ export function WorkflowDialogs(p: {
   openIn: (root: Root, path: string) => Promise<unknown>;
   saveName: string;
   saveIn: (root: Root, path: string) => Promise<unknown>;
+  /** The flow Import a flow… picked, waiting for the hub's Save as picker: where it goes, and what saving it does. */
+  importing: Picked | null;
+  importIn: (root: Root, path: string) => Promise<unknown>;
+  closeImport: () => void;
   openLocal: () => Promise<unknown>;
   newHub: () => void;
   connect: (id: string, thenOpen?: boolean) => void;
@@ -105,6 +110,19 @@ export function WorkflowDialogs(p: {
             name={p.saveName}
             onSave={(path) => void p.saveIn({ hub: wsHub.id }, path)}
             onClose={() => setFilePick(null)}
+          />
+        </HelpScope>
+      )}
+      {filePick === "import" && wsHub && p.importing && (
+        <HelpScope id={HELP["save-to-hub"]}>
+          <SaveFile
+            what="the flow"
+            types={["psf"]}
+            hub={wsHub}
+            list={() => listHub({ hub: wsHub.id })}
+            name={p.importing.name}
+            onSave={(path) => void p.importIn({ hub: wsHub.id }, path)}
+            onClose={p.closeImport}
           />
         </HelpScope>
       )}

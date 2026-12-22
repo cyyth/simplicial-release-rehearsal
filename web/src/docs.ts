@@ -16,7 +16,7 @@ export const APP = "simplicial";
  *  the Flow, the Board, Variables, the run's notch, the notices over them), then the dialogs. `HELP.<name>` is what
  *  the page uses. */
 export const INTERFACE = [
-  { id: "simplicial.page.start", kind: "page", title: "Start" },
+  { id: "simplicial.page.start", kind: "page", title: "Start (the station, its flows, Open and Recent)" },
   { id: "simplicial.panel.pages", kind: "panel", title: "Pages (the rail: Station, Flow, Board)" },
   { id: "simplicial.panel.station", kind: "panel", title: "Station" },
   { id: "simplicial.panel.flow", kind: "panel", title: "Flow" },

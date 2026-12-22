@@ -4,6 +4,9 @@
 #include "page_server.hpp"
 #include "live_flow.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -37,6 +40,18 @@ namespace paperboat::core {
 using namespace web;
 
 namespace {
+
+// Whether this request is a page load: a browser's navigation says `text/html` first among what it accepts (the
+// Launcher's window as much as a tab). A program that probes the server (curl, fetch, a readiness loop) says nothing or
+// `*/*`, and is not the window the one redirect to a package is for.
+bool asks_for_html(const ix::HttpRequestPtr& request) {
+  const auto accept = request->headers.find("Accept");
+  if (accept == request->headers.end()) return false;
+  std::string wanted = accept->second;
+  std::transform(wanted.begin(), wanted.end(), wanted.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return wanted.find("text/html") != std::string::npos;
+}
 
 // The Station dialog lists what is running, like `paperboat list --json` does.
 ix::HttpResponsePtr station_list(const Ask&) {
@@ -111,7 +126,7 @@ ix::HttpResponsePtr toolkit_file(const Ask& a) {
 // Where Julix shares into the page's server (its record's ws_url); the page itself is never a station.
 constexpr const char* kSharePath = "/__paperboat/share";
 
-int serve_files(const fs::path& dir, int port, const std::string& host, const fs::path& folder) {
+int serve_files(const fs::path& dir, int port, const std::string& host, const fs::path& folder, const fs::path& open) {
   server_id();  // before anything is started: a restart's id leaves the environment
   toolkit::paperboat_in_background();  // long-lived: a slow paperboat never holds a page
   ix::initNetSystem();
@@ -127,6 +142,19 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
     workspace::remember(current_workspace["kind"], current_workspace["root"].get<std::string>(),
                         current_workspace.value("hub", ""));
   }
+  // A station package named on the command line (`simplicial <path>.pst`): the first plain load of the page (a request
+  // for `/` that accepts HTML) is sent to `/?open=:<its path in the workspace>`, the address a window on a file has, so
+  // that window opens on its station's page. Other requests for `/` (a readiness probe) leave it for the window.
+  std::string launch;
+  if (!open.empty()) {
+    const auto rel = hubs::path_in(fs::path(current_workspace.value("root", "")), fs::absolute(open, ec));
+    if (!rel || !rel->ends_with(".pst")) {
+      std::cerr << "error: " << open.string() << " is not a station package (.pst) in " << folder.string() << '\n';
+      return 1;
+    }
+    launch = "/?open=" + web::percent_encoded(":" + *rel);
+  }
+  std::atomic<bool> launched = launch.empty();
   const fs::path root = fs::weakly_canonical(dir, ec);
   ix::HttpServer server(port, host);
   // Julix's variables (server/share.ts) without a station: Julix finds this server by its record, as it finds a
@@ -168,8 +196,9 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
             live.set(id, m.value("variables", json::array()), m["source"].get<std::string>());
         }
       }));
-  server.setOnConnectionCallback(guarded_http([&root, &routes](const ix::HttpRequestPtr& request,
-                                                               const std::shared_ptr<ix::ConnectionState>& conn) {
+  server.setOnConnectionCallback(guarded_http([&root, &routes, &launch, &launched](
+                                                  const ix::HttpRequestPtr& request,
+                                                  const std::shared_ptr<ix::ConnectionState>& conn) {
     const GatewayContext gateway = gateway_context(request, conn->getRemoteIp());
     if (gateway.rejected) return refuse(403, say("simplicial.msg.not-here"));
     std::string path = decode(request->uri.substr(0, request->uri.find('?')));
@@ -186,6 +215,13 @@ int serve_files(const fs::path& dir, int port, const std::string& host, const fs
       return refuse(403, say("simplicial.msg.not-here"));
     }
     if (auto answered = answer(routes, path, request, conn->getRemoteIp(), gateway)) return answered;
+    // the redirect is spent only by a page load: a probe of `/` before it (not an HTML request) is answered as ever
+    if (!gateway.active && request->method == "GET" && request->uri == "/" && asks_for_html(request) &&
+        !launched.exchange(true)) {
+      auto to = respond(302, "text/plain", "");
+      to->headers["Location"] = launch;
+      return to;
+    }
     if (gateway.active && path.starts_with("/__paperboat/")) return refuse(403, say("simplicial.msg.not-here"));
     std::error_code e;
     fs::path file = fs::weakly_canonical(root / (path.size() > 1 ? path.substr(1) : "index.html"), e);

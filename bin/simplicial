@@ -1,6 +1,7 @@
 #!/bin/sh
 # Paperboat Simplicial. `simplicial [<folder>] [--port N]` is the app server `paperboat app open` runs (the page,
-# web/dist, on 127.0.0.1:N, in that folder); `simplicial <command> ...` runs a command of commands.toml (run,
+# web/dist, on 127.0.0.1:N, in that folder); `simplicial <file>.pst [--port N]` is the same in the package's folder,
+# and the page opens on that station's page; `simplicial <command> ...` runs a command of commands.toml (run,
 # build, check, station list, ...) as typed. Both go to the engine: bin/simplicial-engine in a release,
 # engine/build/tools/simplicial-engine in a checkout (never the platform's paperboat on PATH).
 here=$(dirname "$(readlink -f "$0")")
@@ -13,12 +14,15 @@ export PAPERBOAT_ROOT="$root"  # this app, not a checkout the folder happens to 
 case $1 in
   # answers and ends: not the app server (every other -word is its option)
   -h | --help | -v | --version) exec "$engine" "$@" ;;
-  "" | -* | /* | . | ./* | .. | ../*)
-    folder= port=30471
+  "" | -* | /* | . | ./* | .. | ../* | *.pst)
+    folder= port=30471 package=
     while [ $# -gt 0 ]; do
       case $1 in
         --port) port=$2; shift 2 ;;
         -*) shift ;;
+        # a station package: its folder is the page's, and the page opens on it
+        *.pst) [ -f "$1" ] || { echo "simplicial: $1 is not a file" >&2; exit 1; }
+               folder=$(cd "$(dirname "$1")" && pwd) || exit 1; package=$folder/$(basename "$1"); shift ;;
         *) folder=$(cd "$1" && pwd) || exit 1; shift ;;
       esac
     done
@@ -27,6 +31,7 @@ case $1 in
     export PAPERBOAT_FROM="${PAPERBOAT_FROM:-simplicial}"
     set -- web start --port "$port" --host 127.0.0.1
     [ -n "$folder" ] && set -- "$@" --folder "$folder"
+    [ -n "$package" ] && set -- "$@" --open "$package"
     exec "$engine" "$@" ;;
   # commands.toml's words the engine spells differently
   station)

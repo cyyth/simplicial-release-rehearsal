@@ -96,15 +96,17 @@ export const toHub = (h: ServedHub): Hub => ({
 /** A station as a hub entry names it: a .pst's or station folder's station.toml, a .psf's header. */
 export type EntryStation = { name: string; sha256?: string; version?: string; path?: string };
 /** A row as the server gives it: a .pst's `station`, a .psf's `station`, its `parent` (the path of its .pst; null: its
- *  station is found nowhere) and `warn` (why), which the kit's picker reads (`byParent`). */
+ *  station is found nowhere) and `warn` (why), which the kit's picker reads (`byParent`); a file's `mtime`, when it was
+ *  last written (seconds since 1970), which the station page orders a station's flows by. */
 export type Row = {
   path: string;
   kind: "file" | "folder";
   station?: EntryStation;
   parent?: string | null;
   warn?: string;
+  mtime?: number;
 };
-export type HubEntry = FileEntry & { station?: EntryStation };
+export type HubEntry = FileEntry & { station?: EntryStation; mtime?: number };
 
 /** The server's rows (in tree order) as the kit's FileTree takes them, the station fields kept, a .pst's version its badge. */
 export const toEntries = (rows: readonly Row[]): HubEntry[] =>
@@ -188,6 +190,10 @@ export const pssFiles = (r: Root) => ({
 });
 export const writePss = async (r: Root, path: string, file: SubsystemFile) =>
   void (await ask(`/__paperboat/hub/file${q(r, path)}`, { ...page(), body: JSON.stringify(file, null, 2) }));
+/** Write a flow's text as it is, to `path` in a hub or folder (Import a flow…): the route Save writes by, whose body is
+ *  the file; the same for the desktop and a guest, as far as the server lets the guest write there. */
+export const writeFlowText = async (r: Root, path: string, text: string) =>
+  void (await ask(`/__paperboat/hub/file${q(r, path)}`, { ...page(), body: text }));
 /** Live requests use the same page and server identity checks as Save. */
 export async function askLive(
   hub: string,

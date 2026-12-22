@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { holds, listExamples, openExample, parseFlow, stem, toEntries, toHub } from "../src/hubs.ts";
+import { hubTrouble, MISSING_FOLDER, NOT_A_HUB } from "@paperboatlab/ui/hub";
 
 test("a hub says how many flows and stations it holds; a gone one says so instead", () => {
   assert.equal(holds(3, 1), "3 flows · 1 station");
@@ -20,6 +21,17 @@ test("a hub says how many flows and stations it holds; a gone one says so instea
   assert.equal(gone.place, "local");
   assert.equal(gone.missing, true);
   assert.equal(gone.holds, undefined);
+});
+
+test("a hub that can't be used keeps why: not a hub, or a hub.toml that can't be read", () => {
+  const folder = toHub({ id: "f", name: "plain", path: "/p", missing: true, notHub: true });
+  assert.deepEqual([folder.missing, folder.notHub, folder.problem], [true, true, undefined]);
+  const broken = toHub({ id: "b", name: "odd", path: "/b", missing: true, problem: "hub.toml: line 2 is not valid" });
+  assert.deepEqual([broken.missing, broken.notHub, broken.problem], [true, undefined, "hub.toml: line 2 is not valid"]);
+  assert.equal(hubTrouble(folder), NOT_A_HUB);
+  assert.equal(hubTrouble(broken), "hub.toml: line 2 is not valid");
+  assert.equal(hubTrouble(toHub({ id: "g", name: "gone", path: "/g", missing: true })), MISSING_FOLDER);
+  assert.equal(hubTrouble(toHub({ id: "h", name: "lab", path: "/l", psf: 1 })), null);
 });
 
 test("the server's rows become the tree's entries", () => {

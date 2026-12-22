@@ -92,8 +92,9 @@ struct SharedHub {
     fs::create_directories(hub / ".malachite");
     // the stand-in for `paperboat hub list --json`: this hub is the hub the guests were let into
     const fs::path cli = root / "paperboat";
-    std::ofstream(cli) << "#!/bin/sh\ncase \"$*\" in\n  \"hub list --json\") echo '[{\"id\":\"lab\",\"name\":\"Lab\",\"path\":"
-                       << json(hub.string()).dump() << "}]' ;;\n  *) exit 1 ;;\nesac\n";
+    std::ofstream(cli)
+        << "#!/bin/sh\ncase \"$*\" in\n  \"hub list --json\") echo '[{\"id\":\"lab\",\"name\":\"Lab\",\"path\":"
+        << json(hub.string()).dump() << "}]' ;;\n  *) exit 1 ;;\nesac\n";
     fs::permissions(cli, fs::perms::owner_all);
     port = 24000 + static_cast<int>(std::chrono::steady_clock::now().time_since_epoch().count() % 900);
     pid = core::ProcessRunner::run_detached(
@@ -143,7 +144,8 @@ const std::string kHead = "schema = 3\nid = \"lab\"\nname = \"Lab\"\n";
 
 std::vector<Form> forms() {
   return {
-      {"an inline table, as Malachite writes it", "[packages]\nmytools = { path = \"customtools/mytools\" }\n",
+      {"an inline table, as Malachite writes it",
+       "[packages]\nmytools = { path = \"customtools/mytools\" }\n",
        {"customtools/mytools"}},
       {"a [packages.x] table", "[packages.other]\npath = \"tools2/other\"\n", {"tools2/other"}},
       {"a dotted key in the table", "[packages]\nmytools.path = \"tools3/dotted\"\n", {"tools3/dotted"}},
@@ -284,7 +286,8 @@ TEST_CASE("a guest changes nothing in a package folder that is a link, nor throu
   CHECK_FALSE(fs::exists(shared.hub / "real" / "write.psf"));
 }
 
-TEST_CASE("the shared listing knows the built-in Scratchpad: its flows carry no warning, a missing station still does") {
+TEST_CASE(
+    "the shared listing knows the built-in Scratchpad: its flows carry no warning, a missing station still does") {
   SharedHub shared;
   const auto header = [](const std::string& station) {
     return std::string(R"({"paperboat":1,"station":)") + station + R"(,"flow":{"nodes":[],"edges":[]}})";

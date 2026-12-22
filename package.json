@@ -1,7 +1,7 @@
 {
   "name": "simplicial",
   "private": true,
-  "version": "0.11.2",
+  "version": "0.12.0",
   "description": "Paperboat Simplicial: visual flow, station and block-diagram simulation",
   "license": "GPL-3.0-only",
   "repository": {

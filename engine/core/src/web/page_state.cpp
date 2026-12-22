@@ -14,6 +14,8 @@
 #include <thread>
 #include <vector>
 
+#include <toml++/toml.hpp>
+
 #include "paperboat/toolkit/installer.hpp"
 #include "paperboat/toolkit/platform.hpp"
 #include "paperboat/core/examples.hpp"
@@ -87,31 +89,72 @@ bool under_dir(const std::string& rel_low, const std::string& dir_low) {
   return !dir_low.empty() && (rel_low == dir_low || rel_low.starts_with(dir_low + "/"));
 }
 
-bool in_packages(const fs::path& root, const fs::path& rel) {
-  const std::string rel_low = lower_ascii(rel.generic_string());
-  if (under_dir(rel_low, "packages")) return true;
-  // Also protect custom package paths declared in .malachite/hub.toml.
-  std::ifstream in(root / ".malachite" / "hub.toml", std::ios::binary);
-  if (!in) return false;
-  std::string line;
-  while (std::getline(in, line)) {
-    const auto eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    const auto key = lower_ascii(line.substr(0, eq));
-    if (key.find("path") == std::string::npos) continue;
-    const auto q1 = line.find_first_of("\"'", eq + 1);
-    if (q1 == std::string::npos) continue;
-    const auto q2 = line.find(line[q1], q1 + 1);
-    if (q2 == std::string::npos || q2 <= q1 + 1) continue;
-    const std::string declared = line.substr(q1 + 1, q2 - q1 - 1);
-    const fs::path abs = (root / declared).lexically_normal();
-    const fs::path base = canonical_or_normal(root);
-    const fs::path r1 = abs.lexically_relative(root);
-    const fs::path r2 = canonical_or_normal(abs).lexically_relative(base);
-    if (!r1.empty() && *r1.begin() != ".." && under_dir(rel_low, lower_ascii(r1.generic_string()))) return true;
-    if (!r2.empty() && *r2.begin() != ".." && under_dir(rel_low, lower_ascii(r2.generic_string()))) return true;
+// The folders hub.toml names as a hub's own packages, which a guest changes nothing in (Malachite's rule, the same
+// for every guest of a hub: shareRoutes.ts `ownPackages`): every path it names, as it is written and where a link leads.
+struct Packages {
+  // hub.toml is there and can't be read or isn't TOML: any folder might be one of them, so no guest writes anywhere
+  bool unknown = false;
+  std::vector<std::string> folders;  // hub-relative, lower case, as written and as a link leads
+};
+
+// Every string that a key naming a path holds in `node` and below (a table of any depth, an inline table, a table of
+// the array of tables, a dotted or a quoted key: all of them are tables, or keys of tables, once read as TOML).
+void named_paths(const toml::node& node, std::vector<std::string>& out, bool named = false) {
+  if (const auto* text = node.as_string()) {
+    if (named) out.push_back(text->get());
+  } else if (const auto* table = node.as_table()) {
+    for (const auto& [key, child] : *table)
+      named_paths(child, out, lower_ascii(std::string(key.str())).find("path") != std::string::npos);
+  } else if (const auto* list = node.as_array()) {
+    for (const auto& child : *list) named_paths(child, out, named);
   }
-  return false;
+}
+
+// hub.toml, the hub's own settings (and which packages are its own: `[packages]`).
+fs::path hub_toml(const fs::path& root) { return root / ".malachite" / "hub.toml"; }
+
+Packages declared_packages(const fs::path& root) {
+  Packages found;
+  const fs::path file = hub_toml(root);
+  std::error_code ec;
+  const auto status = fs::status(file, ec);
+  if (status.type() == fs::file_type::not_found)
+    return found;  // no settings, no declarations (whether or not `ec` says why)
+  const auto fail = [&] {
+    found.unknown = true;
+    return found;
+  };
+  if (ec || !fs::is_regular_file(status)) return fail();
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return fail();
+  std::stringstream text;
+  text << in.rdbuf();
+  if (in.bad()) return fail();
+  std::vector<std::string> paths;
+  try {
+    named_paths(toml::parse(text.str()), paths);
+  } catch (...) {  // toml::parse_error, or anything else that stops it reading: not known is not none
+    return fail();
+  }
+  const fs::path base = canonical_or_normal(root);
+  for (const std::string& declared : paths) {
+    if (declared.empty()) continue;  // no path written: none named
+    const fs::path abs = (root / declared).lexically_normal();
+    // a path that leaves the hub names nothing in it; one that is the hub itself names all of it
+    for (const fs::path& rel : {abs.lexically_relative(root), canonical_or_normal(abs).lexically_relative(base)}) {
+      if (rel.empty() || *rel.begin() == "..") continue;
+      found.folders.push_back(rel == "." ? std::string() : lower_ascii(rel.generic_string()));
+    }
+  }
+  return found;
+}
+
+// Whether `rel` is in `packages/` or in a folder hub.toml names as a package.
+bool in_packages(const Packages& declared, const fs::path& rel) {
+  const std::string rel_low = lower_ascii(rel.generic_string());
+  if (under_dir(rel_low, "packages") || declared.unknown) return true;
+  return std::ranges::any_of(declared.folders,
+                             [&](const std::string& dir) { return dir.empty() || under_dir(rel_low, dir); });
 }
 
 }  // namespace
@@ -127,6 +170,7 @@ bool guest_path_allowed(const fs::path& root, const std::string& rel, bool write
   if (real_rel.empty() || has_hidden_segment(real_rel)) return false;
   if (examples::inside(*at)) return false;
   // Reject symlinks anywhere along the requested path that point outside or to a hidden/package path.
+  const Packages declared = write ? declared_packages(root) : Packages{};
   std::error_code ec;
   fs::path walk = root;
   for (const auto& part : norm) {
@@ -134,10 +178,10 @@ bool guest_path_allowed(const fs::path& root, const std::string& rel, bool write
     if (fs::is_symlink(fs::symlink_status(walk, ec))) {
       const fs::path target = canonical_or_normal(walk).lexically_relative(base);
       if (target.empty() || has_hidden_segment(target)) return false;
-      if (write && in_packages(root, target)) return false;
+      if (write && in_packages(declared, target)) return false;
     }
   }
-  if (write && (in_packages(root, norm) || in_packages(root, real_rel))) return false;
+  if (write && (in_packages(declared, norm) || in_packages(declared, real_rel))) return false;
   return true;
 }
 

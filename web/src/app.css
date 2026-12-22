@@ -283,6 +283,10 @@ input.port-pill-name:focus { outline: 2px solid var(--focus); }
 .station-flowhead .start-glab { flex: 1; margin: 0; }
 .station-end { display: inline-flex; align-items: center; gap: 8px; }
 .station-page .start-none { margin: 4px 0 0; }
+/* a file row's warning (the kit's .file-warn, "x not found") never takes the room of the file's name: at most two fifths of
+   the row, the rest an ellipsis (its title has it whole). The name is cut to what is left of the row, so a long warning
+   would leave it "s…psf". */
+.file-row .file-warn { flex: 0 1 auto; max-width: 40%; }
 /* an example's window (paperboat#75): the kit's banner card at the bay's top, a gutter in like the page; its ring of
    ground a gutter wide (concentric with the bay) hides the page above, sliding up behind it */
 .bay > .example-banner, .bay > [data-help] > .example-banner { margin-bottom: var(--gutter); position: relative; z-index: 1; box-shadow: 0 0 0 var(--gutter) var(--surface-ground); }

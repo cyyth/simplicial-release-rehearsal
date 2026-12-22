@@ -380,6 +380,7 @@ test("a shared session shows the same page: Scratchpad's flows, the hub's packag
   const tmp = tempDir("page-shared");
   const sv = new Services();
   const { hub, digest } = makeHub(tmp, sv.env(tmp));
+  writeFlow(hub, "flows/lost.psf", { name: "a-station-nobody-has", version: "12.3.4" }, NOW - 60);
   const cli = hubCli(tmp, [{ id: hubId, name: HUB, path: hub }]);
   const gateway = "synthetic-gateway-token";
   const env = sv.env(tmp, cli, { PAPERBOAT_GATEWAY_TOKEN: gateway });
@@ -491,6 +492,31 @@ test("a shared session shows the same page: Scratchpad's flows, the hub's packag
       0,
       "a guest has no other hub",
     );
+    // the hub's Files lists a flow saved on the Scratchpad as a desktop does, with no warning; a flow whose station nobody
+    // has says so, and its warning leaves the file's name its room
+    await page.locator(".ws-well").click();
+    const files = page.locator(".hub-fly");
+    const fileRow = (name: string) => files.locator(".file-row").filter({ hasText: name });
+    await files.locator(".file-row").first().waitFor();
+    if ((await fileRow("sketch.psf").count()) === 0)
+      await files
+        .locator(".file-row")
+        .filter({ hasText: /^flows$/ })
+        .first()
+        .click();
+    await fileRow("sketch.psf").waitFor();
+    assert.equal(await fileRow("sketch.psf").locator(".file-warn").count(), 0, "the built-in Scratchpad is known");
+    await fileRow("lost.psf").locator(".file-warn").waitFor();
+    const shown = await fileRow("lost.psf")
+      .locator(".nm")
+      .evaluate((el) => ({ text: el.textContent?.trim(), width: el.getBoundingClientRect().width }));
+    assert.equal(shown.text, "lost.psf", "the name is not cut");
+    assert.ok(
+      shown.width >= "lost.psf".length * 6,
+      `and has the room of its letters (6 px each at least): ${shown.width}`,
+    );
+    await page.keyboard.press("Escape");
+    await files.waitFor({ state: "hidden" });
     // Files, the package, today's question, then the page for the package: its flows newest first
     await switchToPackageFromFiles(page, ".ws-well");
     const region = station(page, "tiny");

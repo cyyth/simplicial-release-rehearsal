@@ -34,7 +34,7 @@ export function wholePathIn(path: string, workspace: { root: string } | null): {
   const root = slashed(workspace.root);
   const file = slashed(path);
   const blind = /^[A-Za-z]:/.test(root); // a Windows drive: no telling its letters' case apart
-  if (!(blind ? file.toLowerCase() : file).startsWith((blind ? root.toLowerCase() : root) + "/")) return null;
+  if (!(blind ? file.toLowerCase() : file).startsWith(`${blind ? root.toLowerCase() : root}/`)) return null;
   const inside = file.slice(root.length + 1);
   return inside.split("/").some((part) => part === "" || part === "." || part === "..") ? null : { path: inside };
 }

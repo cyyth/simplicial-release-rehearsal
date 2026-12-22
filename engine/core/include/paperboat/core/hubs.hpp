@@ -88,7 +88,7 @@ Elsewhere elsewhere();
 // `station` {name, version?, sha256?, path?} (its header), its `parent` (the hub path of the .pst or folder it
 // resolves to; null when its station is found nowhere, absent when it is found outside the hub) and, when null,
 // `warn` ("pump-rig 0.1.0 not found"). `in_hub`: the hub's stations, hub-relative paths; `outside`: where else a
-// flow's station may be (an empty Elsewhere for a shared hub, which looks nowhere but in the hub).
+// flow's station may be (a shared hub looks nowhere but in the hub, and for the built-in Scratchpad).
 void annotate(nlohmann::json& rows, const std::filesystem::path& root, const std::vector<StationInfo>& in_hub,
               const Elsewhere& outside);
 

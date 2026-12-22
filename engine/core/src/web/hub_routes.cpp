@@ -206,7 +206,13 @@ ix::HttpResponsePtr hub_files(const Ask& a) {
                         station.at("sha256").get<std::string>(),
                         0,
                         {}});
-    hubs::annotate(visible, a.root, in_hub, hubs::Elsewhere{});
+    // Nothing else of this computer is looked at (no running host, no installed station), but the one station every
+    // window has: the built-in Scratchpad, which a flow saved on it names. In a shared hub a header with no name at all
+    // is the Scratchpad's too (the page reads it so: a flow a pre-fix session saved).
+    hubs::Elsewhere built_in;
+    built_in.installed.push_back({fs::path(), "scratchpad", "", "", 0, {}});
+    built_in.installed.push_back({fs::path(), "", "", "", 0, {}});
+    hubs::annotate(visible, a.root, in_hub, built_in);
     for (auto& entry : visible) {
       const std::string path = entry.value("path", "");
       if (entry.contains("station") || !path.ends_with(".pst")) continue;

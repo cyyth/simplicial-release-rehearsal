@@ -16,7 +16,7 @@ export const APP = "simplicial";
  *  the Flow, the Board, Variables, the run's notch, the notices over them), then the dialogs. `HELP.<name>` is what
  *  the page uses. */
 export const INTERFACE = [
-  { id: "simplicial.page.start", kind: "page", title: "Start" },
+  { id: "simplicial.page.start", kind: "page", title: "Start (the station, its flows, Open and Recent)" },
   { id: "simplicial.panel.pages", kind: "panel", title: "Pages (the rail: Station, Flow, Board)" },
   { id: "simplicial.panel.station", kind: "panel", title: "Station" },
   { id: "simplicial.panel.flow", kind: "panel", title: "Flow" },
@@ -37,6 +37,7 @@ export const INTERFACE = [
   { id: "simplicial.dialog.open", kind: "dialog", title: "Open a flow or a station" },
   { id: "simplicial.dialog.open-from-hub", kind: "dialog", title: "Open from the hub" },
   { id: "simplicial.dialog.save-to-hub", kind: "dialog", title: "Save as, in the hub" },
+  { id: "simplicial.dialog.import-flow", kind: "dialog", title: "Import a flow into the hub" },
   { id: "simplicial.dialog.open-subsystem", kind: "dialog", title: "Place or locate a subsystem file" },
   { id: "simplicial.dialog.find-station", kind: "dialog", title: "Find the station" },
   { id: "simplicial.dialog.connect-hub", kind: "dialog", title: "Connect to a hub" },

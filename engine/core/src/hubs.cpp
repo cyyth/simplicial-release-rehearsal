@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <fstream>
 #include <map>
 #include <regex>
@@ -238,11 +239,26 @@ Elsewhere elsewhere() {
   return out;
 }
 
-json entries(const fs::path& root, const Elsewhere& outside) {
-  json tree = files(root);
-  const auto in_hub = hub_stations(root, tree);
-  for (auto& e : tree) {
+namespace {
+
+// When `file` was last written, seconds since 1970 (what the page lists a station's flows newest first by); nothing
+// when it can't be read. The file clock has no fixed epoch before C++20: it is related to the system clock by now.
+std::optional<std::int64_t> written_at(const fs::path& file) {
+  std::error_code ec;
+  const auto at = fs::last_write_time(file, ec);
+  if (ec) return std::nullopt;
+  const auto system = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+      at - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+  return std::chrono::duration_cast<std::chrono::seconds>(system.time_since_epoch()).count();
+}
+
+}  // namespace
+
+void annotate(json& rows, const fs::path& root, const std::vector<StationInfo>& in_hub, const Elsewhere& outside) {
+  for (auto& e : rows) {
     const std::string p = e["path"];
+    if (e.value("kind", "") == "file")
+      if (const auto at = written_at(root / p)) e["mtime"] = *at;
     for (const auto& s : in_hub) {
       if (s.at.generic_string() == p) {
         e["station"] = {{"name", s.name}, {"version", s.version}};
@@ -262,6 +278,11 @@ json entries(const fs::path& root, const Elsewhere& outside) {
       e["parent"] = r["found"]["path"];
     }
   }
+}
+
+json entries(const fs::path& root, const Elsewhere& outside) {
+  json tree = files(root);
+  annotate(tree, root, hub_stations(root, tree), outside);
   return tree;
 }
 
@@ -403,6 +424,16 @@ json files(const fs::path& root) {
   json out = json::array();
   walk(root, root, "", out, case_blind(root));
   return out;
+}
+
+std::optional<std::string> path_in(const fs::path& root, const fs::path& file) {
+  std::error_code ec;
+  const fs::path base = fs::weakly_canonical(root, ec), at = fs::weakly_canonical(file, ec);
+  if (ec || !fs::is_regular_file(at, ec)) return std::nullopt;
+  const fs::path rel = at.lexically_relative(base);
+  if (rel.empty() || rel == "." || *rel.begin() == "..") return std::nullopt;
+  const std::string text = rel.generic_string();
+  return inside(root, text) ? std::optional<std::string>(text) : std::nullopt;
 }
 
 std::optional<fs::path> inside(const fs::path& root, const std::string& rel) {

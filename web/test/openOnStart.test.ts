@@ -1,7 +1,7 @@
 // The flow the window's address asks for (src/openOnStart.ts): when it opens, and the address after.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterOpen, openNow, startupTarget } from "../src/openOnStart.ts";
+import { afterOpen, namesWholePath, openNow, startupTarget } from "../src/openOnStart.ts";
 import { fromSearch } from "../src/stationLink.ts";
 
 const open = { path: "flows/cart.psf" };
@@ -47,4 +47,12 @@ test("package links start the station in the served folder or the explicitly nam
   assert.deepEqual(target("?open=h_demo%3ACart.pst"), { station: { hub: "h_demo", path: "Cart.pst" } });
   assert.deepEqual(target("?open=Cart.pst.psf"), { flow: { folder: "/demo", path: "Cart.pst.psf" } });
   assert.throws(() => startupTarget({ path: "Cart.pst" }, null), /no folder open/);
+});
+
+test("a file named by its whole path, in no hub, makes its folder the workspace; a path in a hub or folder does not", () => {
+  assert.equal(namesWholePath({ path: "/home/ada/lab/MotorMSD.pst" }), true);
+  assert.equal(namesWholePath({ path: "~/lab/MotorMSD.pst" }), true);
+  assert.equal(namesWholePath({ path: "C:\\lab\\MotorMSD.pst" }), true);
+  assert.equal(namesWholePath({ path: "stations/MotorMSD.pst" }), false);
+  assert.equal(namesWholePath({ hub: "furuta", path: "/stations/MotorMSD.pst" }), false, "a hub's own path is its own");
 });

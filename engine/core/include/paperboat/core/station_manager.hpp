@@ -270,7 +270,7 @@ class StationManager {
 
   // Web application management
   static bool start_app(int port = 30471, const std::string& host = "127.0.0.1", bool daemon = false,
-                        const std::filesystem::path& folder = {});
+                        const std::filesystem::path& folder = {}, const std::filesystem::path& open = {});
   static bool stop_app(int port = 30471);
   static bool restart_app(int port = 30471, const std::string& host = "127.0.0.1");
   static bool build_app();

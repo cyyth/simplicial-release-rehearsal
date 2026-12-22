@@ -142,7 +142,7 @@ Stations:
 
 Paperboat Web UI:
   web start|stop|restart     The same as start, stop and restart without a target
-                             (web start --folder <path>: the page starts in that folder)
+                             (web start --folder <path>: the page starts in that folder; --open <file.pst>: and on that station's page)
   web build                  Run the production frontend build
   (start --daemon and web start --daemon keep it in the background; stop ends it)
 
@@ -1028,13 +1028,15 @@ int cmd_web(const std::vector<std::string_view>& args) {
   int port = 30471;
   std::string host = "127.0.0.1";
   bool daemon = false;
-  fs::path folder;
+  fs::path folder, open;
 
   for (std::size_t i = 1; i < args.size(); ++i) {
     if (args[i] == "--port" && i + 1 < args.size()) {
       if (!take_port(args[++i], port)) return 1;
     } else if (args[i] == "--folder" && i + 1 < args.size()) {
       folder = std::string(args[++i]);
+    } else if (args[i] == "--open" && i + 1 < args.size()) {
+      open = std::string(args[++i]);
     } else if (args[i] == "--host" && i + 1 < args.size()) {
       host = std::string(args[++i]);
     } else if (args[i] == "--daemon") {
@@ -1044,7 +1046,8 @@ int cmd_web(const std::vector<std::string_view>& args) {
 
   if (sub == "start") {
     start_scratchpad();
-    return core::StationManager::start_app(port, host, daemon, folder) ? 0 : 1;
+    if (!open.empty() && folder.empty()) folder = fs::absolute(open).parent_path();  // the file's own folder
+    return core::StationManager::start_app(port, host, daemon, folder, open) ? 0 : 1;
   } else if (sub == "stop") {
     return core::StationManager::stop_app(port) ? 0 : 1;
   } else if (sub == "restart") {

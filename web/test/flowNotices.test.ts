@@ -43,7 +43,7 @@ test("E5 and a .pst: Switch, New window, Cancel", () => {
   );
   assert.match(
     openStationNotice({ name: "cart" }, "x.pst", "pendulum", { switch: none, newWindow: none }).text[0],
-    /Switch it to cart \(a new flow on its starter\)/,
+    /Switch it to cart to see its page/,
   );
 });
 

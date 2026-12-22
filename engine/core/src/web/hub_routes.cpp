@@ -196,13 +196,23 @@ ix::HttpResponsePtr hub_files(const Ask& a) {
         station_by_path[path] = {{"name", station.name}, {"version", station.version}, {"sha256", station.sha256}};
       }
     }
+    // The same rows a desktop listing has (hubs::annotate): each file's modification time, and for a flow its header
+    // and the package it resolves to. A shared hub looks nowhere but in its own visible packages.
+    std::vector<hubs::StationInfo> in_hub;
+    for (const auto& [path, station] : station_by_path)
+      in_hub.push_back({fs::path(path),
+                        station.at("name").get<std::string>(),
+                        station.at("version").get<std::string>(),
+                        station.at("sha256").get<std::string>(),
+                        0,
+                        {}});
+    hubs::annotate(visible, a.root, in_hub, hubs::Elsewhere{});
     for (auto& entry : visible) {
       const std::string path = entry.value("path", "");
-      if (auto station = station_by_path.find(path); station != station_by_path.end())
-        entry["station"] = station->second;
-      else if (auto warning = station_warnings.find(path); warning != station_warnings.end())
+      if (entry.contains("station") || !path.ends_with(".pst")) continue;
+      if (auto warning = station_warnings.find(path); warning != station_warnings.end())
         entry["warn"] = warning->second;
-      else if (entry.value("kind", "") == "file" && path.ends_with(".pst"))
+      else if (entry.value("kind", "") == "file")
         entry["warn"] = "Station package metadata couldn't be read within the shared listing limit.";
     }
     return respond(200, "application/json", visible.dump());
@@ -262,12 +272,7 @@ ix::HttpResponsePtr hub_open(const Ask& a) {
   } else if (auto refused = page_of(a, app, url)) {
     return refused;
   }
-  std::string open;  // the path, percent-encoded but for what a path keeps
-  for (const char ch : at->lexically_relative(fs::weakly_canonical(a.root, ec)).generic_string()) {
-    const auto c = static_cast<unsigned char>(ch);
-    if (std::isalnum(c) || std::strchr("-._~/", c)) open += static_cast<char>(c);
-    else open += "%" + std::string(1, "0123456789ABCDEF"[c >> 4]) + "0123456789ABCDEF"[c & 15];
-  }
+  const std::string open = percent_encoded(at->lexically_relative(fs::weakly_canonical(a.root, ec)).generic_string());
   return respond(200, "application/json", json{{"url", url + "?open=" + open}}.dump());
 }
 

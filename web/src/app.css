@@ -267,6 +267,22 @@ input.port-pill-name:focus { outline: 2px solid var(--focus); }
 /* the one file workflow: the Start page in the bay's card while no file is open; the Flow's head names the file (no
    document field in the bar's centre); the picker's preview of a flow or a station */
 .bay > .start-card { flex: 1; min-height: 0; display: flex; }
+/* The station page (StationPage.tsx), on the kit's Start classes: the station, its two keys, what it provides, Start's own keys; the flows and the recent lists at the right */
+.station-page h2 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.station-where { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 14px; min-width: 0; font: var(--size-sm) var(--font-sans); }
+.station-where.mono { align-items: center; font: var(--size-2xs) var(--font-mono); }
+.station-where > span { min-width: 0; }
+.station-where.mono > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.station-where .pb-icon { flex: none; }
+.station-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 14px -6px; }
+.station-provides { margin-top: 28px; }
+.station-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+.station-open { margin-top: 24px; }
+.station-open .station-keys { margin-bottom: 0; }
+.station-flowhead { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
+.station-flowhead .start-glab { flex: 1; margin: 0; }
+.station-end { display: inline-flex; align-items: center; gap: 8px; }
+.station-page .start-none { margin: 4px 0 0; }
 /* an example's window (paperboat#75): the kit's banner card at the bay's top, a gutter in like the page; its ring of
    ground a gutter wide (concentric with the bay) hides the page above, sliding up behind it */
 .bay > .example-banner, .bay > [data-help] > .example-banner { margin-bottom: var(--gutter); position: relative; z-index: 1; box-shadow: 0 0 0 var(--gutter) var(--surface-ground); }

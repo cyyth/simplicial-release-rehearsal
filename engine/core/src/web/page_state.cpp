@@ -47,7 +47,7 @@ fs::path root_of(const std::string& cli, const std::string& uri) {
 
 std::mutex workspace_lock;
 
-json current_workspace = nullptr;  // {kind, root, name, hub?} or null: the Start page
+json current_workspace = nullptr;  // {kind, root, name, hub?} or null: no folder or hub open
 
 // The paperboat CLI (Malachite adds `hub`), or $PAPERBOAT_BIN (the platform's name for it; a stand-in in tests).
 std::string paperboat_cli() {
@@ -61,7 +61,7 @@ fs::path canonical_or_normal(const fs::path& p) {
   return ec ? p.lexically_normal() : c;
 }
 
-// The folder or hub this window has open (the page's workspace), as its real path; empty on the Start page.
+// The folder or hub this window has open (the page's workspace), as its real path; empty with none open.
 fs::path opened_root() {
   std::lock_guard lock(workspace_lock);
   const std::string root = current_workspace.is_object() ? current_workspace.value("root", "") : "";

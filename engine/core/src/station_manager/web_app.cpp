@@ -6,7 +6,8 @@ namespace paperboat::core {
 
 using namespace station_manager_detail;
 
-bool StationManager::start_app(int port, const std::string& host, bool daemon, const fs::path& folder) {
+bool StationManager::start_app(int port, const std::string& host, bool daemon, const fs::path& folder,
+                               const fs::path& open) {
   const fs::path root = toolkit::find_repo_root();
   // An installed paperboat (.tar.gz, .zip) has no checkout to run `npm run dev`
   // in: it serves the web app built into share/paperboat/web itself.
@@ -27,13 +28,14 @@ bool StationManager::start_app(int port, const std::string& host, bool daemon, c
       const fs::path log_path = platform::runtime_dir() / "paperboat-web.log";
       std::vector<std::string> argv = {exe.string(), "web", "start", "--port", std::to_string(port), "--host", host};
       if (!folder.empty()) argv.insert(argv.end(), {"--folder", folder.string()});
+      if (!open.empty()) argv.insert(argv.end(), {"--open", open.string()});
       const int pid = ProcessRunner::run_detached(argv, web, {}, log_path);
       if (pid <= 0) return false;
       std::cout << "Web app on http://localhost:" << port << "/ in the background (PID " << pid << ", log: " << log_path
                 << ")\n";
       return true;
     }
-    return serve_files(web, port, host, folder) == 0;
+    return serve_files(web, port, host, folder, open) == 0;
   }
 
   if (!free_port(port, 2000)) {

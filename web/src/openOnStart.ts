@@ -1,10 +1,13 @@
-// ?open=<hub>:<path> starts a .pst with its starter graph or opens a flow on its station.
-// A bare path uses the served workspace. Flow links survive a station switch.
+// ?open=<hub>:<path> shows a .pst's station page or opens a flow on its station.
+// A bare path uses the served workspace; a whole path (the file manager's, with no folder open) makes its folder or hub
+// the workspace first. Flow links survive a station switch.
+import { isAbsolute } from "@paperboatlab/ui/workspace";
 import { useEffect, useRef } from "react";
 import {
   findStation,
   getWorkspace,
   readFlow,
+  setWorkspace,
   rootOf,
   type OpenedFile,
   type Place,
@@ -14,6 +17,9 @@ import {
 import type { MessageId, Values } from "./messages.ts";
 import type { StationFlow, StationFlow0 } from "./protocol.ts";
 import { toSearch, type Opening } from "./stationLink.ts";
+
+/** A file in no hub, named by its whole path: the server makes its folder (or the hub that holds it) the workspace. */
+export const namesWholePath = (o: NonNullable<Opening["open"]>) => !o.hub && isAbsolute(o.path);
 
 export function startupTarget(o: NonNullable<Opening["open"]>, workspace: Parameters<typeof rootOf>[0]) {
   const root = o.hub ? { hub: o.hub } : rootOf(workspace);
@@ -72,9 +78,14 @@ export function useOpenOnStart(
     opening.current = true;
     void (async () => {
       try {
-        const served = await getWorkspace();
+        let served = await getWorkspace();
+        let target = o;
+        if (namesWholePath(o)) {
+          served = await setWorkspace({ file: o.path });
+          if (served.path !== undefined) target = { path: served.path };
+        }
         setWs(served.workspace);
-        const { station, flow } = startupTarget(o, served.workspace);
+        const { station, flow } = startupTarget(target, served.workspace);
         if (station) {
           if (await switchTo(station, null)) return;
         } else {

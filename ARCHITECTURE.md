@@ -107,7 +107,7 @@ folder per block with its C++ and, for a monitor, a `web/` part that draws its i
 
 | Module | Owns |
 | --- | --- |
-| `App.tsx` | The window: the bar, the Station, Flow and Board pages, the Variables card, dialogs, and the one-file workflow (open, save, the Start page) |
+| `App.tsx` | The window: the bar, the Station, Flow and Board pages, the Variables card, dialogs, and the one-file workflow (open, save, the station page) |
 | `Bar.tsx` | The window's bar: the lockup, the menus, the workspace well, the view mode, the Console key, Notifications, the Panels key, folded by the kit's `useBarFit` when out of room |
 | `searchItems.ts` | Ctrl K's items: the commands, blocks, stations and variables it lists, in order (pure, tested) |
 | `engine.ts` | The one WebSocket to the engine and the reducer over every server message (`useEngine`) |
@@ -143,6 +143,7 @@ folder per block with its C++ and, for a monitor, a `web/` part that draws its i
 | `fileNeeds.tsx` | `useFileNeeds`: what a subsystem file on the canvas needs and you haven't, as the kit's NeedsNotice at the top of the bay (rows from `needs.ts`), its installs, and the station restarted after them |
 | `AboutWindow.tsx` | Help › About Simplicial: this build, the station it works on, and the engine's libraries it credits |
 | `SettingsWindow.tsx`, `Toolkits.tsx`, `StationPicker.tsx`, `stations.ts` | Settings, the Toolkits window, choosing a station |
+| `StationPage.tsx`, `stationPage.ts`, `importFlow.ts` | The station page, the window's start area once a station runs: the station, Choose a station…, Open .pst…, New blank flow, what it provides, the flows of the open folder or hub on it newest first (`stationPage.ts`), Start's keys and recent lists, and Import a flow… (`importFlow.ts`: what the picked file is, whether its station is in the hub; pure, tested) |
 | `docs.ts`, `messages.ts`, `news.ts` | Help ids for F1, the message catalogue (the page's toasts and the engine's errors), toasts |
 
 The logic that needs no React lives in its own `.ts` files and is tested in `web/test/` (`npm test`). The end-to-end

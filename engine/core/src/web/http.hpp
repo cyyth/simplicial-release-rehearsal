@@ -24,6 +24,8 @@ std::string content_type(const fs::path& file);
 ix::HttpResponsePtr respond(int status, const std::string& type, std::string body);
 ix::HttpResponsePtr refuse(int status, const Said& said);
 std::string decode(const std::string& uri);
+// `text` percent-encoded but for what a path keeps (letters, digits, - . _ ~ /): a path in a URL.
+std::string percent_encoded(const std::string& text);
 std::string query(const std::string& uri, const std::string& name);
 std::string header_value(const ix::WebSocketHttpHeaders& headers, std::string_view name);
 bool constant_time_eq(std::string_view a, std::string_view b);

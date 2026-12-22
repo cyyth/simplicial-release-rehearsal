@@ -10,6 +10,7 @@
 //   the result. Wires may carry lists, tables and text. Given a cache, a run reuses the
 //   outputs of blocks that nothing changed for since the last run (cache.hpp).
 
+#include <filesystem>
 #include <functional>
 #include <cstdint>
 #include <memory>
@@ -66,10 +67,11 @@ struct SeriesInput {
   toolkit::SeriesData samples;
 };
 
-// Metadata for an external input a host actually read for a run. `path` is safe and relative to the source folder;
-// `sha256` is the canonical `sha256:<64 lowercase hex digits>` spelling of the bytes the host consumed.
+// Metadata for an external input a host actually read for a run. `file` is its absolute path: the results name it as
+// they name their other sources. `sha256` is the canonical `sha256:<64 lowercase hex digits>` spelling of the bytes
+// the host consumed.
 struct RunDataSource {
-  std::string path;
+  std::filesystem::path file;
   std::uint64_t bytes = 0;
   std::string sha256;
 };

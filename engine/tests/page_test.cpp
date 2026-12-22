@@ -149,9 +149,9 @@ TEST_CASE("interactive and headless Page runs persist host-reported data sources
   } scoped_home;
   const auto& home = scoped_home.path;
 
-  const auto source = [](std::string path, const std::string& bytes) {
+  const auto source = [&](const std::string& name, const std::string& bytes) {
     return core::RunDataSource{
-        .path = std::move(path), .bytes = bytes.size(), .sha256 = "sha256:" + pbr::sha256_hex(bytes)};
+        .file = home / name, .bytes = bytes.size(), .sha256 = "sha256:" + pbr::sha256_hex(bytes)};
   };
   const auto result_for = [&](const std::string& path) {
     const auto spool = home / "cache" / "simplicial" / "runs";
@@ -166,8 +166,12 @@ TEST_CASE("interactive and headless Page runs persist host-reported data sources
     return std::filesystem::path();
   };
 
+  const auto hub = home / "hub";
+  std::filesystem::create_directories(hub / ".paperboat");
+  std::ofstream(hub / ".paperboat" / "hub.toml") << "";
+
   Asked interactive;
-  interactive.run_sources = {source("interactive/series.pbr", "interactive bytes")};
+  interactive.run_sources = {source("hub/data/interactive.pbr", "interactive bytes")};
   std::vector<json> sent;
   std::mutex mutex;
   std::condition_variable got;
@@ -177,23 +181,26 @@ TEST_CASE("interactive and headless Page runs persist host-reported data sources
       receive(sent, text);
       got.notify_all();
     });
-    session.on_message(json({{"type", "graph.run"}, {"graph", {{"nodes", json::array()}}}}).dump());
+    session.on_message(json({{"type", "graph.run"},
+                             {"graph", {{"nodes", json::array()}}},
+                             {"flow_file", (hub / "flows" / "a.psf").string()}})
+                           .dump());
     std::unique_lock lock(mutex);
     REQUIRE(got.wait_for(lock, std::chrono::seconds(10), [&] {
       return std::ranges::any_of(sent, [](const json& message) { return message.value("type", "") == "run.finished"; });
     }));
   }
-  const auto interactive_result = result_for("interactive/series.pbr");
+  const auto interactive_result = result_for("data/interactive.pbr");  // from the saved flow's hub
   REQUIRE_FALSE(interactive_result.empty());
   const auto interactive_file = pbr::Results::open(interactive_result);
   CHECK(interactive_file.manifest().at("results").at("run").at("status").as_string() == "finished");
 
   Asked headless;
-  headless.run_sources = {source("headless/series.pbr", "headless bytes")};
+  headless.run_sources = {source("headless.pbr", "headless bytes")};
   CannedPage page(headless);
   std::ostringstream out;
   CHECK(core::run_starter(page, out) == "done");
-  const auto headless_result = result_for("headless/series.pbr");
+  const auto headless_result = result_for("headless.pbr");
   REQUIRE_FALSE(headless_result.empty());
   const auto headless_file = pbr::Results::open(headless_result);
   CHECK(headless_file.manifest().at("results").at("run").at("status").as_string() == "finished");

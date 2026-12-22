@@ -479,6 +479,8 @@ void Session::State::Messages::graph_run(const json& msg) {
     } catch (...) {
       // its results are still worth keeping without the toolkits
     }
+    if (const json graph = s.graph_with_flow_folder(msg); graph.is_object() && graph.contains("flow_dir"))
+      start.flow_dir = graph.value("flow_dir", "");
     run_results = std::make_shared<RunResults>(std::move(start));
   } catch (const std::exception& err) {
     s.log("warn", std::string("this run's results are not kept: ") + err.what());

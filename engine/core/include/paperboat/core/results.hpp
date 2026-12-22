@@ -43,6 +43,7 @@ struct ResultsStart {
   std::string engine = {};                 // the station's name (hello's engine)
   std::filesystem::path station_dir = {};  // its folder (the descriptor's); "": none known
   std::filesystem::path flow = {};         // the .psf it came from; "": none (a flow from the page)
+  std::filesystem::path flow_dir = {};     // a flow from the page: its saved file's folder, its data named from it
   json graph = json::object();        // the flow, as graph.run gives it
   json station = nullptr;             // the station's objects
   json variables = json::array();     // the variables it runs with
@@ -67,8 +68,7 @@ class RunResults {
 
   Records records();  // the run's samples
   void add(const json& message);  // a message of the run's; run.finished ends the results
-  void add_source(
-      const RunDataSource& source);  // safe path, byte count and hash supplied by the host from consumed bytes
+  void add_source(const RunDataSource& source);  // the file, byte count and hash of the bytes the host consumed
   void live_input();  // something live fed the run (a key, a tuned or live variable): not guaranteed
 
   bool finished() const;

@@ -231,21 +231,6 @@ std::string source_path(const fs::path& file, const fs::path& base) {
   return rel.generic_string();
 }
 
-bool safe_data_source_path(std::string_view path) {
-  if (path.empty() || path.front() == '/' || path.find_first_of("\\:") != std::string_view::npos ||
-      path.find('\0') != std::string_view::npos)
-    return false;
-  std::size_t at = 0;
-  while (at < path.size()) {
-    const std::size_t end = path.find('/', at);
-    const std::string_view part = path.substr(at, end == std::string_view::npos ? path.size() - at : end - at);
-    if (part.empty() || part == "." || part == "..") return false;
-    if (end == std::string_view::npos) break;
-    at = end + 1;
-  }
-  return true;
-}
-
 bool canonical_sha256(std::string_view hash) {
   return hash.size() == 71 && hash.starts_with("sha256:") && std::all_of(hash.begin() + 7, hash.end(), [](char c) {
            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -454,12 +439,22 @@ struct RunResults::State {
     return list;
   }
 
+  // What the sources' paths are relative to: the folder the results go to, else the flow's hub or folder
+  fs::path source_base() const {
+    if (!start.target.empty()) return start.target.parent_path();
+    return start.flow.empty() ? fs::path() : hub_or_folder(fs::absolute(start.flow).parent_path());
+  }
+
+  // A data source's: a run from the page has no flow file among its sources, only the saved flow's folder
+  fs::path data_base() const {
+    const fs::path base = source_base();
+    return base.empty() && !start.flow_dir.empty() ? hub_or_folder(start.flow_dir) : base;
+  }
+
   // sources/: the flow file, the station's text files (its module by its hash only); the run as given in
   // extensions/simplicial/run.json
   void sources() {
-    const fs::path base = !start.target.empty() ? start.target.parent_path()
-                          : !start.flow.empty() ? hub_or_folder(fs::absolute(start.flow).parent_path())
-                                                : fs::path();
+    const fs::path base = source_base();
     std::error_code ec;
     if (!start.flow.empty() && fs::is_regular_file(start.flow, ec)) {
       const std::string path = source_path(start.flow, base);
@@ -507,24 +502,25 @@ struct RunResults::State {
     w->add("extensions/simplicial/run.json", run.dump(2) + "\n", "application/json", "extension");
   }
 
-  // An updated host reports what it actually read. Keep only the safe path and exact content metadata: looking at the
-  // file again here could record bytes different from the ones the module consumed.
+  // An updated host reports what it actually read. Keep its name and exact content metadata: looking at the file again
+  // here could record bytes different from the ones the module consumed.
   void data_source(const RunDataSource& source) {
-    if (!safe_data_source_path(source.path)) throw std::invalid_argument("data source path must be safe and relative");
+    if (!source.file.is_absolute()) throw std::invalid_argument("data source file must be an absolute path");
     if (source.bytes > static_cast<std::uint64_t>(INT64_MAX))
       throw std::invalid_argument("data source byte count is too large");
     if (!canonical_sha256(source.sha256))
       throw std::invalid_argument("data source hash must be sha256 followed by 64 lowercase hex digits");
+    const std::string path = source_path(source.file, data_base());
     pbr::Value& list = w->manifest().get_or_add("source", pbr::Value::array());
     for (const auto& entry : list.items()) {
       const auto* bytes = entry.find("bytes");
-      if (entry.string_or("path") == source.path && entry.string_or("role") == "data" &&
+      if (entry.string_or("path") == path && entry.string_or("role") == "data" &&
           entry.string_or("sha256") == source.sha256 && bytes && bytes->is_integer() &&
           bytes->as_int() == static_cast<std::int64_t>(source.bytes))
         return;
     }
     pbr::Value entry;
-    entry.set("path", source.path);
+    entry.set("path", path);
     entry.set("role", "data");
     entry.set("bytes", static_cast<std::int64_t>(source.bytes));
     entry.set("sha256", source.sha256);

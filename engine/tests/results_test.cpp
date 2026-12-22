@@ -132,7 +132,7 @@ TEST_CASE("host-reported input metadata is kept from the bytes used by each run"
   const fs::path changed_file = dir / "inputs" / "series.pbr";
   write(changed_file, consumed);
   const core::RunDataSource first_source{
-      .path = "inputs/series.pbr", .bytes = consumed.size(), .sha256 = "sha256:" + pbr::sha256_hex(consumed)};
+      .file = changed_file, .bytes = consumed.size(), .sha256 = "sha256:" + pbr::sha256_hex(consumed)};
   fs::remove(changed_file);  // the source may change after the host reads it
 
   {
@@ -163,14 +163,16 @@ TEST_CASE("host-reported input metadata is kept from the bytes used by each run"
     core::RunResults second({.run = "run-2", .engine = "rig", .target = second_target, .spool = spool});
     const core::LiveRun context{.report_source = [&](const core::RunDataSource& source) { second.add_source(source); }};
     context.report_source(
-        {.path = "inputs/next.pbr", .bytes = next_bytes.size(), .sha256 = "sha256:" + pbr::sha256_hex(next_bytes)});
+        {.file = dir.parent_path() / "elsewhere" / "next.pbr",  // outside the results' folder: its name only
+         .bytes = next_bytes.size(),
+         .sha256 = "sha256:" + pbr::sha256_hex(next_bytes)});
     second.add({{"type", "run.finished"}, {"run", "run-2"}, {"status", "cancelled"}});
     REQUIRE(second.error().empty());
     REQUIRE(second.finished());
   }
   const auto cancelled = pbr::Results::open(second_target);
   CHECK(cancelled.manifest().at("results").at("run").at("status").as_string() == "stopped");
-  REQUIRE(data_source(cancelled, "inputs/next.pbr"));
+  REQUIRE(data_source(cancelled, "next.pbr"));
   CHECK_FALSE(data_source(cancelled, "inputs/series.pbr"));  // a consecutive run has its own source list
   CHECK(data_source(failed, "inputs/series.pbr")->at("sha256").as_string() == first_source.sha256);
   fs::remove_all(dir);

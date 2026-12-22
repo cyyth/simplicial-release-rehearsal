@@ -112,9 +112,9 @@ jobs:
       # Malachite's docs action on a build of Malachite at a pinned commit
       - run: npm run docs:toolkits -- "$RUNNER_TEMP/toolkits" --engine engine/build/tools/paperboat-catalog
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with: { repository: paperboatlab/malachite, ref: 79eafe3aacfaf9c55b282000b8d51f6480d0c5ef, path: .malachite-build }
+        with: { repository: paperboatlab/malachite, ref: 5f179b068ec7a0fff72c6d076af111bbb42ad9d1, path: .malachite-build }  # v0.14.0
       - run: cd .malachite-build && npm ci && npm run build
-      - uses: paperboatlab/malachite/.github/actions/hub-site@79eafe3aacfaf9c55b282000b8d51f6480d0c5ef
+      - uses: paperboatlab/malachite/.github/actions/hub-site@5f179b068ec7a0fff72c6d076af111bbb42ad9d1  # v0.14.0
         with:
           malachite: .malachite-build
           hub: ${{ runner.temp }}/toolkits
@@ -301,9 +301,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - id: hub
-        uses: paperboatlab/malachite/.github/actions/hub-site@0ed6a347bd8d36c4837d387c4348a5a1a0a107df  # v0.8.1
+        uses: paperboatlab/malachite/.github/actions/hub-site@5f179b068ec7a0fff72c6d076af111bbb42ad9d1  # v0.14.0
         with:
-          malachite: v0.8.1  # with the action's tag above: a bump changes both
+          malachite: v0.14.0  # with the action's tag above: a bump changes both
           hub: docs
           check: true
           artifact: docs

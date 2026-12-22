@@ -1,0 +1,28 @@
+# Temporary, on the rehearsal fork alone: a branch's engine built as release.yml's macos-arm builds it, with its tests.
+name: macos-check
+on:
+  push:
+    branches: ['check/**']
+permissions:
+  contents: read
+jobs:
+  macos-arm:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CMAKE_OSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with: { node-version: 22 }
+      - run: npm ci && npm run build
+      - run: brew install ninja
+      - run: |
+          cmake -S engine -B engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPAPERBOAT_BUILD_TESTS=ON \
+            -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER -DPAPERBOAT_WASMTIME="$(scripts/wasmtime.sh)"
+          cmake --build engine/build
+      - name: The guest and Save results tests
+        run: scripts/sandbox.sh -- engine/build/tests/paperboat_tests "a guest*,of guests*,what a shared hub*,Save results*,with no folder*,a shared hub*"
+      - name: Every engine test
+        if: ${{ !cancelled() }}
+        run: scripts/test.sh -j3

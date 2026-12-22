@@ -64,7 +64,7 @@ const toolkits: Toolkit[] = packages.map((name) => ({
 const hub = toolkitHub(toolkits, { title: o.title, themes: kitThemes() });
 
 // <out>: new, empty, or ours (its hub.toml says h_toolkits), emptied first
-const mine = path.join(out, ".malachite/hub.toml");
+const mine = path.join(out, ".paperboat/hub.toml");
 if (fs.existsSync(out) && fs.readdirSync(out).length) {
   if (!fs.existsSync(mine) || !/^id = "h_toolkits"$/m.test(fs.readFileSync(mine, "utf8")))
     throw new Error(`${out}: not empty, and not a toolkits hub this wrote; give a new or empty folder`);

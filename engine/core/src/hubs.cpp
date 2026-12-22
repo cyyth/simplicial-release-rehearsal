@@ -54,7 +54,7 @@ bool case_blind(const fs::path& dir) {
   return false;
 }
 
-/** Left out of a hub: a dot entry (`.malachite`, `..`) and node_modules, in any case on a disk that is `blind` to it. */
+/** Left out of a hub: a dot entry (`.paperboat`, `..`) and node_modules, in any case on a disk that is `blind` to it. */
 bool hidden(const std::string& name, bool blind) {
   if (name.empty() || name[0] == '.') return true;
   if (!blind) return name == "node_modules";
@@ -443,7 +443,7 @@ std::optional<fs::path> inside(const fs::path& root, const std::string& rel) {
   if (ec) return std::nullopt;
   const bool blind = case_blind(base);
   for (const auto& part : fs::path(rel)) {
-    if (hidden(part.string(), blind)) return std::nullopt;  // `..`, `.malachite`, node_modules and the like
+    if (hidden(part.string(), blind)) return std::nullopt;  // `..`, `.paperboat`, node_modules and the like
   }
   const fs::path file = fs::weakly_canonical(base / rel, ec);  // a link out of the hub resolves outside it
   const auto in = file.lexically_relative(base);

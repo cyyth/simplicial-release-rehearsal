@@ -62,7 +62,12 @@ export type ServedHub = {
   name: string;
   place?: string;
   path: string;
+  /** The folder can't be used as a hub; with `notHub` or `problem` it is there (as `paperboat hub list --json` says). */
   missing?: boolean;
+  /** The folder is there and has no `.paperboat/hub.toml`. */
+  notHub?: boolean;
+  /** The hub's `hub.toml` can't be read: why. */
+  problem?: string;
   conflicts?: number;
   psf?: number;
   pst?: number;
@@ -83,6 +88,8 @@ export const toHub = (h: ServedHub): Hub => ({
   path: h.path,
   place: h.place && h.place in PLACE_NAMES ? (h.place as HubPlace) : "local",
   ...(h.missing ? { missing: true } : { holds: holds(h.psf, h.pst) }),
+  ...(h.notHub ? { notHub: true } : {}),
+  ...(h.problem ? { problem: h.problem } : {}),
   ...(h.conflicts ? { conflicts: h.conflicts } : {}),
 });
 

@@ -31,7 +31,7 @@ TEST_CASE("a hub's tree: folders first, no dot entries or node_modules") {
   write(root / "b.psf");
   write(root / "a" / "x.pst");
   write(root / "a" / "notes.md");
-  write(root / ".malachite" / "hub.toml");
+  write(root / ".paperboat" / "hub.toml");
   write(root / "node_modules" / "k.psf");
   const auto got = hubs::files(root);
   REQUIRE(got == nlohmann::json::parse(R"([
@@ -77,7 +77,7 @@ TEST_CASE("a hub's tree lists a linked file that stays in it, not one that point
   fs::remove_all(base);
 }
 
-TEST_CASE("a path in a hub stays in it and out of .malachite") {
+TEST_CASE("a path in a hub stays in it and out of .paperboat") {
   const fs::path root = fs::temp_directory_path() / "pb_hubs_inside";
   fs::remove_all(root);
   write(root / "flows" / "a.psf");
@@ -87,7 +87,7 @@ TEST_CASE("a path in a hub stays in it and out of .malachite") {
   CHECK_FALSE(hubs::inside(root, "../a.psf"));
   CHECK_FALSE(hubs::inside(root, "flows/../../a.psf"));
   CHECK_FALSE(hubs::inside(root, "/etc/passwd"));
-  CHECK_FALSE(hubs::inside(root, ".malachite/hub.toml"));
+  CHECK_FALSE(hubs::inside(root, ".paperboat/hub.toml"));
   fs::create_directory_symlink(fs::temp_directory_path(), root / "out");
   CHECK_FALSE(hubs::inside(root, "out/a.psf"));  // a link out of the hub
   fs::remove_all(root);

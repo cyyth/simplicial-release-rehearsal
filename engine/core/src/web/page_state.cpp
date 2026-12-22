@@ -111,7 +111,7 @@ void named_paths(const toml::node& node, std::vector<std::string>& out, bool nam
 }
 
 // hub.toml, the hub's own settings (and which packages are its own: `[packages]`).
-fs::path hub_toml(const fs::path& root) { return root / ".malachite" / "hub.toml"; }
+fs::path hub_toml(const fs::path& root) { return root / ".paperboat" / "hub.toml"; }
 
 Packages declared_packages(const fs::path& root) {
   Packages found;

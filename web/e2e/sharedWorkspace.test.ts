@@ -21,8 +21,8 @@ test("a shared scratchpad joins the saved flow, shows peers and saves the Board"
     id = crypto.randomUUID();
   const home = process.env.PAPERBOAT_HOME!;
   const codes = await import(pathToFileURL(path.join(home, "apps/malachite/server/shareCode.ts")).href);
-  fs.mkdirSync(path.join(root, ".malachite"));
-  fs.writeFileSync(path.join(root, ".malachite/hub.toml"), `schema = 3\nid = "${id}"\nname = "Lab"\n`);
+  fs.mkdirSync(path.join(root, ".paperboat"));
+  fs.writeFileSync(path.join(root, ".paperboat/hub.toml"), `schema = 3\nid = "${id}"\nname = "Lab"\n`);
   const registry = path.join(home, "hubs.toml");
   const entry = `\n[[hub]]\nid = "${id}"\npath = ${JSON.stringify(root)}\nplace = "local"\n`;
   fs.appendFileSync(registry, entry);

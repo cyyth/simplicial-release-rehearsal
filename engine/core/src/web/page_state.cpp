@@ -90,8 +90,8 @@ bool under_dir(const std::string& rel_low, const std::string& dir_low) {
 bool in_packages(const fs::path& root, const fs::path& rel) {
   const std::string rel_low = lower_ascii(rel.generic_string());
   if (under_dir(rel_low, "packages")) return true;
-  // Also protect custom package paths declared in .malachite/hub.toml.
-  std::ifstream in(root / ".malachite" / "hub.toml", std::ios::binary);
+  // Also protect custom package paths declared in .paperboat/hub.toml.
+  std::ifstream in(root / ".paperboat" / "hub.toml", std::ios::binary);
   if (!in) return false;
   std::string line;
   while (std::getline(in, line)) {

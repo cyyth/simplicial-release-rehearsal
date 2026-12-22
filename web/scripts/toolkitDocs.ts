@@ -236,8 +236,8 @@ function toolkitIndex(t: Toolkit): string {
  *  block can't be drawn as its catalog says. */
 export function toolkitHub(toolkits: Toolkit[], o: { title: string; themes: Theme[] }): Hub {
   const hub: Hub = new Map();
-  hub.set(".malachite/hub.toml", `id = "h_toolkits"\nname = ${JSON.stringify(o.title)}\nschema = 3\n`);
-  hub.set(".malachite/reader.toml", `title = ${JSON.stringify(o.title)}\n`);
+  hub.set(".paperboat/hub.toml", `id = "h_toolkits"\nname = ${JSON.stringify(o.title)}\nschema = 3\n`);
+  hub.set(".paperboat/reader.toml", `title = ${JSON.stringify(o.title)}\n`);
   const list = toolkits.map((t) => [`[${md(t.name)}](${t.name}/index.md)`, String(blocksOf(t).length)]);
   hub.set(
     "index.md",

@@ -593,7 +593,7 @@ int cmd_run(const std::vector<std::string_view>& args) {
 }
 
 // A format-1 flow's station, as the page finds it (hubs::find): the header's path from the .psf's folder, the hub
-// the .psf is in (the nearest folder above it with a .malachite/), the installed stations, the running ones; then
+// the .psf is in (the nearest folder above it with a .paperboat/hub.toml), the installed stations, the running ones; then
 // by name, as format 0 does. Empty when none is.
 fs::path find_station(const fs::path& psf, const json& head) {
   const fs::path file = fs::absolute(psf).lexically_normal();
@@ -607,7 +607,7 @@ fs::path find_station(const fs::path& psf, const json& head) {
   }
   fs::path root;
   for (fs::path d = file.parent_path(); !d.empty(); d = d.parent_path()) {
-    if (fs::is_directory(d / ".malachite", ec)) {
+    if (fs::is_regular_file(d / ".paperboat" / "hub.toml", ec)) {
       root = d;
       break;
     }
